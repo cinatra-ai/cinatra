@@ -38,6 +38,7 @@ import copy
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -834,3 +835,221 @@ def _find_component(doc: object, component_id: str) -> dict:
         elif isinstance(node, list):
             stack.extend(node)
     raise AssertionError(f"no component {component_id!r}")
+
+
+# ---------------------------------------------------------------------------
+# cinatra#6476 — every loaded flow has the waiting step after each AI step.
+#
+# The check reads the flow objects the runtime library built: the `steps` and
+# `control_flow_edges` of the loaded flow and of every flow inside it. It does
+# not ask `waiting_calls` which steps it changed. Which step is an AI step is
+# the loader's rule: the runtime signs the identity of a call, and so can be
+# left with calls that wait, only for an ApiCallStep whose node WROTE the model
+# route's url (`_record_written_url`, `_step_host_route`) and whose id it signs
+# (`_step_proof`: no line break, a bounded length).
+# The step that follows must be the input step with WAITING_STEP_ID_PREFIX and
+# the AI step's id: only that one asks about this AI step.
+# Not read: a way on after an AI step raised (a catch step around it), which is
+# no control edge of the AI step's flow.
+# ---------------------------------------------------------------------------
+
+
+def _flows_of(loaded: object):
+    """The loaded flow and every flow inside it, through every attribute of every
+    object of the runtime library (a subclass of one counts)."""
+    from wayflowcore.flow import Flow  # type: ignore[import-not-found]
+
+    pending: list[object] = [loaded]
+    seen: set[int] = set()
+    while pending:
+        obj = pending.pop()
+        if obj is None or isinstance(obj, (str, bytes, int, float)) or id(obj) in seen:
+            continue
+        seen.add(id(obj))
+        if isinstance(obj, dict):
+            pending.extend(obj.values())
+        elif isinstance(obj, (list, tuple, set, frozenset)):
+            pending.extend(obj)
+        elif any(base.__module__.split(".", 1)[0] == "wayflowcore" for base in type(obj).__mro__):
+            if isinstance(obj, Flow):
+                yield obj
+            pending.extend(getattr(obj, "__dict__", {}).values())
+
+
+def _ai_steps_and_the_unfollowed(loaded: object) -> tuple[list[str], list[str]]:
+    """`(the ids of the AI steps, the ids of those not followed by their waiting
+    step)` of a flow `agent_loader._load_flow_text` loaded. An AI step is
+    followed when it has a way out and every way out leads to its waiting step."""
+    from wayflowcore.steps import ApiCallStep, InputMessageStep  # type: ignore[import-not-found]
+
+    written = loaded._cinatra_written_api_node_urls  # type: ignore[attr-defined]
+    base_url = os.environ.get("CINATRA_BASE_URL", "http://host.docker.internal:3000")
+    signed_id = r"[^\r\n]{1,%d}" % agent_loader._RUN_SOURCE_PROOF_FIELD_MAX_CHARS
+    ai_steps: list[str] = []
+    unfollowed: list[str] = []
+    for flow in _flows_of(loaded):
+        for step in flow.steps.values():
+            if not isinstance(step, ApiCallStep) or not re.fullmatch(signed_id, step.id):
+                continue
+            agent_loader._record_written_url(step, written.get(step.id))
+            if agent_loader._step_host_route(step, step.url, base_url) != "llm-bridge":
+                continue
+            ai_steps.append(step.id)
+            waiting = agent_loader._waiting_calls.WAITING_STEP_ID_PREFIX + step.id
+            ways = [edge.destination_step for edge in flow.control_flow_edges if edge.source_step is step]
+            if not ways or not all(isinstance(to, InputMessageStep) and to.id == waiting for to in ways):
+                unfollowed.append(step.id)
+    return sorted(ai_steps), sorted(unfollowed)
+
+
+class _KeepingServer:
+    def serve_agent(self, agent: object, url: str) -> None:
+        self.agent = agent
+
+
+def _mounted_flow(oas_path: Path, monkeypatch: pytest.MonkeyPatch) -> object:
+    """The flow `_mount_one_sync` hands to the A2A server: every pass of the
+    mount, then the runtime library's loader. No server and no app are built."""
+    monkeypatch.setattr(agent_loader, "A2AServer", _KeepingServer)
+    monkeypatch.setattr(agent_loader, "_discover_a2a_asgi_app", lambda server, label: object())
+    mounted = agent_loader._mount_one_sync(
+        AgentSpecLoader(),
+        oas_path.parents[2].name,
+        oas_path.parents[1].name,
+        oas_path,
+        hashlib.sha256(oas_path.read_bytes()).hexdigest(),
+        "http://mount.test",
+    )
+    return mounted.server.agent
+
+
+@pytest.mark.skipif(AgentSpecLoader is None, reason="wayflowcore not installed (run inside the wayflow image)")
+@pytest.mark.parametrize("oas_path,slug", _agent_oas_params())
+def test_every_ai_step_of_a_mounted_agent_is_followed_by_its_waiting_step(
+    oas_path: Path, slug: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if slug in _KNOWN_FAILING_GATE_AGENTS:
+        pytest.skip(f"{slug} does not mount (see _KNOWN_FAILING_GATE_AGENTS)")
+    ai_steps, unfollowed = _ai_steps_and_the_unfollowed(_mounted_flow(oas_path, monkeypatch))
+    assert unfollowed == [], f"{slug}: AI steps that are not followed by their waiting step: {unfollowed}"
+    if f"{oas_path.parents[2].name}/{oas_path.parents[1].name}" == _ANCHOR_DISK_LABEL:
+        assert ai_steps, f"{_ANCHOR_DISK_LABEL}: no AI step found, so the check proves nothing"
+
+
+def _made_up_ai_step(name: str, url: str = "{{CINATRA_BASE_URL}}/api/llm-bridge") -> dict:
+    return {"component_type": "ApiNode", "id": name, "name": name, "url": url, "http_method": "POST", "data": {"user": "write"}}
+
+
+def _made_up_question(name: str) -> dict:
+    return {"component_type": "InputMessageNode", "id": name, "name": name, "outputs": [{"title": "reply", "type": "string"}]}
+
+
+def _made_up_flow(*steps: dict, flow_id: str = "made-up-6476") -> dict:
+    """start -> the steps, in order -> end."""
+    chain = [
+        {"component_type": "StartNode", "id": f"{flow_id}_start", "name": f"{flow_id}_start"},
+        *steps,
+        {"component_type": "EndNode", "id": f"{flow_id}_end", "name": f"{flow_id}_end"},
+    ]
+    names = [step["id"] for step in chain]
+    return {
+        "agentspec_version": "26.1.0",
+        "component_type": "Flow",
+        "id": flow_id,
+        "name": flow_id,
+        "start_node": {"$component_ref": names[0]},
+        "nodes": [{"$component_ref": name} for name in names],
+        "control_flow_connections": [
+            {"component_type": "ControlFlowEdge", "name": f"{a}>{b}", "from_node": {"$component_ref": a}, "to_node": {"$component_ref": b}}
+            for a, b in zip(names, names[1:])
+        ],
+        "data_flow_connections": [],
+        "$referenced_components": dict(zip(names, chain)),
+    }
+
+
+def _made_up_flow_inside(*steps: dict) -> dict:
+    """A step that runs a flow of these steps."""
+    inner = _made_up_flow(*steps, flow_id="inner")
+    del inner["agentspec_version"]
+    return {"component_type": "FlowNode", "id": "inside", "name": "inside", "subflow": inner}
+
+
+def _loaded_made_up(*steps: dict) -> object:
+    """A made-up flow as the loader gives it back, without the mount's passes:
+    the waiting steps in it are the ones written here."""
+    flow, _ = agent_loader._load_flow_text(AgentSpecLoader(), json.dumps(_made_up_flow(*steps)))
+    return flow
+
+
+_WAITS_FOR_DRAFT = "cinatra_waiting_calls__draft"
+_WAITS_FOR_POLISH = "cinatra_waiting_calls__polish"
+#: name -> (the steps of the flow, its AI steps, those the check names)
+_MADE_UP_WAITING_CASES: dict[str, tuple[list[dict], list[str], list[str]]] = {
+    "the waiting step follows": ([_made_up_ai_step("draft"), _made_up_question(_WAITS_FOR_DRAFT)], ["draft"], []),
+    "no waiting step follows": ([_made_up_ai_step("draft")], ["draft"], ["draft"]),
+    "a question of the agent follows": ([_made_up_ai_step("draft"), _made_up_question("ask")], ["draft"], ["draft"]),
+    "the waiting step of another AI step follows": (
+        [_made_up_ai_step("draft"), _made_up_question(_WAITS_FOR_POLISH), _made_up_ai_step("polish"), _made_up_question(_WAITS_FOR_DRAFT)],
+        ["draft", "polish"],
+        ["draft", "polish"],
+    ),
+    "a step of another kind has the waiting step's id": (
+        [_made_up_ai_step("draft"), _made_up_ai_step(_WAITS_FOR_DRAFT, "{{CINATRA_BASE_URL}}/api/agents/passthrough")],
+        ["draft"],
+        ["draft"],
+    ),
+    "the waiting step stands in front": ([_made_up_question(_WAITS_FOR_DRAFT), _made_up_ai_step("draft")], ["draft"], ["draft"]),
+    "a flow inside, with it": (
+        [_made_up_flow_inside(_made_up_ai_step("draft"), _made_up_question(_WAITS_FOR_DRAFT))], ["draft"], []
+    ),
+    "a flow inside, without it": ([_made_up_flow_inside(_made_up_ai_step("draft"))], ["draft"], ["draft"]),
+    "a call of another route": ([_made_up_ai_step("save", "{{CINATRA_BASE_URL}}/api/agents/passthrough")], [], []),
+    "the model route written with its host": (
+        [_made_up_ai_step("draft", "http://host.docker.internal:3000/api/llm-bridge")], [], []
+    ),
+    "an id the runtime does not sign": ([_made_up_ai_step("i" * 513)], [], []),
+}
+
+
+@pytest.mark.skipif(AgentSpecLoader is None, reason="wayflowcore not installed (run inside the wayflow image)")
+@pytest.mark.parametrize("case", sorted(_MADE_UP_WAITING_CASES))
+def test_the_waiting_step_check_on_a_loaded_made_up_flow(case: str) -> None:
+    steps, ai_steps, unfollowed = _MADE_UP_WAITING_CASES[case]
+    assert _ai_steps_and_the_unfollowed(_loaded_made_up(*steps)) == (ai_steps, unfollowed)
+
+
+@pytest.mark.skipif(AgentSpecLoader is None, reason="wayflowcore not installed (run inside the wayflow image)")
+@pytest.mark.parametrize("ways", ["a second way past the waiting step", "no way out"])
+def test_the_waiting_step_check_reads_every_way_out(ways: str) -> None:
+    # The runtime library refuses such documents, so the loaded flow is changed.
+    from wayflowcore.controlconnection import ControlFlowEdge  # type: ignore[import-not-found]
+
+    flow = _loaded_made_up(_made_up_ai_step("draft"), _made_up_question(_WAITS_FOR_DRAFT))
+    steps = {step.id: step for step in flow.steps.values()}  # type: ignore[attr-defined]
+    if ways == "no way out":
+        flow.control_flow_edges[:] = [edge for edge in flow.control_flow_edges if edge.source_step is not steps["draft"]]  # type: ignore[attr-defined]
+    else:
+        flow.control_flow_edges.append(ControlFlowEdge(source_step=steps["draft"], destination_step=steps["made-up-6476_end"]))  # type: ignore[attr-defined]
+    assert _ai_steps_and_the_unfollowed(flow) == (["draft"], ["draft"])
+
+
+@pytest.mark.skipif(AgentSpecLoader is None, reason="wayflowcore not installed (run inside the wayflow image)")
+@pytest.mark.parametrize(
+    "with_the_pass,unfollowed",
+    [(True, []), (False, ["deeper", "draft", "spare"])],
+    ids=["as it is", "without its pass"],
+)
+def test_the_waiting_step_check_on_a_mounted_made_up_flow(
+    with_the_pass: bool, unfollowed: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if not with_the_pass:
+        monkeypatch.setattr(agent_loader._waiting_calls, "insert_waiting_steps", lambda doc, label, is_ai_step: [])
+    # An AI step, one its agent declared optional (the mount wraps it) and one in a flow inside.
+    spare = _made_up_ai_step("spare")
+    spare["metadata"] = {"cinatra": {"riskClass": "read_only", "optional": {"tolerates": ["could_not_run"], "defaults": {}}}}
+    oas_path = tmp_path / "vendor" / "made-up" / "cinatra" / "oas.json"
+    oas_path.parent.mkdir(parents=True)
+    doc = _made_up_flow(_made_up_ai_step("draft"), spare, _made_up_flow_inside(_made_up_ai_step("deeper")))
+    oas_path.write_text(json.dumps(doc), encoding="utf-8")
+    assert _ai_steps_and_the_unfollowed(_mounted_flow(oas_path, monkeypatch)) == (["deeper", "draft", "spare"], unfollowed)

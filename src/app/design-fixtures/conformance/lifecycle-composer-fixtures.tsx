@@ -106,7 +106,7 @@ function OpenGate({ gate, draws }: { gate: string; draws: boolean }): ReactEleme
  * render, so the store answers the first paint the way it would answer a reader
  * who had already pressed. Nothing about the reading is asserted here.
  */
-function ComposerRowFixture({ fixture }: { fixture: LifecycleComposerRowFixture }): ReactElement {
+function ComposerRow({ fixture }: { fixture: LifecycleComposerRowFixture }): ReactElement {
   const store = useMemo<ComposerFocusStore>(() => {
     const created = createComposerFocusStore();
     if (fixture.chosenGate !== null) created.focus(fixture.chosenGate);
@@ -114,17 +114,28 @@ function ComposerRowFixture({ fixture }: { fixture: LifecycleComposerRowFixture 
   }, [fixture.chosenGate]);
 
   return (
+    // The IN-THREAD host: §I's row is drawn where a composer is.
+    <LifecycleCardSurfaceProvider host="chat_thread">
+      <LifecycleComposerFocusProvider store={store}>
+        {fixture.gates.map((gate, index) => (
+          <OpenGate key={gate} gate={gate} draws={index === 0} />
+        ))}
+      </LifecycleComposerFocusProvider>
+    </LifecycleCardSurfaceProvider>
+  );
+}
+
+function ComposerRowFixture({ fixture }: { fixture: LifecycleComposerRowFixture }): ReactElement {
+  return (
     <div data-surface-id={fixture.mount} className="flex flex-col gap-4">
-      {/* The IN-THREAD host: §I's row is drawn where a composer is. */}
-      <LifecycleCardSurfaceProvider host="chat_thread">
-        <LifecycleComposerFocusProvider store={store}>
-          {fixture.gates.map((gate, index) => (
-            <OpenGate key={gate} gate={gate} draws={index === 0} />
-          ))}
-        </LifecycleComposerFocusProvider>
-      </LifecycleCardSurfaceProvider>
+      <ComposerRow fixture={fixture} />
     </div>
   );
+}
+
+/** The row of a review the person replies to, for the prompt box drawn below it. */
+export function ReplyingToReviewRow(): ReactElement {
+  return <ComposerRow fixture={rowFixture("composer-row-bound")} />;
 }
 
 function rowFixture(mount: LifecycleComposerRowMount): LifecycleComposerRowFixture {
@@ -158,21 +169,10 @@ export function LifecycleComposerFixtures(): ReactElement {
   );
 }
 
-/**
- * The conversation's chat box — §I's ONE primary input.
- *
- * The REAL `PromptField` with the two declarations the conversation column makes
- * on it: `primary`, which is what gives it the heavier edge a card's subordinate
- * note field never takes, and the conformance id that names the role it plays.
- * Nothing else about the column is reimplemented around it, and the field's own
- * behaviour is not this surface's contract — the manifest gives it no field, no
- * action and no state.
- */
 function ChatComposerFixture(): ReactElement {
   return (
-    <div data-surface-id={LIFECYCLE_CHAT_COMPOSER_MOUNT} className="max-w-xl">
+    <div data-conversation-composer data-surface-id={LIFECYCLE_CHAT_COMPOSER_MOUNT} className="max-w-xl">
       <PromptField
-        primary
         conformanceId="chat-composer-primary"
         placeholder={LIFECYCLE_CHAT_COMPOSER_PLACEHOLDER}
         storageKey="conformance-chat-composer"

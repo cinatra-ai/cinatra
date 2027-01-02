@@ -102,7 +102,8 @@ export function ConnectionStatusBadge({
           label is the badge's accessible name — no fragile aria-label on a
           plain span, and the text is never hidden from assistive tech. */}
       <StatusGlyph status={status} />
-      <span>{rendered}</span>
+      {/* After a count the word space is 2px wider (cinatra#8163). */}
+      <span className={typeof count === "number" ? "[word-spacing:2px]" : undefined}>{rendered}</span>
     </span>
   );
 }

@@ -2,7 +2,7 @@
 
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { Plus, Paperclip, ExternalLink } from "lucide-react";
+import { ArrowUp, Plus, Paperclip, ExternalLink } from "lucide-react";
 import { Avatar, AvatarFallback, AvatarImage } from "./ui/avatar";
 import { Button } from "./ui/button";
 import { Command, CommandItem, CommandList } from "./ui/command";
@@ -114,7 +114,7 @@ export type PromptFieldProps = {
   onChange?: (value: string) => void;
   /**
    * When false, the submit button is disabled while the editor is empty.
-   * Default: true.
+   * Default: false.
    */
   canSubmitEmpty?: boolean;
 
@@ -122,7 +122,7 @@ export type PromptFieldProps = {
   onStop?: () => void;
   stopAriaLabel?: string;
 
-  /** When true, shows the stop-square icon and disables the editor. */
+  /** Locks the editor and offers Stop when onStop is available. Without onStop the stop sign is grey. */
   pending?: boolean;
   /**
    * While `pending` is true, the editor stays open, so a person can write the next
@@ -146,24 +146,6 @@ export type PromptFieldProps = {
    * files" row lives in the same menu).
    */
   autosave?: PromptFieldAutosave;
-
-  /** Extra CSS classes appended to the field container (the bordered box). */
-  fieldClassName?: string;
-
-  /**
-   * §I INPUT HIERARCHY — OPT-IN. Draws this field as the conversation's ONE
-   * PRIMARY input: the filled field primitive (the input fill, no visible edge
-   * at rest, the ring colour while the text box has the focus) with its send
-   * affordance. A card's subordinate note field gives the fill up, so it can
-   * never read as its peer. The retro pack draws this field on its own raised
-   * ground: `packages/design/src/retro.css`, slot `prompt-field-primary`.
-   *
-   * Opt-in, never a default. `PromptField` also backs the run panel's
-   * field-assist input, which sits on a surface the §I drawing does not
-   * promote; a field that says nothing keeps the ordinary `line` edge, exactly
-   * as it did before this prop existed.
-   */
-  primary?: boolean;
 
   /**
    * Optional `data-conformance-id` for the field container (the bordered box),
@@ -205,12 +187,53 @@ export type PromptFieldProps = {
 };
 
 const MAX_AUTO_HEIGHT_PX = 240;
-const LINE_HEIGHT_PX = 24; // leading-6 = 1.5rem = 24px
-const PADDING_Y_PX = 24;   // py-3 = 0.75rem top + 0.75rem bottom
 
 // ---------------------------------------------------------------------------
 // Contenteditable DOM helpers (imperative — React does not manage content)
 // ---------------------------------------------------------------------------
+
+/**
+ * Give the text the focus with the caret at its place nearest to a point, as a press beside a
+ * line does: right of a line at its end. Where the browser cannot say, the caret goes to the end
+ * of the text. A box with no caret yet would otherwise take the typing at its start.
+ */
+function focusNear(el: HTMLElement, x: number, y: number) {
+  const box = el.getBoundingClientRect();
+  const pad = parseFloat(getComputedStyle(el).paddingTop) || 0;
+  const within = (value: number, from: number, to: number) => Math.min(Math.max(value, from), to);
+  const px = within(x, box.left + 1, box.right - 1);
+  const py = within(y, box.top + pad + 1, box.bottom - pad - 1);
+
+  // The place is read first, and the focus leaves a long text where it was scrolled to.
+  let range: Range | null = null;
+  const position = document.caretPositionFromPoint?.(px, py);
+  if (position) {
+    range = document.createRange();
+    range.setStart(position.offsetNode, position.offset);
+  } else {
+    range = document.caretRangeFromPoint?.(px, py) ?? null;
+  }
+  el.focus({ preventScroll: true });
+
+  const selection = window.getSelection();
+  if (!selection) return;
+  if (!range || !el.contains(range.startContainer)) {
+    range = document.createRange();
+    range.selectNodeContents(el);
+    range.collapse(false);
+  }
+  // A name chip takes no caret: it goes to the side of the chip that was pressed.
+  const node = range.startContainer;
+  const chip = (node instanceof Element ? node : node.parentElement)?.closest("[data-mention-handle]");
+  if (chip && el.contains(chip)) {
+    const edges = chip.getBoundingClientRect();
+    if (x > (edges.left + edges.right) / 2) range.setStartAfter(chip);
+    else range.setStartBefore(chip);
+  }
+  range.collapse(true);
+  selection.removeAllRanges();
+  selection.addRange(range);
+}
 
 /** Serialize editor DOM → plain text. Mention chip spans → @handle. */
 function serializeEditor(el: HTMLElement): string {
@@ -341,33 +364,29 @@ type AttachmentMenuProps = {
   onUploadClick?: () => void;
   /** Disables the upload row (e.g. while a submission is pending). */
   uploadDisabled?: boolean;
+  disabled: boolean;
   /** "Remote chat" jump-out row (cinatra#1878 W3, AC#5). */
   remoteChat?: { label: string; href: string };
 };
 
-function AttachmentMenu({ autosave, onUploadClick, uploadDisabled = false, remoteChat }: AttachmentMenuProps) {
+function AttachmentMenu({ disabled, autosave, onUploadClick, uploadDisabled = false, remoteChat }: AttachmentMenuProps) {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        {/* The prompt field intentionally omits the ghost-button background;
-            the leading reset block strips the <Button> ghost/icon chrome
-            (rounding, border, the ghost hover AND aria-expanded background +
-            foreground recolor) so the trigger stays chrome-less and flush.
-            State color uses semantic tokens: hover/focus/open all resolve to
-            text-primary (data-[state=open] + aria-expanded both come from the
-            radix trigger). */}
         <Button
           type="button"
+          data-slot="prompt-field-menu"
+          disabled={disabled}
           variant="ghost"
           size="icon"
           aria-label="Prompt options"
           className={cn(
-            "rounded-none border-0 shadow-none hover:bg-transparent aria-expanded:bg-transparent",
+            "-mx-[8.5px] mb-2 h-7 w-8 rounded-none border-0 shadow-none hover:bg-transparent aria-expanded:bg-transparent",
             "flex items-center justify-center bg-transparent outline-none transition",
             "text-muted-foreground hover:text-primary focus-visible:text-primary aria-expanded:text-primary data-[state=open]:text-primary",
           )}
         >
-          <Plus className="size-4" />
+          <Plus className="size-[15px]" />
         </Button>
       </DropdownMenuTrigger>
 
@@ -442,8 +461,6 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
     statusMessage,
     showStatusMessage = true,
     autosave,
-    fieldClassName,
-    primary = false,
     conformanceId,
     mentionables,
     onAttachmentsSelected,
@@ -676,13 +693,16 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
   // The button and its icon: Stop or Send. Spaces are no text. A field that takes no text keeps
   // Stop also with a text in it: nobody can clear that text to get Stop back.
   const stops = pending && (isDisabled || isEmpty);
+  // "answering" stops the answer. "waiting" is the same sign in grey: nothing can stop it.
+  const state = stops ? (onStop ? "answering" : "waiting")
+    : disabled ? "disabled"
+    : canSubmit ? "ready" : "empty";
+  // Text at half strength: a box that is not available, or one that is locked with no way to stop.
+  const dimmed = disabled || (locked && !onStop);
 
   function handleSubmit() {
-    if (stops) {
-      onStop?.();
-    } else if (canSubmit) {
-      onSubmit(valueRef.current);
-    }
+    if (state === "answering") onStop?.();
+    if (state === "ready") onSubmit(valueRef.current);
   }
 
   function handleInput() {
@@ -727,7 +747,8 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
 
     if (event.key === "Enter" && !event.shiftKey && !locked) {
       event.preventDefault();
-      if (canSubmit && !stops && !disabled) onSubmit(valueRef.current);
+      // Enter sends, and never stops.
+      if (state === "ready") onSubmit(valueRef.current);
     }
   }
 
@@ -749,14 +770,37 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
     handleInput();
   }
 
+  // A press beside the text, on no control, belongs to the text box. The place of
+  // the press decides: a disabled button lets it through to what lies below.
+  function handleFieldMouseDown(event: React.MouseEvent<HTMLDivElement>) {
+    const { button, clientX, clientY, currentTarget } = event;
+    const target = event.target as Element;
+    // Menus are drawn elsewhere on the page, but their events arrive here.
+    if (button !== 0 || !currentTarget.contains(target)) return;
+    const onControl = Array.from(currentTarget.querySelectorAll("button")).some((control) => {
+      const box = control.getBoundingClientRect();
+      return clientX >= box.left && clientX <= box.right && clientY >= box.top && clientY <= box.bottom;
+    });
+    if (onControl) {
+      if (!target.closest("button")) event.preventDefault();
+      return;
+    }
+    const editor = editorRef.current;
+    if (isDisabled || !editor || editor.contains(target)) return;
+    event.preventDefault();
+    focusNear(editor, clientX, clientY);
+  }
+
   // ---------------------------------------------------------------------------
   // Styles
   // ---------------------------------------------------------------------------
-  const minHeightValue = minHeight ?? `${rows * LINE_HEIGHT_PX + PADDING_Y_PX}px`;
-  const editorStyle: React.CSSProperties = {
-    minHeight: minHeightValue,
+  // A theme may set --prompt-field-pad-y once; the text and its least height
+  // (the rows and that padding) both read it.
+  const editorStyle = {
+    "--prompt-field-rows": rows,
+    minHeight,
     maxHeight: `${MAX_AUTO_HEIGHT_PX}px`,
-  };
+  } as React.CSSProperties;
 
   const hasLeftMenu =
     Boolean(autosave?.canToggle) || Boolean(onAttachmentsSelected) || Boolean(remoteChat);
@@ -764,8 +808,9 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
   const field = (
     <div
       {...(conformanceId ? { "data-conformance-id": conformanceId } : {})}
-      {...(primary ? { "data-slot": "prompt-field-primary" } : {})}
-      className={`relative flex items-end gap-1 ${primary ? "rounded-2xl border border-transparent bg-input/50 has-[[role=textbox]:focus-visible]:border-ring has-[[role=textbox]:focus-visible]:ring-3 has-[[role=textbox]:focus-visible]:ring-ring/30" : "rounded-control border border-line bg-surface-strong shadow-sm focus-within:border-border focus-within:shadow-md"} transition-shadow ${fieldClassName ?? ""}`}
+      data-slot="prompt-field"
+      className="relative flex items-end gap-2.5 rounded-2xl border border-transparent bg-input/50 pl-3 pr-[9px] has-[[role=textbox]:focus-visible]:border-ring has-[[role=textbox]:focus-visible]:ring-3 has-[[role=textbox]:focus-visible]:ring-ring/30 transition-shadow"
+      onMouseDown={handleFieldMouseDown}
     >
       {/* @-mention flyout — anchored inside the field container */}
       <Popover open={mentionOpen && filteredMentionables.length > 0} onOpenChange={setMentionOpen}>
@@ -821,60 +866,24 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
       </Popover>
 
       {hasLeftMenu && (
-        <div className="shrink-0 self-end pb-2 pl-2">
-          <AttachmentMenu
-            autosave={autosave}
-            remoteChat={remoteChat}
-            onUploadClick={onAttachmentsSelected ? () => fileInputRef.current?.click() : undefined}
-            uploadDisabled={isDisabled}
-          />
-        </div>
+        <AttachmentMenu
+          disabled={disabled}
+          autosave={autosave}
+          remoteChat={remoteChat}
+          onUploadClick={onAttachmentsSelected ? () => fileInputRef.current?.click() : undefined}
+          uploadDisabled={isDisabled}
+        />
       )}
 
-      {/* Editor area: the contenteditable box and the empty field's sentence,
-          STACKED IN ONE GRID CELL (cinatra#3222 item 3, fix leg 9).
-
-          The sentence used to float over the box, out of the flow, so it
-          contributed no height: the box's own min-height came from the `rows`
-          prop alone and the drawing's longest sentence — the review reading's,
-          "the sentence in the empty field" of the one prompt window — wrapped to
-          a second line that fell about 5px past the field's bottom border onto
-          the card ground. The fifth proof round measured it in both palettes.
-
-          Stacked, the sentence is IN the flow of its own grid cell, so the cell
-          — and the field around it — is as tall as the taller of the two, and
-          the sentence is inside the field's box on every line by construction,
-          for a sentence of any length and at any width the field is drawn at.
-          Nothing about the sentence itself is shortened or clipped, which is the
-          whole point: the drawing gives the window one field and one sentence,
-          and the field is what accommodates it.
-
-          The box is the LATER child, so it still paints over the sentence and
-          keeps the caret, the selection and the pointer; the sentence keeps
-          `pointer-events-none` and `select-none` and stays out of the
-          accessibility tree. */}
+      {/* Both layers size the same cell, so a long placeholder grows the field. */}
       <div className="relative grid min-w-0 flex-1">
         {isEmpty && placeholder && (
           <span
             aria-hidden="true"
-            // THE SENTENCE CLEARS THE SEND CONTROL'S CORNER (cinatra#3222 item
-            // 3). The editable box below reserves that corner with `pr-14`; this
-            // floating sentence reserved the LEFT inset only, so a reading whose
-            // sentence is long enough to wrap — the review reading's, the longest
-            // of the drawing's five — ran its last line under the round control.
-            // The drawing gives the window "the same field, the same send
-            // control, in the same place": the control stands BESIDE the
-            // sentence, never on it, so the sentence's box is the editable box's
-            // box on BOTH sides.
+            data-slot="prompt-field-placeholder"
             className={cn(
-              // ONE CELL WITH THE BOX BELOW IT (cinatra#3222 item 3, fix leg 9):
-              // in the flow of that cell, so the field's box grows to hold the
-              // sentence's every line instead of the sentence spilling past it.
-              // The left inset is now the box's own padding rather than an
-              // offset, which is the same measurement stated the same way on
-              // both, and `pr-14` keeps reserving the send control's corner.
-              "pointer-events-none col-start-1 row-start-1 min-w-0 py-3 pr-14 text-sm leading-6 text-muted-foreground select-none",
-              hasLeftMenu ? "pl-1" : "pl-4",
+              "pointer-events-none col-start-1 row-start-1 min-w-0 py-[var(--prompt-field-pad-y,11.5px)] text-sm leading-[21px] text-muted-foreground select-none",
+              disabled && "opacity-50",
             )}
           >
             {placeholder}
@@ -882,6 +891,7 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
         )}
         <div
           ref={editorRef}
+          data-slot="prompt-field-text"
           {...(editorTestId ? { "data-testid": editorTestId } : {})}
           contentEditable={isDisabled ? "false" : "true"}
           suppressContentEditableWarning
@@ -900,24 +910,13 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
           onPaste={handlePaste}
           style={editorStyle}
           className={cn(
-            // The second half of the stack (cinatra#3222 item 3, fix leg 9) —
-            // the same cell the sentence above takes, so the two are read as one
-            // box and the taller of them sizes it.
-            "col-start-1 row-start-1 block w-full min-w-0 overflow-y-auto py-3 pr-14 text-sm leading-6 text-foreground outline-none transition",
-            hasLeftMenu ? "pl-1" : "pl-4",
-            isDisabled && "cursor-not-allowed opacity-50",
+            "col-start-1 row-start-1 block min-h-[calc(var(--prompt-field-rows)*1lh+2*var(--prompt-field-pad-y,11.5px))] w-full min-w-0 overflow-y-auto whitespace-pre-wrap py-[var(--prompt-field-pad-y,11.5px)] text-sm leading-[21px] text-foreground outline-none",
+            isDisabled && "cursor-not-allowed",
+            dimmed && "opacity-50",
           )}
         />
       </div>
 
-      {/* Prop-gated attachment picker. The hidden <input> is opened by
-          the "Upload files" row inside the Plus flyout (AttachmentMenu);
-          selected files are forwarded to the consumer callback. */}
-      {/* Visually hidden native file picker driven programmatically via ref.
-          className="hidden" (display:none) out-specifies every default chrome
-          class the <Input> wrapper carries, so the wrapped control renders
-          identically to the prior raw <input> — no shadcn chrome reaches a
-          display:none element. */}
       {onAttachmentsSelected && (
         <Input
           ref={fileInputRef}
@@ -939,32 +938,22 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
         variant="default"
         size="icon"
         onClick={handleSubmit}
+        data-slot="prompt-field-send"
+        data-state={state}
         disabled={stops ? !onStop : !canSubmit || disabled}
         aria-label={stops ? stopAriaLabel : submitAriaLabel}
         className={cn(
-          "absolute bottom-2 right-2 flex h-8 w-8 items-center justify-center rounded-full transition",
-          (stops ? !!onStop : canSubmit && !disabled)
-            ? "bg-primary text-primary-foreground hover:bg-primary/[0.8] cursor-pointer"
-            : "cursor-not-allowed bg-surface-muted text-muted-foreground",
+          // The hover of main: the retro theme fades no button that has the stock hover.
+          "mb-2 size-7 cursor-pointer rounded-full hover:bg-primary/[0.8] disabled:cursor-default disabled:data-[state=empty]:opacity-100",
+          state === "waiting" && "bg-surface-muted text-muted-foreground hover:bg-surface-muted",
         )}
       >
         {stops ? (
-          <svg viewBox="0 0 24 24" fill="currentColor" className="h-3.5 w-3.5">
+          <svg viewBox="0 0 24 24" fill="currentColor" className="size-4">
             <rect x="6.5" y="6.5" width="11" height="11" rx="2" />
           </svg>
         ) : (
-          <svg
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2.5"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            className="h-3.5 w-3.5"
-          >
-            <path d="M12 19V5" />
-            <path d="m5 12 7-7 7 7" />
-          </svg>
+          <ArrowUp className="size-4" />
         )}
       </Button>
     </div>

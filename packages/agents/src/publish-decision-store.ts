@@ -386,8 +386,9 @@ export interface DecideInput {
    *  same UPDATE, so a later read can tell a run still parked at this pause from one that went on. */
   pauseGeneration?: number;
   /** cinatra#5649: only a release carries it: the rule of the review fence the release passed on, read in the same
-   *  transaction and stored in the same UPDATE. A release that names none passed on the run's own review. */
-  releaseBasis?: PublishReleaseBasis;
+   *  transaction and stored in the same UPDATE. A release that names none passed on the run's own review. Null: no
+   *  review was asked (the calls of an AI step, cinatra#6470). */
+  releaseBasis?: PublishReleaseBasis | null;
   /** cinatra#7468: only a release carries it: the moved items the card showed, stored in the same UPDATE. */
   releasedItems?: PublishItemVersions;
   /** Wins only while no newer decision of the same run exists and the row belongs to the run's current attempt, checked in
@@ -408,7 +409,7 @@ function requireTransition(input: DecideInput): { actor: string | null; note: st
   }
   if (input.releaseBasis !== undefined) {
     if (input.to !== "released") throw new PublishDecisionError("invalid-transition", "only a release records a release basis");
-    if (!PUBLISH_RELEASE_BASES.includes(input.releaseBasis)) {
+    if (input.releaseBasis !== null && !PUBLISH_RELEASE_BASES.includes(input.releaseBasis)) {
       throw new PublishDecisionError("invalid-input", "releaseBasis must be own_review or earlier_reviews");
     }
   }
@@ -485,7 +486,7 @@ export async function decide(id: string, input: DecideInput, executor: Pick<type
       .set({ status: input.to, decidedBy: actor, decidedAt: sql`now()`, decisionNote: note,
         ...(pauseGeneration !== null ? { releasedPauseGeneration: pauseGeneration } : {}),
         // cinatra#5649: the release's basis, in the releasing UPDATE; written only from `parked`, so never changed.
-        ...(input.to === "released" ? { releaseBasis: input.releaseBasis ?? "own_review" } : {}),
+        ...(input.to === "released" ? { releaseBasis: input.releaseBasis === undefined ? "own_review" : input.releaseBasis } : {}),
         ...(input.releasedItems !== undefined && Object.keys(input.releasedItems).length > 0
           ? { releasedItems: JSON.stringify(input.releasedItems) } : {}) })
       .where(and(eq(agentRunPublishDecisions.id, decisionId), eq(agentRunPublishDecisions.status, "parked"),
@@ -629,12 +630,22 @@ export async function reportComesAfterStop(runId: string, leg: number, executor:
   return rowsOf(found).length > 0;
 }
 
-/** cinatra#6469: whether one of these decisions was recorded and the run still waits at it. */
-export async function stopStandsRecorded(runId: string, decisionIds: readonly string[]): Promise<boolean> {
+/** cinatra#6469: whether the answer that reported a stop may still store what the finished steps handed over: no retry has set
+ *  the run back since its dispatch, the run is in the leg of the answer, and no stop of that leg is recorded. The run's row is
+ *  held FOR SHARE in `tx`, so a retry, a later leg and another report's stop wait until that transaction has ended. */
+export async function stopMayStoreOutputsInTx(tx: Pick<typeof db, "select" | "execute">, input: { runId: string; orgId: string; attemptGeneration: number; leg: number }): Promise<boolean> {
+  const held = await tx.select({ id: agentRuns.id }).from(agentRuns)
+    .where(and(eq(agentRuns.id, input.runId), eq(agentRuns.orgId, input.orgId), eq(agentRuns.resetGeneration, input.attemptGeneration))).for("share");
+  return held.length === 1 && !(await reportComesAfterStop(input.runId, input.leg, tx));
+}
+
+/** cinatra#6469: whether one of these decisions was recorded: null when none was; "waits" while the run waits at it; "left"
+ *  when it is answered or ended, or the run does not wait any more. */
+export async function stopStandsRecorded(runId: string, decisionIds: readonly string[]): Promise<"waits" | "left" | null> {
   const d = agentRunPublishDecisions;
-  const found = await db.select({ id: d.id }).from(d).innerJoin(agentRuns, eq(agentRuns.id, d.runId))
-    .where(and(eq(d.runId, runId), inArray(d.id, [...decisionIds]), eq(d.status, "parked"), eq(agentRuns.status, "pending_approval"))).limit(1);
-  return found.length > 0;
+  const [found] = await db.select({ decision: d.status, run: agentRuns.status }).from(d).innerJoin(agentRuns, eq(agentRuns.id, d.runId))
+    .where(and(eq(d.runId, runId), inArray(d.id, [...decisionIds]))).limit(1);
+  return !found ? null : found.decision === "parked" && found.run === "pending_approval" ? "waits" : "left";
 }
 
 /** The newest decision of the run's current attempt still waiting for an answer. */
@@ -674,21 +685,21 @@ export async function readLatestDecisionForRun(runId: string, opts?: { orEarlier
 
 /**
  * cinatra#6042 — the decision a resume of the run names: the newest decision of the run's current attempt (in the
- * order readDecisionForRunNode reads for the call check; a stop for held calls counts here too), when it is `released` and no publishing call was ever
+ * order readDecisionForRunNode reads for the call check), when it is `released` and no publishing call was ever
  * started under it; else null. claimPublishCall writes both columns when it takes the decision and neither is cleared,
  * so a resume after a started call names nothing, and its publishing call is not taken for the one a person allowed.
  * `calls_in_flight` is read too, since it is the older column: a row claimed before `first_call_at` existed has it.
- * cinatra#6469: a run whose newest decision is a stop for held calls stands at that stop, so it names nothing.
+ * A stop for held calls is no publish decision: it is passed over (cinatra#6470), so the run goes on from it under the publish a person allowed before.
  */
 export async function readUnusedReleasedDecisionId(runId: string): Promise<string | null> {
   const d = agentRunPublishDecisions;
   const [row] = await db
-    .select({ id: d.id, status: d.status, callsInFlight: d.callsInFlight, firstCallAt: d.firstCallAt, heldCallsLeg: d.heldCallsLeg })
+    .select({ id: d.id, status: d.status, callsInFlight: d.callsInFlight, firstCallAt: d.firstCallAt })
     .from(d)
-    .where(and(eq(d.runId, requireText(runId, "runId")), CURRENT_ATTEMPT))
+    .where(and(eq(d.runId, requireText(runId, "runId")), isNull(d.heldCallsLeg), CURRENT_ATTEMPT))
     .orderBy(desc(d.createdAt), desc(d.id))
     .limit(1);
-  return row?.status === "released" && row.callsInFlight === null && row.firstCallAt === null && row.heldCallsLeg === null ? row.id : null;
+  return row?.status === "released" && row.callsInFlight === null && row.firstCallAt === null ? row.id : null;
 }
 
 /**

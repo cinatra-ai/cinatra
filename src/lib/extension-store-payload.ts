@@ -55,6 +55,8 @@ import { selectActiveDigest } from "@/lib/extension-install-anchor";
 import type { ExtensionStoreKind } from "@/lib/extension-package-store-core";
 
 export type FinalizedStorePayload = {
+  /** The installation record these files belong to (absent on an anchor without an id). */
+  installId?: string;
   /** Absolute path of the finalized digest dir (`package.json` at its top). */
   storeDir: string;
   /** The journal-confirmed active tarball digest the dir is named by. */
@@ -140,6 +142,7 @@ export async function resolveFinalizedStorePayload(input: {
       // from another kind's subtree to this kind's handler.
       if (anchor.kind != null && anchor.kind !== input.expectedKind) return null;
       return await readStorePayloadAtDigest(input, anchor.digest, {
+        installId: anchor.installId ?? undefined,
         version: anchor.version ?? null,
         registryUrl: anchor.registryUrl ?? null,
       });
@@ -198,7 +201,7 @@ async function resolveSuppliedFinalizedStorePayload(
     op,
   });
   if (!digest) return null;
-  return await readStorePayloadAtDigest(input, digest, { version: null, registryUrl: null });
+  return await readStorePayloadAtDigest(input, digest, { installId: row.id, version: null, registryUrl: null });
 }
 
 /**
@@ -209,7 +212,7 @@ async function resolveSuppliedFinalizedStorePayload(
 async function readStorePayloadAtDigest(
   input: { packageName: string; expectedKind: ExtensionStoreKind },
   digest: string,
-  recorded: { version: string | null; registryUrl: string | null },
+  recorded: { installId?: string; version: string | null; registryUrl: string | null },
 ): Promise<FinalizedStorePayload | null> {
   const { storeDigestDirV2, assertValidStorePackageName } = await import(
     "@/lib/extension-package-store-core"
@@ -233,5 +236,5 @@ async function readStorePayloadAtDigest(
       version = null;
     }
   }
-  return { storeDir, digest, version, registryUrl: recorded.registryUrl };
+  return { installId: recorded.installId, storeDir, digest, version, registryUrl: recorded.registryUrl };
 }

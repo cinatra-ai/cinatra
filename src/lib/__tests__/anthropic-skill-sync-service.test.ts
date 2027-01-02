@@ -411,6 +411,27 @@ describe("broad recommendable-pool sync", () => {
     ]);
   });
 
+  // red-first-expect: lstat failed
+  it("a version that was cleaned out of the package store does not stop the other skills", async () => {
+    tmpRoot = mkdtempSync(nodePath.join(tmpdir(), "cleaned-store-"));
+    vi.stubEnv("CINATRA_EXTENSION_DATA_ROOT", tmpRoot);
+    const sound = nodePath.join(tmpRoot, "SKILL.md");
+    writeFileSync(sound, "# sound");
+    const inStore = nodePath.join(tmpRoot, "skill", "@acme", "guide", "digest", "skills", "main", "SKILL.md");
+    vi.mocked(skillsPkg.readSkillsCatalogSnapshot).mockReset().mockResolvedValue({
+      skills: [{ id: "cleaned", name: "Cleaned", sourcePath: inStore }, { id: "sound", name: "Sound", sourcePath: sound }],
+    } as never);
+    try {
+      expect((await captureSkillBundlesFromDisk()).captured).toEqual(["sound"]);
+      vi.mocked(skillsPkg.readSkillsCatalogSnapshot).mockResolvedValue({
+        skills: [{ id: "lost", name: "Lost", sourcePath: nodePath.join(tmpRoot, "elsewhere", "SKILL.md") }],
+      } as never);
+      await expect(captureSkillBundlesFromDisk()).rejects.toThrow("lstat failed");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("cinatra#2088: a DERIVED (extension) skill — which never gets a lifecycle revision — is still a byte-bound candidate", async () => {
     // Regression guard: the lifecycle revision layer (core__0029) covers
     // custom/personal skills ONLY, so an extension skill's

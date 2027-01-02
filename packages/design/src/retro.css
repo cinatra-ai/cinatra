@@ -61,6 +61,9 @@
      theme gives the stock shadcn scale. */
   [data-theme="retro"] {
     --retro-radius-scale: 1;
+    /* The 56px rail of the folded sidebar. */
+    --app-sidebar-width-icon: 3.5rem;
+    --prompt-field-pad-y: 12px;
   }
   /* Table: the retro head cell is a mono kicker at 10px, uppercase, with a
      wide tracking. A class that a call site sets wins against each value. */
@@ -384,7 +387,7 @@
      style attribute of the wrapper, and only an important declaration wins
      against a style attribute. */
   [data-theme="retro"] [data-slot="sidebar-wrapper"] {
-    --sidebar-width-icon: 3.5rem !important;
+    --sidebar-width-icon: var(--app-sidebar-width-icon) !important;
   }
   /* Sidebar group label: the uppercase kicker, with the padding of the
      drawing (8px above, 4px below). */
@@ -2238,8 +2241,9 @@
 
   /* STATE rules. They come after each REMAP rule. */
 
-  /* Card with a footer: the footer band closes the card. */
-  :where([data-theme="retro"]) [data-slot="card"]:where(:has([data-slot="card-footer"])) {
+  /* Card with a footer: the footer band closes the card. The footer of a status
+     box inside the card does not count. */
+  :where([data-theme="retro"]) [data-slot="card"]:where(:has([data-slot="card-footer"]:not([data-slot="connection-status-card"] *))) {
     padding-bottom: 0;
   }
   /* Title of a small card: the small text. */
@@ -2507,20 +2511,68 @@
   font-size: 21px;
 }
 
-/* The message field of a conversation (cinatra#7076): the 8px corner, the
-   strong edge, the raised ground and the shadow. The component
-   (`PromptField`, its `primary` form) holds the field of the default pack in
-   utilities, so these rules sit outside the layers. The focus is on the field
-   and each control in it, and it draws no ring. */
-:where([data-theme="retro"]) [data-slot="prompt-field-primary"] {
-  border-color: var(--line-strong);
-  border-radius: var(--r-chip);
+/* The run had both shadow-lg and shadow-sm. The later utility, shadow-sm, wins. */
+:where([data-theme="retro"]) [data-slot="prompt-field"] {
+  gap: 4px;
+  padding: 0;
+  border-color: var(--line);
+  border-radius: var(--r-control);
   background-color: var(--surface-strong);
   box-shadow: var(--shadow-sm);
 }
-:where([data-theme="retro"]) [data-slot="prompt-field-primary"]:focus-within {
+:where([data-theme="retro"]) [data-conversation-composer] [data-slot="prompt-field"] {
+  border-color: var(--line-strong);
+  border-radius: var(--r-chip);
+}
+:where([data-theme="retro"]) [data-run-window-field] [data-slot="prompt-field"] {
+  border-color: var(--line);
+  border-radius: var(--r-control);
+}
+:where([data-theme="retro"]) [data-slot="prompt-field"]:focus-within {
   border-color: var(--border);
   box-shadow: var(--shadow-md);
+}
+:where([data-theme="retro"]) [data-slot="prompt-field-menu"] {
+  width: 32px;
+  height: 32px;
+  margin: 0 0 8px 8px;
+  opacity: 1;
+}
+:where([data-theme="retro"]) [data-slot="prompt-field-menu"] svg {
+  width: 16px;
+  height: 16px;
+}
+:where([data-theme="retro"]) :is([data-slot="prompt-field-text"], [data-slot="prompt-field-placeholder"]) {
+  padding-inline: 16px 56px;
+  line-height: 24px;
+}
+:where([data-theme="retro"]) [data-slot="prompt-field"]:has([data-slot="prompt-field-menu"])
+  :is([data-slot="prompt-field-text"], [data-slot="prompt-field-placeholder"]) {
+  padding-left: 4px;
+}
+:where([data-theme="retro"]) [data-slot="prompt-field-placeholder"] {
+  opacity: 1;
+}
+:where([data-theme="retro"]) [data-slot="prompt-field-text"][contenteditable="false"] {
+  opacity: 0.5;
+}
+:where([data-theme="retro"]) [data-slot="prompt-field-send"] {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  margin: 0;
+  width: 32px;
+  height: 32px;
+}
+:where([data-theme="retro"]) [data-slot="prompt-field-send"]:disabled {
+  background-color: var(--surface-muted);
+  color: var(--muted-foreground);
+  opacity: 0.5;
+}
+:where([data-theme="retro"]) [data-slot="prompt-field-send"] svg {
+  width: 14px;
+  height: 14px;
+  stroke-width: 2.5;
 }
 
 /* The same letter on the other tiles: 26/56 of the 64px, the 40px and the 32px tile. */
@@ -2631,11 +2683,120 @@
   margin-top: -0.5rem;
 }
 
+/* The other titles of the application (cinatra#6724): the retro theme draws
+   them in the display face, italic 800. The components hold the type of the
+   default theme (sans, upright). */
+[data-theme="retro"] :is(
+  [data-slot="chat-greeting"],
+  [data-slot="extension-card-chip-name"],
+  [data-slot="extension-card-name"],
+  [data-slot="extension-settings-name"],
+  [data-slot="fixture-wordmark"],
+  [data-slot="marketplace-modal-name"],
+  [data-slot="marketplace-rating-average"],
+  [data-slot="marketplace-review-initials"],
+  [data-slot="scope-assignment-name"],
+  [data-title="connector-confirm"]
+) {
+  font-family: var(--font-display);
+  font-style: italic;
+  font-weight: 800;
+}
+
+/* The heading of a Help section is upright in the retro theme too: the display
+   face at weight 600. */
+[data-theme="retro"] [data-slot="connector-help-heading"] {
+  font-family: var(--font-display);
+  font-weight: 600;
+}
+
+/* A hint in a list ("No results", "Loading") is italic in the retro theme. */
+[data-theme="retro"] [data-hint] {
+  font-style: italic;
+}
+
+/* The sizes of the retro drawing, where the default theme has another size. */
+[data-theme="retro"] :is(
+  [data-slot="extension-settings-name"],
+  [data-slot="marketplace-modal-name"],
+  [data-slot="scope-assignment-name"]
+) {
+  font-size: var(--modal-title-size);
+}
+[data-theme="retro"] [data-slot="marketplace-rating-average"] {
+  font-size: var(--rating-average-size);
+}
+[data-theme="retro"] [data-title="connector-confirm"] {
+  font-size: var(--text-confirm-title);
+  line-height: 1.5;
+}
+
+/* The drop-cap of the two-column prose: the display face, italic 800, 34px. */
+[data-theme="retro"] .liner-notes > p:first-of-type::first-letter {
+  font-family: var(--font-display);
+  font-style: italic;
+  font-weight: 800;
+  font-size: 2.125rem;
+}
+
 /* A box that is not a card (a row, a table frame, a banner) keeps its own
    14px corner in the default theme. The retro theme gives it the corner of
    the retro card, as before. */
 [data-theme="retro"] [data-corner="box"] {
   border-radius: var(--radius-card);
+}
+
+/* The status box of a connector's setup page (cinatra#8163): a 1px line and no
+   ring or shadow, the small bold heading, and its action across the box. The
+   component is the stock small card, whose look sits in utilities, so these
+   rules sit outside the layers. */
+[data-theme="retro"] [data-slot="connection-status-card"] {
+  gap: 0;
+  overflow: visible;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background-color: var(--surface);
+  padding-top: 15px;
+  padding-bottom: 17px;
+  box-shadow: none;
+  font-size: inherit;
+  line-height: inherit;
+}
+[data-theme="retro"] [data-slot="connection-status-card"] > [data-slot="card-header"] {
+  padding-bottom: 11px;
+}
+[data-theme="retro"] [data-slot="connection-status-card"] [data-slot="card-title"] {
+  font-size: 13px;
+  font-weight: 700;
+  line-height: inherit;
+}
+[data-theme="retro"] [data-slot="connection-status-card"] > [data-slot="card-content"] > div {
+  border-color: var(--line);
+  padding-top: 14px;
+}
+[data-theme="retro"] [data-slot="connection-status-card"] > [data-slot="card-footer"] {
+  display: block;
+  border: 0;
+  background-color: transparent;
+  padding-top: 14px;
+  padding-bottom: 0;
+}
+[data-theme="retro"] [data-slot="connection-status-card"][data-variant="single"] > [data-slot="card-content"] > div {
+  display: block;
+}
+[data-theme="retro"] [data-slot="connection-status-card"][data-variant="single"] > [data-slot="card-footer"] {
+  padding-top: 15px;
+}
+[data-theme="retro"] [data-slot="connection-status-card"][data-variant="single"] > [data-slot="card-footer"] > * {
+  width: 100%;
+}
+/* With no status in play the retro box keeps the empty row of badges, 14px. */
+[data-theme="retro"] [data-slot="connection-status-card"][data-variant="multi"] > [data-slot="card-content"] > div:not(:empty, :has([data-slot="connection-status-badge"])) {
+  padding-top: 28px;
+}
+/* The retro badge keeps the normal word space after a count. */
+[data-theme="retro"] [data-slot="connection-status-badge"] > span {
+  word-spacing: normal;
 }
 
 /* Notifications toolbar and loading rail. */

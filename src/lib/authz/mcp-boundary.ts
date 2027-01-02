@@ -17,7 +17,7 @@
 import "server-only";
 import { EARLIER_RELEASE, SETTLED_ITEM } from "@cinatra-ai/agents/run-status";
 
-import { lookupPrimitiveClassification, type EnforcementStatus, type PrimitiveClassification } from "./inventory-augment";
+import { allowedInTestAgentRun, lookupPrimitiveClassification, type EnforcementStatus, type PrimitiveClassification } from "./inventory-augment";
 import { lookupClassification } from "./registry";
 import {
   effectiveExtensionToolAccessClass,
@@ -36,6 +36,7 @@ import type { PlannedPrimitive } from "@cinatra-ai/mcp-server/capability-plan";
 import { findCarveOut, type BoundaryPerimeter } from "./carve-out";
 import { logAuditEvent } from "./audit";
 import { can } from "./enforce";
+import { TEST_RUN_REFUSED, TEST_RUN_REFUSED_SENTENCE, isTestAgentRun, packageJobAgentRun, runOfCall, type PackageJobAgentRun } from "./test-agent-run";
 import type { ActorContext } from "./actor-context";
 import type { OboCeilingChain, OboCeilingTier } from "@cinatra-ai/mcp-server/obo-ceiling";
 
@@ -377,21 +378,6 @@ export async function enforceMcpBoundary(req: McpBoundaryRequest): Promise<McpBo
   }
 }
 
-type PackageJobAgentRun = Readonly<{ runId: string; orgId: string; publishDecisionId: string | null }>;
-
-/**
- * cinatra#6459: the agent run the running package job was queued from, read
- * from the package-job worker frame (`extension-job-dispatch.ts`) by its
- * globalThis key, with no import edge; undefined when no package job runs or
- * the job was not queued from a run.
- */
-function packageJobAgentRun(): PackageJobAgentRun | undefined {
-  const frame = (globalThis as unknown as Record<symbol, { getStore(): unknown } | undefined>)[
-    Symbol.for("@cinatra-ai/host:package-job-worker-frame")
-  ]?.getStore() as { agentRun?: PackageJobAgentRun } | undefined;
-  return frame?.agentRun;
-}
-
 /**
  * cinatra#6459 (maintainer decision of 2026-12-22): a call of a package job
  * queued from an agent run. A call that is not outward keeps today's decision.
@@ -431,7 +417,8 @@ async function decideJobCarriedDecision(req: McpBoundaryRequest, jobRun: Package
     }
   })();
   if (code !== null) return refuse(code);
-  const decision = await decideMcpBoundary(req, false);
+  // The person's decision admits the call, as on a run frame.
+  const decision = await decideMcpBoundary(req, true);
   if (decision.allowed) {
     await audit(auditReq, "agent_run", "allowed", {
       mode: "enforced", boundary: "package_job", via: "job_carried_decision",
@@ -554,6 +541,21 @@ async function decideMcpBoundary(req: McpBoundaryRequest, outwardAdmitted: boole
       reason: RECORDED_DECISION_REQUIRED_REASON,
     });
     return { allowed: false, reason: RECORDED_DECISION_REQUIRED_REASON, shouldBlock: true };
+  }
+
+  // cinatra#6310: a test run is served only what reads, or writes nothing but its
+  // own records, as the tool's inventory row says; any other call needs a person's
+  // release. A package job that the run queued is limited as the run is. Only a
+  // call that would be refused looks the run up. Before the carve-outs, the
+  // shadow step and every role short-circuit, as the rule above.
+  const runId = runOfCall(req.ctx?.runId);
+  if (!outwardAdmitted && runId && !allowedInTestAgentRun(classification) && (await isTestAgentRun(runId))) {
+    await audit({ ...req, ctx: { ...req.ctx, runId } }, classification.resourceType, "denied", {
+      mode: "enforced",
+      boundary: req.delegatedRestricted ? "delegated_chat_token" : "mcp_handler_dispatch",
+      reason: TEST_RUN_REFUSED,
+    });
+    return { allowed: false, reason: TEST_RUN_REFUSED, message: TEST_RUN_REFUSED_SENTENCE, shouldBlock: true };
   }
 
   // ── W4 (#1053): cannot-express surfaces under agent-run OBO ───────────────

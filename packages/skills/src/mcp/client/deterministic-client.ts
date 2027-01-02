@@ -43,6 +43,7 @@ export function createDeterministicSkillsClient(input: {
           packageSlug: string;
           content: string;
           body: string;
+          installationEntry?: boolean;
           usedBy: string[];
           sourcePath?: string;
           level?: string;

@@ -83,3 +83,35 @@ describe("the shared renderer's shape fixes", () => {
     expect(stripEmptyParagraphs("<p>kept</p>")).toBe("<p>kept</p>");
   });
 });
+
+describe("the text of the shared renderer", () => {
+  it.each(["code", "kbd", "pre"])("is escaped inside inline HTML: <%s>", (tag) => {
+    const drawn = renderRunWindowMarkdown(`before <${tag}>1 < 2 & <i x</${tag}> after <i y`);
+    expect(drawn).toContain(`before &lt;${tag}&gt;1 &lt; 2 &amp; &lt;i x&lt;/${tag}&gt; after &lt;i y</p>`);
+  });
+
+  it("is escaped in the paragraph after an inline tag without its end", () => {
+    expect(renderRunWindowMarkdown("one <code>two\n\nthree & <i four")).toContain(">three &amp; &lt;i four</p>");
+  });
+
+  // The expected strings are what the renderer wrote before it had a text rule of its own.
+  // red-first-pin: ordinary text, entities, code spans, links, lists and tables come out as before
+  it("ordinary text, entities, code spans, links, lists and tables come out as before", () => {
+    expect(
+      renderRunWindowMarkdown(
+        [
+          "A & B, \"c\" it's 1 < 2 &amp; &copy; \\<i\\> **b *c & d* `x < y & z`**",
+          "",
+          "[l & `m`](https://example.com/?a=1&b=2) <https://example.com/?a=1&b=2>",
+          "",
+          "- one & two",
+          "- [x] done & *more*",
+          "",
+          "| h & i | `j` |",
+          "| --- | --- |",
+          "| k & l | m < n |",
+        ].join("\n"),
+      ),
+    ).toMatchInlineSnapshot(`"<p class="my-2 leading-relaxed text-foreground">A &amp; B, &quot;c&quot; it&#39;s 1 &lt; 2 &amp; &copy; &lt;i&gt; <strong class="font-semibold text-foreground">b <em class="italic text-foreground">c &amp; d</em> <code class="rounded bg-surface-muted px-1.5 py-0.5 text-xs font-mono text-foreground">x &lt; y &amp; z</code></strong></p><p class="my-2 leading-relaxed text-foreground"><a href="https://example.com/?a=1&amp;b=2" target="_blank" rel="noreferrer" class="text-muted-foreground underline underline-offset-4 hover:text-foreground">l &amp; <code class="rounded bg-surface-muted px-1.5 py-0.5 text-xs font-mono text-foreground">m</code></a> <a href="https://example.com/?a=1&amp;b=2" target="_blank" rel="noreferrer" class="text-muted-foreground underline underline-offset-4 hover:text-foreground">https://example.com/?a=1&amp;b=2</a></p><div class="flex gap-2 my-0.5"><span class="text-muted-foreground shrink-0">&bull;</span><span class="min-w-0">one &amp; two</span></div><div class="flex gap-2 my-0.5"><span class="text-muted-foreground shrink-0">&bull;</span><span class="min-w-0"><input checked="" disabled="" type="checkbox"> done &amp; <em class="italic text-foreground">more</em></span></div><div class="my-3 overflow-hidden rounded-lg border border-line bg-card" data-chat-table-frame><div class="overflow-x-auto"><table id="chat-table-0" class="min-w-full caption-bottom text-sm"><thead><tr><th class="border-b border-line bg-surface px-4 py-3 text-left text-xs font-semibold uppercase tracking-widest text-muted-foreground">h &amp; i</th><th class="border-b border-line bg-surface px-4 py-3 text-left text-xs font-semibold uppercase tracking-widest text-muted-foreground"><code class="rounded bg-surface-muted px-1.5 py-0.5 text-xs font-mono text-foreground">j</code></th></tr></thead><tbody><tr data-chat-table-row="0" class=""><td class="border-b border-line px-4 py-3 text-sm text-foreground">k &amp; l</td><td class="border-b border-line px-4 py-3 text-sm text-foreground">m &lt; n</td></tr></tbody></table></div></div>"`);
+  });
+});

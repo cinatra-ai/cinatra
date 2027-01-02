@@ -18,14 +18,8 @@
  *       is refreshed once, by the review rail's own hook (R12);
  *   (3) the step row the run is paused on selected nothing when pressed, so a
  *       reader who opened another step could not bring the paused step's card
- *       back from its own entry (R2, R6, R7, R8). Only a run waiting on a
- *       person opens its active row: a running run's active row is a step
- *       still being worked (R13). A pending gate standing in the marked step's
- *       place is that step's row, so no spine row opens (R9, R9b).
- *
- * The press leaves the meaning of `aria-current` and
- * `data-run-surface-rail-selected` as main states it (cinatra#3449,
- * cinatra#4095): "the current reached step", whatever the detail shows (R3).
+ *       back from its own entry. The current row returns to the detail.
+ *       A pending review gate owns that action while the run waits there.
  *
  * Run:
  *   cd packages/agents && pnpm exec vitest run \
@@ -33,7 +27,7 @@
  */
 import React from "react";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 
 import { ARTIFACT_REVIEW_REDIRECT_RENDERER_ID } from "../agent-builder-ids";
 import { ensureDefaultFieldRenderersRegistered, registerFieldRendererBindings } from "../register-default-renderers";
@@ -43,6 +37,7 @@ import {
 } from "../run-step-rail-extra-entry";
 import { buildRunStepRail } from "../run-step-rail";
 import { RunStepRailPanel } from "../run-step-rail-panel";
+import { canResumeStoppedOrchestratorAction, resumeStoppedOrchestratorAction } from "../orchestrator-actions";
 import { OrchestratorStepperPanel } from "../orchestrator-stepper-panel";
 
 // --- Test doubles (the panel harness gate-card-alone-in-the-run-frame uses) ----
@@ -82,6 +77,7 @@ vi.mock("next/navigation", () => ({
 
 vi.mock("../orchestrator-actions", () => ({
   cancelOrchestratorAction: vi.fn(async () => ({ ok: true })),
+  canResumeStoppedOrchestratorAction: vi.fn(async () => true),
   resumeStoppedOrchestratorAction: vi.fn(async () => ({ ok: true })),
 }));
 
@@ -115,6 +111,7 @@ vi.mock("../use-runtime-field-renderer-bindings", () => ({
 }));
 
 vi.mock("../use-ag-ui-run-stream", () => ({
+  followRunAfterItsEnd: (_runId: string, resume: () => Promise<unknown>) => resume(),
   useAgUiRunStream: (_runId: string, opts: { initialStatus?: string }) => ({
     status: opts?.initialStatus ?? "pending_approval",
     interruptContext: stream.interruptContext,
@@ -400,7 +397,10 @@ describe("the paused step's own rail entry opens its card in the run detail (dep
     return render(
       <RunStepSelectionProvider value={{ selected, select: select as never }}>
         <RunStepRailPanel
-          entries={rail.entries}
+          entries={rail.entries.map((entry) => entry.key === "step:1"
+            ? { ...entry, replayKey: "step:1" as const }
+            : entry)}
+          runRunning={!runPaused}
           activeOrdinal={rail.activeOrdinal}
           reviewHrefBase=""
           runPaused={runPaused}
@@ -443,16 +443,17 @@ describe("the paused step's own rail entry opens its card in the run detail (dep
     expect(select).toHaveBeenCalledWith("detail");
   });
 
-  it("R8: a passed row and a row still to come select nothing and stay out of the tab order", () => {
+  it("R8: a passed row opens its replay and a future row stays out of the tab order", () => {
     const select = vi.fn();
     const { container } = railInFrame("schedule", select);
-    for (const label of ["Select blog idea", "Review blog draft"]) {
-      const trigger = stepTrigger(container, label);
-      expect(trigger.tabIndex).toBe(-1);
-      fireEvent.click(trigger);
-      fireEvent.keyDown(trigger, { key: "Enter" });
-    }
-    expect(select).toHaveBeenCalledTimes(0);
+    const passed = stepTrigger(container, "Select blog idea");
+    expect(passed.tabIndex).toBe(0);
+    fireEvent.click(passed);
+    expect(select).toHaveBeenCalledWith("step:1");
+    const future = stepTrigger(container, "Review blog draft");
+    expect(future.tabIndex).toBe(-1);
+    fireEvent.keyDown(future, { key: "Enter" });
+    expect(select).toHaveBeenCalledTimes(1);
   });
 
   it("R9: a pending review gate on the rail stands for the paused step, so the spine row opens nothing", () => {
@@ -473,7 +474,7 @@ describe("the paused step's own rail entry opens its card in the run detail (dep
     expect(select).toHaveBeenCalledTimes(0);
   });
 
-  it("R9b: a pending gate standing in the marked step's place is that step's row, so no spine row opens", () => {
+  it("R9b: a pending gate standing in the marked step's place is that step's row, so only earlier answers open", () => {
     const select = vi.fn();
     const rail = buildRunStepRail({
       templateSteps: SPINE.map((s) => ({
@@ -498,7 +499,10 @@ describe("the paused step's own rail entry opens its card in the run detail (dep
     expect(rail.activeOrdinal).toBe(2);
     const { container } = railInFrame("schedule", select, rail);
     expect(() => stepRow(container, "Pick the brand voice")).toThrow();
-    for (const label of ["Select blog idea", "Review blog draft", "Approve the LinkedIn post"]) {
+    fireEvent.click(stepTrigger(container, "Select blog idea"));
+    expect(select).toHaveBeenCalledWith("step:1");
+    select.mockClear();
+    for (const label of ["Review blog draft", "Approve the LinkedIn post"]) {
       const trigger = stepTrigger(container, label);
       expect(trigger.tabIndex).toBe(-1);
       fireEvent.click(trigger);
@@ -515,44 +519,26 @@ describe("the paused step's own rail entry opens its card in the run detail (dep
     expect(stepTrigger(container, "Pick the brand voice").tabIndex).toBe(-1);
   });
 
-  it("R13: a running run's active row is a step being worked, not a pause: it opens nothing", () => {
+  it("R13: a running step returns to the detail", () => {
     const select = vi.fn();
     const { container } = railInFrame("schedule", select, railWithIdeaAnswered(), false);
-    const voiceTrigger = stepTrigger(container, "Pick the brand voice");
-    expect(voiceTrigger.getAttribute("aria-selected")).toBe("true");
-    expect(voiceTrigger.tabIndex).toBe(-1);
-    fireEvent.click(voiceTrigger);
-    fireEvent.keyDown(voiceTrigger, { key: "Enter" });
-    fireEvent.keyDown(voiceTrigger, { key: " " });
-    expect(select).toHaveBeenCalledTimes(0);
+    const voice = stepTrigger(container, "Pick the brand voice");
+    expect(voice.tabIndex).toBe(0);
+    fireEvent.click(voice);
+    expect(select).toHaveBeenCalledWith("detail");
   });
 
-  it("R3: aria-current and data-run-surface-rail-selected keep main's meaning, the current REACHED step, whatever the detail shows and after a press (cinatra#3449, cinatra#4095)", () => {
-    // The builder reads the paused spine step, which has no answer yet, as
-    // "upcoming": a step the run has not reached is not current (#4095). The
-    // press opens the detail and marks nothing with either attribute.
-    const readings: string[] = [];
+  it("R3: the paused step is marked only while the detail is selected", () => {
     for (const selected of ["schedule", "detail"] as const) {
       const { container, unmount } = railInFrame(selected, vi.fn());
-      const voiceTrigger = stepTrigger(container, "Pick the brand voice");
-      fireEvent.click(voiceTrigger);
-      expect(voiceTrigger.getAttribute("data-run-surface-rail-reached")).toBe("false");
-      expect(voiceTrigger.hasAttribute("aria-current")).toBe(false);
-      expect(voiceTrigger.getAttribute("data-run-surface-rail-selected")).toBe("false");
-      readings.push(
-        Array.from(container.querySelectorAll("[data-run-surface-rail-step]"))
-          .map((row) => `${row.getAttribute("aria-current")}|${row.getAttribute("data-run-surface-rail-selected")}`)
-          .join(","),
-      );
+      const voice = stepTrigger(container, "Pick the brand voice");
+      expect(voice.getAttribute("aria-current")).toBe(selected === "detail" ? "step" : null);
+      expect(voice.getAttribute("data-run-surface-rail-selected")).toBe(String(selected === "detail"));
       unmount();
     }
-    expect(readings[0]).toBe(readings[1]);
-    expect(readings[0]).not.toContain("step|");
   });
 
-  it("R4: an answered-but-current reached row keeps main's current mark, and the press still opens the detail", () => {
-    // A rail whose active entry IS reached (main #4095 reads it current): the
-    // run is parked on a step whose answer is recorded and not yet passed.
+  it("R4: a reached row returns to the detail without a second mark on Schedule", () => {
     const select = vi.fn();
     const rail = buildRunStepRail({
       templateSteps: SPINE.map((s) => ({ index: s.index, stepNumber: s.stepNumber, label: s.label })),
@@ -566,9 +552,70 @@ describe("the paused step's own rail entry opens its card in the run detail (dep
       </RunStepSelectionProvider>,
     );
     const voiceTrigger = stepTrigger(container, "Pick the brand voice");
-    expect(voiceTrigger.getAttribute("aria-current")).toBe("step");
-    expect(voiceTrigger.getAttribute("data-run-surface-rail-selected")).toBe("true");
+    expect(voiceTrigger.getAttribute("aria-current")).toBeNull();
+    expect(voiceTrigger.getAttribute("data-run-surface-rail-selected")).toBe("false");
     fireEvent.click(voiceTrigger);
     expect(select).toHaveBeenCalledWith("detail");
+  });
+});
+
+describe("cinatra#7462: Resume is offered when the server says the run can be resumed", () => {
+  const STOPPED = { initialStatus: "stopped", lgThreadId: "ctx-1" };
+
+  it("shows it on a page loaded after the stop", async () => {
+    const view = render(<OrchestratorStepperPanel {...panelProps({ ...STOPPED, lgThreadId: null })} />);
+    await view.findByRole("button", { name: "Resume" });
+    expect(view.container.textContent).toContain("You stopped this run during review.");
+    expect(canResumeStoppedOrchestratorAction).toHaveBeenCalledWith("run-3035");
+  });
+
+  it.each([
+    ["says no", async () => false],
+    ["cannot be read", async () => { throw new Error("offline"); }],
+  ])("does not show it when the server %s", async (_answer, read) => {
+    vi.mocked(canResumeStoppedOrchestratorAction).mockImplementationOnce(read);
+    const view = render(<OrchestratorStepperPanel {...panelProps(STOPPED)} />);
+    await waitFor(() => expect(view.container.textContent).toContain("You stopped this run mid-execution."));
+    expect(view.queryByRole("button", { name: "Resume" })).toBeNull();
+  });
+
+  it("says neither until the answer is there", async () => {
+    const read = Promise.withResolvers<boolean>();
+    vi.mocked(canResumeStoppedOrchestratorAction).mockReturnValueOnce(read.promise);
+    const view = render(<OrchestratorStepperPanel {...panelProps(STOPPED)} />);
+    expect(view.container.textContent).toContain("Run stopped");
+    expect(view.container.textContent).not.toContain("You stopped this run");
+    expect(view.queryByRole("button", { name: "Resume" })).toBeNull();
+    await act(async () => read.resolve(true));
+    await view.findByRole("button", { name: "Resume" });
+  });
+
+  it.each([true, false])("asks once after a Pause on the open page (answer: %s)", async (allowed) => {
+    vi.mocked(canResumeStoppedOrchestratorAction).mockResolvedValueOnce(allowed);
+    const panel = (initialStatus: string) => <OrchestratorStepperPanel {...panelProps({ ...STOPPED, initialStatus })} />;
+    const view = render(panel("running"));
+    fireEvent.click(await view.findByRole("button", { name: "Pause" }));
+    // The stop is not in the log yet; the server's answer is enough.
+    if (allowed) await view.findByRole("button", { name: "Resume" });
+    else await waitFor(() => expect(view.queryByRole("button", { name: "Pause" })).toBeNull());
+    view.rerender(panel("stopped"));
+    await waitFor(() => expect(view.container.textContent).toContain(allowed ? "Agent paused at current step." : "You stopped this run mid-execution."));
+    expect(canResumeStoppedOrchestratorAction).toHaveBeenCalledTimes(1);
+    expect(view.queryByRole("button", { name: "Resume" }) !== null).toBe(allowed);
+    if (!allowed) return;
+    fireEvent.click(view.getByRole("button", { name: "Resume" }));
+    await waitFor(() => expect(resumeStoppedOrchestratorAction).toHaveBeenCalledWith("run-3035"));
+  });
+
+  it("does not use an answer of before the question was open again", async () => {
+    const read = Promise.withResolvers<boolean>();
+    vi.mocked(canResumeStoppedOrchestratorAction).mockReturnValueOnce(read.promise).mockResolvedValueOnce(false);
+    const panel = (initialStatus: string) => <OrchestratorStepperPanel {...panelProps({ ...STOPPED, initialStatus })} />;
+    const view = render(panel("stopped"));
+    view.rerender(panel("pending_approval"));
+    await act(async () => read.resolve(true));
+    view.rerender(panel("stopped"));
+    await waitFor(() => expect(view.container.textContent).toContain("You stopped this run mid-execution."));
+    expect(view.queryByRole("button", { name: "Resume" })).toBeNull();
   });
 });

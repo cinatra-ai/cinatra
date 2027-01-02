@@ -18,7 +18,7 @@ const BRIDGE_TOKEN = "test-token-32chars-XYZXYZXYZXYZ";
 const DECISION = "decision-2";
 
 const h = vi.hoisted(() => ({
-  run: { id: "run-1", orgId: "org-1", runBy: "user-1", templateId: "tpl-1", packageVersion: null, oboCeiling: null, projectId: null, sourceType: null },
+  run: { id: "run-1", orgId: "org-1", runBy: "user-1", templateId: "tpl-1", packageVersion: null, oboCeiling: [{ tier: "organization", id: "org-1" }], projectId: null, sourceType: null },
   /** The newest decision of the step in the run's CURRENT attempt, as the store reads it; null = none of this attempt. */
   decision: null as Record<string, unknown> | null,
   claims: 0,

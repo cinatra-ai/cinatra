@@ -113,7 +113,7 @@ const RUN = {
   runBy: "user-1",
   templateId: "tpl-1",
   packageVersion: null,
-  oboCeiling: null,
+  oboCeiling: [{ tier: "organization", id: "org-1" }],
 };
 // A frameless tool and a run-scoped tool on the road's allowlist.
 const FRAMELESS_TOOL = "trigger_config_set";
@@ -170,6 +170,15 @@ describe("the passthrough road refuses a publish the decision does not let throu
     const [run, step] = h.publishCallAllowed.mock.calls[0] as unknown as [{ id: string; templateId: string }, unknown];
     expect(run).toMatchObject({ id: RUN.id, templateId: RUN.templateId });
     expect(step).toBe(NODE);
+    expect(h.observed).toHaveLength(0);
+  });
+
+  it("a run without a valid stored scope is refused before the decision is asked for (cinatra#7659)", async () => {
+    h.readAgentRunById.mockResolvedValue({ ...RUN, oboCeiling: null });
+    const res = await POST(makeReq(RUN_SCOPED_TOOL, stepHeaders()));
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ code: "run_scope_missing" });
+    expect(h.publishCallAllowed).not.toHaveBeenCalled();
     expect(h.observed).toHaveLength(0);
   });
 

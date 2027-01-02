@@ -563,7 +563,9 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      `SKILL.md` unless it is `skills/<name>/SKILL.md` and a value of
      `cinatra.capabilities` is that `<name>`. It reads file paths only, outside
      `node_modules`, `__tests__` and `__fixtures__`. It runs in CI and at the
-     installation; no pinned package breaks it.
+     installation; no pinned package breaks it. A submission refuses a declared
+     `SKILL.md` of a connector too (`manifest.skill-in-another-kind`), because the
+     installation does.
    - The connector model rule (`connector.asks-model`, cinatra#7999,
      `connectorModelFindings`): a connector asks no model unless its manifest
      declares `cinatra.llmProvider`. `checkMoreRoleRules` runs it over one
@@ -614,7 +616,7 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      makes no call `x.registerProvider("chat-user-context", ...)`, with the id
      written whole, as a `const` of the file whose value is the text written whole, as
      such an `export const` of another file of the package, imported by name over a
-     relative path that names exactly one file, or as
+     relative path that names exactly one file or over the package's own name, or as
      the SDK's constant imported by name. Any other form of the call, and everything else, passes. The lists with their reasons and the limits stand at the rule. It runs
      in CI and at the installation; no pinned package breaks it.
    - The agent flow rules (cinatra#7020, `agentFlowFindings`): what an
@@ -631,12 +633,15 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      `flow.compile-refused` (cinatra#7704) names what the compile of an
      installation refuses about the shape and the steps of the flow: the shape of
      the document (`flowShapeErrors`), another form of the passthrough path, no end
-     step, a wait for a trigger and an `InputMessageNode` without outputs. The
+     step, a wait for a trigger and an `InputMessageNode` without outputs; and
+     what it refuses about the steps that file an artifact or save a list
+     (`artifactStepRefusals`: `artifact_materialize`, `list_bind`, the list form of
+     `objects_save_many`, and a passthrough `data.tool` that is no literal text). The
      compiler calls these functions (`compileOasAgentJson`,
      `packages/agents/src/oas-compiler.ts`); it asks them one after another, and the
      check lists every one once the shape passes. A submission and the check of a
-     repository refuse by this rule, by the five above and by every rule named below
-     (cinatra#7019). No installation refuses by them; it does not run them and refuses
+     repository refuse by this rule, by the five above and by the rules named below
+     (cinatra#7019), except where the text of a rule says that it warns. No installation refuses by them; it does not run them and refuses
      by itself. The other refusals of the compile are
      not read. The same
      reading compares `cinatra.llmRequirements` with the flow (cinatra#7022):
@@ -1947,7 +1952,7 @@ own repository runs them on itself. What each rule reads is written beside it.
 | a `.tsx` or `.jsx` file of a skill or a workflow | `roles.screen-file-in-skill-or-workflow` |
 
 Limits of `manifest.file-name-case`: of the imports it reads `import`, re-export
-and `import()` by a relative path; `require()` and the package's own name are the
+and `import()` by a relative path or by the package's own name; `require()` is the
 next stage. It does not name the target of a
 display's `exports` key, and it does not report a folder in other capitals
 within a package below `node_modules` of an agent. Capitals are the letters A to Z.
@@ -2026,10 +2031,9 @@ those that npm publishes. The installation, core's CI gate for skills and the ch
 function (`packages/extensions/check/src/skill-folders.mjs`). None of them enters a folder named
 `dist`, `build`, `coverage`, `node_modules`, `.next`, `.turbo` or `.git`: a skill with such a name
 counts as missing, and a `SKILL.md` in such a folder is not reported. The content of the file, the
-name of its folder, `cinatra.skillRole` and the form of the package name are not judged; an
-installation refuses these with its own reading of the packaging. A second skill, or a
-`SKILL.md` at another place, that a repository holds and does not publish is not reported, and an
-installation from that repository refuses it.
+name of its folder, `cinatra.skillRole` and the form of the package name are judged at a
+submission alone (below). A second skill, or a `SKILL.md` at another place, that a repository keeps
+and does not publish is not reported, and an installation from that repository refuses it.
 
 A connector without a start file runs only from the image of the application. An uploaded
 package and a repository are refused without one, also with `"bundled-react"`; the check
@@ -2040,7 +2044,30 @@ submission says `connector.setup-page-only-in-image`, a warning, for such a pack
 The check package names no connector whose scope is
 fixed: the check of a repository reads the list from the SDK, and a caller with a list of files
 hands it over in `rules`. Without it, that rule does not run. The form of a version and of a range is not judged, and neither is the
-form of the name of an agent or a skill.
+form of the name of an agent.
+
+**What an installation refuses about the skills of a package** (cinatra#7704,
+`packages/extensions/check/src/skill-packaging.mjs`). These rules run at a submission alone. They
+hand the files of the package to the installation's verdict, as
+`src/lib/skill-packaging-install-gate.ts` does, and report one finding for each reason it gives. The
+verdict is `scripts/audit/_lib/skill-packaging-verdict.mjs`; the check package has a copy of it,
+byte for byte, at `src/vendor/skill-packaging-verdict.mjs`, compared by a test. The first stays
+where it is, because new extensions copy it from there, and the check package imports nothing
+outside its folder.
+
+| What is refused | Rule |
+|---|---|
+| a skill package: a `SKILL.md` whose head is missing or does not give what the verdict asks | `manifest.skill-head-invalid` |
+| a skill package: a name in the head other than the name of the folder | `manifest.skill-name-mismatch` |
+| a skill package: a `SKILL.md` of more than 500 lines, a final line feed counting as one more | `manifest.skill-too-long` |
+| a skill package: a reference in `SKILL.md` to a file that is not in the folder of the skill | `manifest.skill-reference-missing` |
+| a skill package: a folder of the skill of 30 MiB or more | `manifest.skill-too-large` |
+| a skill package: a `cinatra.skillRole` other than "injectable", "matcher" or "internal" | `manifest.skill-role-invalid` |
+| a skill package: a name that is not `@<vendor>/<name>` | `manifest.skill-package-name` |
+| a package of another kind: any `SKILL.md`, in a connector also a declared one | `manifest.skill-in-another-kind` |
+
+The folders that the installation does not enter are not entered here either. A package whose
+`cinatra.kind` is none of the four kinds gets none of these; the kind has its own finding.
 
 **What an installation asks of the manifest of an agent** (cinatra#7704,
 `packages/extensions/check/src/agent-manifest.mjs`). An installation refuses these with
@@ -2219,6 +2246,16 @@ the package's published source files only.
     enter it), while installation requires runtime dependencies to be bundled
     (`src/lib/extension-package-store-core.ts:445`).
 
+## An import of a package's own name (cinatra#7704)
+
+Node knows a package's own name, and a path below it, only through the `exports`
+of the `package.json` nearest to the importing file. A rule that follows a
+package's own files reads such an import as it reads a relative one: the path that
+`exports` gives for it is the file (`ownNamePath`). The assistant chat rule, the
+host peer rule, `manifest.file-name-case` and the port rule do so. The import step
+of the check service asks Node itself and reports an own name that does not
+resolve as a missing file (`imports.file-not-in-package`).
+
 ## The rules over the source text of a package (cinatra#7012)
 
 Seven rules read the source text of an extension package:
@@ -2240,13 +2277,15 @@ not match is not read.
   `import <names> from "…"`; `import "…"`; `export <names> from "…"`;
   `require("…")`; `import("…")`. A blank stands only where JavaScript needs
   one: `import{a}from"…"` is read too. Names are
-  letters from `a` to `z`, digits, `_`, `*`, `{`, `}`, commas and blanks.
+  letters from `a` to `z`, digits, `_`, `*`, `{`, `}`, commas and blanks. A name
+  that starts with `.` or `/`, the package's own name and a path below it are the
+  package's own files and no finding.
 - **The file system** (`FS_IMPORT_RE`): `fs` or `fs/promises`, with or without
   `node:`, in quotes after `from`, in `require(` or in `import(`.
 - **The environment:** the text `process.env`.
 - **A port** (`CTX_ACCESS_RE`): the text `ctx.<name>`, in the start file and in
-  each file it exports from with `export * from "./…"` or
-  `export { … } from "./…"` (`localReExports`), one step.
+  each file it exports from with `export * from` or `export { … } from`, by a
+  relative name or by the package's own name (`localReExports`), one step.
 - **The start file:** the file that the loader takes (`declaredServerEntry`):
   the target of the `exports` key that `cinatra.serverEntry` names, from a map of
   conditions the value of `import`, else `default`, else `require`; without that
@@ -2585,7 +2624,11 @@ declares `metadata.cinatra.publishes: true` (the loader puts the gate
 `cinatra_publish_gate__<node>` there). A step that names a tool that acts
 outward (it sends a message or publishes) must therefore be a publishing step,
 or sit under one; `publishes: false` or the risk class `read_only` on such a
-step fails too. The check `scripts/audit/outward-tool-publishing-step-gate.mjs`
+step fails too. One step needs no card: a passthrough step that calls
+`agent_creation_request_propose` and declares `metadata.cinatra.filesAfterAnswer`
+(one field with its one value, read by the run's own reader `readFilingAnswer`,
+cinatra#6472). The host stored the digest of the draft when the run paused, and the step files only that draft,
+only after a person's answer, and once. The check `scripts/audit/outward-tool-publishing-step-gate.mjs`
 reads every pinned agent on every change. Findings at the pins when it landed
 are recorded in `scripts/audit/outward-tool-publishing-step-gate.recorded.json`
 (`findings`, each `{ item, issue }`, item
@@ -3006,7 +3049,10 @@ A person decides to publish or send on core's one publish card. An input step of
 a flow's own whose answer decides whether the next outward step runs is a second
 implementation of that decision, also when the outward step declares
 `metadata.cinatra.publishes: true` and the card follows (the person is then
-asked twice). The check
+asked twice). One case is allowed: the input step whose form offers the answer that a
+step filing a drafted agent's proposal declares in
+`metadata.cinatra.filesAfterAnswer` (cinatra#6472). No card follows there, and the
+host files only the draft whose digest it stored at the pause, after a person's answer, once. The check
 `scripts/audit/input-step-before-outward-step-gate.mjs` reads every pinned agent
 on every change. Findings at the pins are recorded in
 `scripts/audit/input-step-before-outward-step-gate.recorded.json` (`findings`,

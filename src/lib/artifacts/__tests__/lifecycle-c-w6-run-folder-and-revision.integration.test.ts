@@ -165,12 +165,28 @@ async function stage(runId: string, relPath: string, text: string) {
   });
 }
 
+/** The run row with the scope that a start stores; by default that of the organization. */
+async function startedRun(runId = nextId("run"), scope: string | null = JSON.stringify([{ tier: "organization", id: ORG }])) {
+  await sql(
+    `INSERT INTO "${S()}"."agent_templates" (id, name, package_name, source_nl, compiled_plan, input_schema, approval_policy)
+       VALUES ($1, $1, $1, '', '[]', '{}', '{}') ON CONFLICT (id) DO NOTHING`,
+    [TEMPLATE],
+  );
+  await sql(
+    `INSERT INTO "${S()}"."agent_runs" (id, template_id, org_id, status, input_params, obo_ceiling)
+       VALUES ($1, $2, $3, 'completed', '{}', $4) ON CONFLICT (id) DO NOTHING`,
+    [runId, TEMPLATE, ORG, scope],
+  );
+  return runId;
+}
+
 /** Drive the pickup for one run through the PRODUCTION seams. */
 async function pickUp(input: {
   runId: string;
   fileBindings?: import("@/lib/artifacts/default-road-pickup").RunFileBinding[];
   endNodeOutputs?: Record<string, unknown> | null;
 }) {
+  await startedRun(input.runId);
   const files = await folder.listRunOutputFiles({ orgId: ORG, runId: input.runId });
   return pickup.pickUpDefaultRoadOutputs(
     {
@@ -511,7 +527,7 @@ describe.skipIf(!HAS_REAL_DB)(
 
     it("the winner lands revision 2 and the loser naming revision 1 is refused stale_base", async () => {
       const seeded = await seedArtifact();
-      const runId = nextId("run");
+      const runId = await startedRun();
 
       const winner = await appendMod.appendArtifactRevision({
         orgId: ORG,
@@ -569,7 +585,7 @@ describe.skipIf(!HAS_REAL_DB)(
       const seeded = await seedArtifact();
       const refused = await appendMod.appendArtifactRevision({
         orgId: ORG,
-        runId: nextId("run"),
+        runId: await startedRun(),
         nodeId: "AppendNodeC",
         artifactId: seeded.artifactId,
         baseRepresentationRevisionId: nextId("not-a-revision"),
@@ -596,9 +612,140 @@ describe.skipIf(!HAS_REAL_DB)(
       expect(refused).toMatchObject({ ok: false, reason: "artifact_not_found" });
     });
 
+    const scopeOf = (...parts: Array<[tier: string, id: string]>) =>
+      JSON.stringify([...parts, ["organization", ORG]].map(([tier, id]) => ({ tier, id })));
+
+    /** An artifact of this owner and project, and a revision of it by a run that stores this scope. */
+    async function seedInScope(owner: readonly [string, string], projectId: string | null, scope: string | null, text?: string) {
+      const seeded = await seedArtifact();
+      await sql(`UPDATE "${S()}"."objects" SET owner_level = $2, owner_id = $3, project_id = $4 WHERE id = $1`, [seeded.artifactId, ...owner, projectId]);
+      const runId = await startedRun(undefined, scope);
+      const content = text ?? `${MARKDOWN_NOTE}\n\nA revision of ${runId}.\n`;
+      const append = () => appendMod.appendArtifactRevision({
+        orgId: ORG,
+        runId,
+        nodeId: "AppendNodePlace",
+        artifactId: seeded.artifactId,
+        baseRepresentationRevisionId: seeded.revisionId,
+        content,
+        mime: "text/markdown",
+        createdBy: "user-3030",
+        extension: NOTE_EXT,
+      });
+      return { ...seeded, runId, content, append };
+    }
+
+    it("revises for a run only an artifact inside the scope the run stores (cinatra#7659)", async () => {
+      const teamA = scopeOf(["team", "team-a"]);
+      const projectA = scopeOf(["project", "project-a"]);
+      const both = scopeOf(["team", "team-a"], ["project", "project-a"]);
+      const answers: Record<string, string> = {};
+      const cases: Array<[name: string, owner: [string, string], projectId: string | null, scope: string | null]> = [
+        ["its own team", ["team", "team-a"], null, teamA],
+        ["another team", ["team", "team-b"], null, teamA],
+        ["the organization, for a run of a team", ["organization", ORG], null, teamA],
+        ["its own project", ["organization", ORG], "project-a", projectA],
+        ["another project", ["organization", ORG], "project-b", projectA],
+        ["no project, for a run of a project", ["organization", ORG], null, projectA],
+        ["its own team and project", ["team", "team-a"], "project-a", both],
+        ["its own team in another project", ["team", "team-a"], "project-b", both],
+        ["another team in its own project", ["team", "team-b"], "project-a", both],
+        ["a team, for a run of the organization", ["team", "team-b"], null, scopeOf()],
+        ["the organization, for a run without a stored scope", ["organization", ORG], null, null],
+        ["its own team, for a run whose stored scope cannot be read", ["team", "team-a"], null, "damaged"],
+      ];
+      for (const [name, owner, projectId, scope] of cases) {
+        const seeded = await seedInScope(owner, projectId, scope);
+        const result = await seeded.append();
+        answers[name] = result.ok ? `revision ${result.revision}` : result.reason;
+        // A refused revision leaves the whole text as it was.
+        expect(await artifactText(seeded.artifactId)).toBe(result.ok ? seeded.content : MARKDOWN_NOTE);
+      }
+      expect(answers).toEqual({
+        "its own team": "revision 2",
+        "another team": "artifact_not_found",
+        "the organization, for a run of a team": "artifact_not_found",
+        "its own project": "revision 2",
+        "another project": "artifact_not_found",
+        "no project, for a run of a project": "artifact_not_found",
+        "its own team and project": "revision 2",
+        "its own team in another project": "artifact_not_found",
+        "another team in its own project": "artifact_not_found",
+        "a team, for a run of the organization": "revision 2",
+        "the organization, for a run without a stored scope": "artifact_not_found",
+        "its own team, for a run whose stored scope cannot be read": "artifact_not_found",
+      });
+    });
+
+    /** A transaction that holds the row of an artifact, and moves the artifact when it commits. */
+    async function holdArtifact(artifactId: string, projectId: string) {
+      const mover = new Client({ connectionString: DB_URL });
+      await mover.connect();
+      await mover.query("BEGIN");
+      await mover.query(`UPDATE "${S()}"."objects" SET project_id = $2 WHERE id = $1`, [artifactId, projectId]);
+      const pid = (await mover.query("SELECT pg_backend_pid() AS pid")).rows[0].pid as number;
+      return {
+        /** Until the append has stored its file and waits for the row. */
+        waitedFor: () => vi.waitFor(async () => {
+          const waiting = await sql("SELECT 1 FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid))", [pid]);
+          expect(waiting.rows).toHaveLength(1);
+        }, { timeout: 20_000, interval: 50 }),
+        commit: () => mover.query("COMMIT"),
+        end: () => mover.end(),
+      };
+    }
+
+    it.each([
+      ["out of the scope of the run: no row of the revision stays", scopeOf(["project", "project-a"]), "artifact_not_found"],
+      ["within the scope of the run: the revision is written once", scopeOf(), "revision 2"],
+    ])("an artifact that moves to another project while its revision is written, %s (cinatra#7659)", async (_name, scope, answer) => {
+      const seeded = await seedInScope(["organization", ORG], "project-a", scope);
+      const count = async (table: string, where: string, value: string) =>
+        Number((await sql(`SELECT count(*) AS n FROM "${S()}"."${table}" WHERE ${where}`, [value])).rows[0]!.n);
+      const mover = await holdArtifact(seeded.artifactId, "project-b");
+      try {
+        const pending = seeded.append();
+        await mover.waitedFor();
+        await mover.commit();
+        const result = await pending;
+        expect(result.ok ? `revision ${result.revision}` : result.reason).toBe(answer);
+        const written = result.ok ? 1 : 0;
+        expect(await artifactText(seeded.artifactId)).toBe(result.ok ? seeded.content : MARKDOWN_NOTE);
+        expect(repMod.listRepresentations(ORG, seeded.artifactId)).toHaveLength(1 + written);
+        expect(await count("artifact_materializations", "run_id = $1", seeded.runId)).toBe(written);
+        expect(await count("artifact_produced_outbox", "emitter = 'artifact_revision_append' AND artifact_id = $1", seeded.artifactId)).toBe(written);
+      } finally {
+        await mover.end();
+      }
+    });
+
+    it("a revision refused because its artifact moved leaves the shared file to a write of the same bytes that runs beside it (cinatra#7659)", async () => {
+      const text = `${MARKDOWN_NOTE}\n\nThe same text for two artifacts ${nextId("text")}.\n`;
+      const refused = await seedInScope(["organization", ORG], "project-a", scopeOf(["project", "project-a"]), text);
+      const other = await seedInScope(["organization", ORG], "project-a", scopeOf(), text);
+      const first = await holdArtifact(refused.artifactId, "project-b");
+      const second = await holdArtifact(other.artifactId, "project-a");
+      try {
+        // The refused append stores the file first. The other one finds it and has not committed yet.
+        const refusal = refused.append();
+        await first.waitedFor();
+        const revision = other.append();
+        await second.waitedFor();
+        await first.commit();
+        expect(await refusal).toMatchObject({ ok: false, reason: "artifact_not_found" });
+        await second.commit();
+        expect(await revision).toMatchObject({ ok: true, revision: 2 });
+        expect(await artifactText(other.artifactId)).toBe(text);
+        expect(await artifactText(refused.artifactId)).toBe(MARKDOWN_NOTE);
+      } finally {
+        await first.end();
+        await second.end();
+      }
+    });
+
     it("records the run's declared gate as the review of the revision it appended", async () => {
       const seeded = await seedArtifact();
-      const runId = nextId("run");
+      const runId = await startedRun();
       const reviewTaskId = nextId("gate");
       const appended = await appendMod.appendArtifactRevision({
         orgId: ORG,
@@ -624,7 +771,7 @@ describe.skipIf(!HAS_REAL_DB)(
 
     it("returns the same revision, without appending a second, when one node re-drives with the same bytes", async () => {
       const seeded = await seedArtifact();
-      const runId = nextId("run");
+      const runId = await startedRun();
       const args = {
         orgId: ORG,
         runId,
@@ -789,7 +936,7 @@ describe.skipIf(!HAS_REAL_DB)("the convergence round's rules", () => {
   it("revises BOTH artifacts when one node appends the same bytes to each", async () => {
     const first = await seedNote();
     const second = await seedNote();
-    const runId = nextId("run");
+    const runId = await startedRun();
     const addition = `${MARKDOWN_NOTE}\n\nThe same paragraph, twice over.\n`;
 
     const toFirst = await appendMod.appendArtifactRevision({
@@ -832,7 +979,7 @@ describe.skipIf(!HAS_REAL_DB)("the convergence round's rules", () => {
 
   it("leaves no resource row and no bytes behind when a base is refused", async () => {
     const seeded = await seedNote();
-    const runId = nextId("run");
+    const runId = await startedRun();
     const winner = await appendMod.appendArtifactRevision({
       orgId: ORG,
       runId,
@@ -876,7 +1023,7 @@ describe.skipIf(!HAS_REAL_DB)("the convergence round's rules", () => {
     const seeded = await seedNote();
     const refused = await appendMod.appendArtifactRevision({
       orgId: ORG,
-      runId: nextId("run"),
+      runId: await startedRun(),
       nodeId: "AppendNodeWrongType",
       artifactId: seeded.artifactId,
       baseRepresentationRevisionId: seeded.revisionId,
@@ -892,7 +1039,7 @@ describe.skipIf(!HAS_REAL_DB)("the convergence round's rules", () => {
 
   it("answers a concurrent retry of the same append with the revision it landed, never a false stale base", async () => {
     const seeded = await seedNote();
-    const runId = nextId("run");
+    const runId = await startedRun();
     const args = {
       orgId: ORG,
       runId,

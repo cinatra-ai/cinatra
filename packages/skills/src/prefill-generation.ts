@@ -3,6 +3,7 @@ import { runResolvedDeterministicLlmTask, resolveConfiguredLlmRuntime } from "@c
 import { readSkillFileContent } from "./skills-store";
 import { updateSkillPrefillTextInDatabase, readSkillCatalogFromDatabase } from "@/lib/database";
 import { ensureSkillForCapability } from "./extension-skill-resolver";
+import { runSkillEntry } from "./run-skill";
 
 // The prefill meta-skill is resolved by stable, package-OWNED capability key
 // (declared in the providing extension's `cinatra.capabilities`) via the
@@ -16,16 +17,18 @@ function buildPrefillUserPrompt(skillContent: string): string {
 }
 
 /**
- * Read the prefill meta-skill's SKILL.md body from the catalog row the
- * capability resolver just registered. Fails LOUD: an unreadable meta-skill is a
+ * Read the prefill meta-skill's SKILL.md body: the job belongs to no organization,
+ * so the workspace's installation, else the catalog row the capability resolver
+ * just registered. Fails LOUD: an unreadable meta-skill is a
  * configuration error, and generating prefill text without its instructions
  * would silently produce garbage.
  */
 async function readPrefillMetaSkillBody(prefillSkillId: string): Promise<string> {
   const catalog = readSkillCatalogFromDatabase();
-  const record = catalog.skills.find(
+  const shared = catalog.skills.find(
     (entry) => (entry as Record<string, unknown>).id === prefillSkillId,
-  ) as Record<string, unknown> | undefined;
+  ) as { packageId?: string; content?: unknown; sourcePath?: unknown } | undefined;
+  const record = (await runSkillEntry({ id: prefillSkillId, packageId: shared?.packageId }, null)) ?? shared;
   const inlineBody =
     typeof record?.content === "string" ? record.content.trim() : "";
   if (inlineBody) return inlineBody;

@@ -267,7 +267,7 @@ export function MarketplaceDetailModal({
       )}
       {/* Backdrop comes from DialogContent's default overlay (portalled to
           body, so it escapes any transformed card ancestor and dims the whole
-          viewport below the top-16 navbar). */}
+          viewport below the navbar). */}
       <DialogContent
         // The drawn §II panel's stable conformance id (cinatra#2736): the
         // drawing marks this dialog with the extension-detail anchor written
@@ -280,12 +280,13 @@ export function MarketplaceDetailModal({
         // The hero renders the visible title; a screen-reader title is always
         // present for the dialog label. No description → suppress the Radix
         // missing-description warning explicitly. The className reshapes the
-        // centered dialog into a below-navbar, internally-scrolling panel.
+        // centered dialog into a below-navbar, internally-scrolling panel: 1rem
+        // below the lower edge of the app header (src/app/globals.css).
         aria-describedby={undefined}
         className={cn(
           // §V chrome: 720px wide, radius 12, on the page surface
           // (`--paper`/background), not the white `surface-strong` card level.
-          "top-20 flex max-h-[calc(100vh-6rem)] w-[calc(100%-2rem)] max-w-[720px] translate-y-0 flex-col gap-0 overflow-hidden rounded-[12px] p-0 sm:max-w-[720px]",
+          "top-[calc(var(--app-header-edge,0px)+1rem)] flex max-h-[calc(100%-var(--app-header-edge,0px)-2rem)] w-[calc(100%-2rem)] max-w-[720px] translate-y-0 flex-col gap-0 overflow-hidden rounded-[12px] p-0 sm:max-w-[720px]",
           "bg-background",
         )}
       >
@@ -305,8 +306,12 @@ export function MarketplaceDetailModal({
           </DialogClose>
         </div>
 
-        {/* Body — vertical scroll only (§V: 24px/26px padding). */}
-        <div className="flex-1 overflow-x-hidden overflow-y-auto px-6.5 py-6">
+        {/* Body — vertical scroll only (§V: 24px/26px padding). Beside the
+            sidebar the dialog can be narrower than the window lets expect, so
+            a layout of a wide window also asks for the width of this box: 540px
+            and 652px are its least widths at sm and md without a sidebar
+            (cinatra#7866). */}
+        <div className="@container/marketplace-detail flex-1 overflow-x-hidden overflow-y-auto px-6.5 py-6">
           {status === "loading" || status === "idle" ? (
             <ModalLoading />
           ) : status === "notfound" ? (
@@ -477,7 +482,7 @@ function ModalHero({
   return (
     // 0.5.0 §II hero row: 18px gap, the name + byline block CENTRED vertically
     // against the square logo; the price stays pinned to the top (self-start).
-    <div data-slot="marketplace-modal-hero" className="flex flex-wrap items-center gap-4.5 sm:flex-nowrap">
+    <div data-slot="marketplace-modal-hero" className="flex flex-wrap items-center gap-4.5 sm:@min-[540px]/marketplace-detail:flex-nowrap">
       {/* §V logo tile: 64×64, radius 15, white surface, hairline + soft
           shadow. A logo of any shape is drawn whole and centred at 34px; without
           one the tile shows the first letter of the name in the extension's
@@ -499,17 +504,19 @@ function ModalHero({
         )}
       </div>
       <div className="flex min-w-0 flex-1 flex-col gap-2">
-        {/* §V title: Archivo (display) italic 800 23px ink — the named
-            `text-modal-title` token (globals.css @theme). Prefer the
+        {/* The title of the detail header: sans 600, 24px, upright. The retro
+            theme draws its own title type on this slot (retro.css). Prefer the
             caller-supplied human-readable name (the Installed page hydrates it
             from the per-kind manifest displayName); the fetched storefront
             title is the fallback. Never the raw package slug (owner ruling:
-            the modal shows the human name, not the package name). */}
+            the modal shows the human name, not the package name). A word that
+            is wider than its column breaks (the rule of all dialogs in
+            globals.css), so it stays clear of the price. */}
         {/* data-slot: conformance stable-id contract (cinatra#986) — the name
             field binds the manifest displayName, never the package slug. */}
         <h2
           data-slot="marketplace-modal-name"
-          className="font-display text-modal-title font-extrabold italic text-foreground"
+          className="font-sans text-page-title-md font-semibold tracking-normal text-foreground"
         >
           {card.displayName || detail.displayName}
         </h2>
@@ -529,12 +536,12 @@ function ModalHero({
       {/* Price line, extensions page section II.1: top right, 16px, weight 500.
           Pinned to the TOP of the centred header (self-start + 4px top pad)
           even though the name/byline block centres against the logo. The retro
-          pack keeps 14px bold (retro.css). Below sm the header wraps and the
+          pack keeps 14px bold (retro.css). Where the dialog is narrow the header wraps and the
           price takes a line of its own, so it never squeezes the name. */}
       {detail.cost && (
         <div
           data-slot="marketplace-modal-price"
-          className="w-full shrink-0 self-start pt-1 text-base font-medium text-foreground sm:w-auto"
+          className="w-full shrink-0 self-start pt-1 text-base font-medium text-foreground sm:@min-[540px]/marketplace-detail:w-auto"
         >
           {detail.cost}
         </div>
@@ -550,7 +557,7 @@ function DetailsTab({ detail }: { detail: MarketplaceDetailView }) {
   const lastUpdated = formatRelativeDate(detail.freshnessAt);
 
   return (
-    <div className="flex flex-col gap-7.5 md:flex-row md:items-start">
+    <div className="flex flex-col gap-7.5 md:@min-[652px]/marketplace-detail:flex-row md:@min-[652px]/marketplace-detail:items-start">
       {/* §V README column: the README rendered BARE on the dialog's paper —
           no panel, no "Description" section heading (the README's own
           headings lead). */}
@@ -568,7 +575,7 @@ function DetailsTab({ detail }: { detail: MarketplaceDetailView }) {
       {/* §V specs column: a bordered `--surface` panel, hairline-divided rows
           of bold ink labels over mono muted values, closing with the
           Dependencies list when the extension declares any. */}
-      <dl className="w-full shrink-0 self-start rounded-[8px] border border-line bg-surface px-3.5 py-1 md:w-[210px]">
+      <dl className="w-full shrink-0 self-start rounded-[8px] border border-line bg-surface px-3.5 py-1 md:@min-[652px]/marketplace-detail:w-[210px]">
         <SpecRow label="Version" value={detail.latestVersion ?? "—"} divider />
         <SpecRow label="Last updated" value={lastUpdated ?? "—"} divider />
         {/* §V: "Compatible up to" is a PLAIN specs row — bold ink label over
@@ -771,7 +778,7 @@ function ReviewsTab({ detail }: { detail: MarketplaceDetailView }) {
   const total = ratingSummary.total;
 
   return (
-    <div className="flex flex-col gap-7.5 md:flex-row md:items-start">
+    <div className="flex flex-col gap-7.5 md:@min-[652px]/marketplace-detail:flex-row md:@min-[652px]/marketplace-detail:items-start">
       <div className="min-w-0 flex-1">
         {/* §V reviews heading: "{n} reviews for {name}", 16px bold ink, 4px
             below before the first review row. */}
@@ -788,16 +795,16 @@ function ReviewsTab({ detail }: { detail: MarketplaceDetailView }) {
           </ul>
         )}
       </div>
-      {/* §V rating summary: italic-800 average beside the star row, then the
+      {/* §V rating summary: the average beside the star row, then the
           5→1 histogram (grey fills on the muted track). */}
-      <div className="w-full shrink-0 md:w-[210px]">
+      <div className="w-full shrink-0 md:@min-[652px]/marketplace-detail:w-[210px]">
         <h3 className="mb-3.5 text-base font-bold text-foreground">Rating summary</h3>
         <div className="flex items-center gap-4">
-          {/* §V average numeral: Archivo italic 800 40px ink at line-height 1
-              — the named `text-rating-average` token (globals.css @theme). */}
+          {/* The average: sans 600, 36px at line-height 1, upright. The retro
+              theme draws its own numeral on this slot (retro.css). */}
           <span
             data-slot="marketplace-rating-average"
-            className="font-display text-rating-average font-extrabold italic text-muted-foreground"
+            className="font-sans text-4xl leading-none font-semibold text-muted-foreground"
           >
             {ratingSummary.average.toFixed(1)}
           </span>
@@ -837,7 +844,8 @@ function ReviewItem({ review, isLast }: { review: MarketplaceDetailReview; isLas
     <li className={cn("flex gap-3.25 py-3.75", !isLast && "border-b border-line")}>
       <span
         aria-hidden="true"
-        className="flex size-9.5 shrink-0 items-center justify-center rounded-full font-display text-sm font-extrabold italic"
+        data-slot="marketplace-review-initials"
+        className="flex size-9.5 shrink-0 items-center justify-center rounded-full font-sans text-sm font-normal"
         style={{ background: bg, color: fg }}
       >
         {reviewInitials(review.author)}

@@ -2,7 +2,7 @@
 // THE SKILL-PACKAGING VERDICT (cinatra#2089, epic #2086 S2).
 //
 // One module decides whether a skill bundle / a `kind:"skill"` extension / a
-// non-skill extension conforms to the Anthropic-schema packaging contract. It
+// non-skill extension conforms to the packaging contract of Agent Skills. It
 // is consumed IDENTICALLY by:
 //
 //   - CI            — `scripts/audit/skill-packaging-gate.mjs` (+ the
@@ -47,7 +47,7 @@ export const VERDICT_CONTRACT_VERSION = 2;
 // ---------------------------------------------------------------------------
 
 /**
- * The ONLY top-level SKILL.md frontmatter keys the upstream Anthropic validator
+ * The ONLY top-level SKILL.md frontmatter keys the upstream validator
  * (`skill-creator/quick_validate.py`) permits. Cinatra semantics (match rules,
  * watches, requires_execution, capability ids, role) live UNDER `metadata:` or,
  * preferably, in the extension manifest — never at top level.
@@ -74,12 +74,11 @@ export const SKILL_ROUTER_MAX_LINES = 500;
  * Boundary rule (S0, #2087): reject when EITHER the archive bytes OR the
  * uncompressed file total REACHES this value.
  *
- * MIRRORS `ANTHROPIC_SKILL_MAX_UPLOAD_BYTES` in
- * packages/llm/src/tools/anthropic-skill-content-hash.ts, and the
- * "agreement pins" test in `__tests__/skill-packaging-gate.test.mjs` asserts the
- * two are equal — a packaging gate that rejected at a different size than the
- * uploader would either pass bundles the upload then refuses, or refuse bundles
- * the API accepts.
+ * MIRRORS the upload limit of a skill in packages/llm: the "agreement pins" test
+ * in `scripts/audit/__tests__/skill-packaging-gate.test.mjs` imports that limit
+ * and asserts the two are equal — a packaging gate that rejected at a different
+ * size than the uploader would either pass bundles the upload then refuses, or
+ * refuse bundles the API accepts.
  *
  * Raised 30,000,000 -> 31,457,280 (30 MiB) with the S7 live evidence
  * (cinatra#2094): the API ACCEPTED a rooted canonical zip the old value rejected,
@@ -189,7 +188,7 @@ export function readSkillFrontmatterStrict(content) {
 }
 
 /**
- * Validate a SKILL.md's frontmatter against the Anthropic schema. Returns a
+ * Validate a SKILL.md's frontmatter against the schema of the upstream validator. Returns a
  * human-readable reason string, or `null` when valid.
  *
  * This IS the rule set the pre-existing `skill-frontmatter-gate` enforced; it

@@ -71,6 +71,10 @@ export default defineConfig({
         find: /^@cinatra-ai\/skills$/,
         replacement: path.join(__dirname, "tests/__stubs__/cinatra-skills.ts"),
       },
+      {
+        find: "@cinatra-ai/skills/run-skill",
+        replacement: path.join(__dirname, "packages/skills/src/run-skill.ts"),
+      },
       // @cinatra-ai/mcp-client is a light barrel leaf (no heavy transitive
       // deps) imported by several root-vitest-covered modules (e.g.
       // src/app/api/chat, src/app/api/agents). Map it straight to source so
@@ -405,6 +409,7 @@ export default defineConfig({
     setupFiles: [
       path.join(__dirname, "vitest/setup-focus-scope-timer.ts"),
       path.join(__dirname, "tests/mock-extension-database-lock.ts"),
+      path.join(__dirname, "tests/mock-ordinary-agent-run.ts"),
     ],
     // The wholesale `pnpm test:root` runs the entire root include (~4200 tests /
     // ~400 files) in one process. Several guards are repo-wide source scanners

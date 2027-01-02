@@ -198,10 +198,19 @@ describe("a file that could not be looked at", () => {
     expect(hints).toEqual([unread("a.mjs"), { code: "loaded_later", file: "b.mjs", line: 2 }]);
   });
 
-  it("is the first one that the total size limit leaves out, and the only one", () => {
-    const entries = [file("d.mjs", "x"), file("c.mjs", "eval(3)"), file("a.mjs", "eval(1)"), file("b.mjs", "eval(2)")];
+  it("is every file from the first one that the total size limit leaves out, behind what was found", () => {
+    // d.mjs and node_modules/e.mjs would still fit; they are not read either.
+    const entries = [file("node_modules/e.mjs", ""), file("d.mjs", ""), file("c.mjs", "eval(3)"), file("a.mjs", "eval(1)"), file("b.mjs", "eval(2)"), file("e.mjs", "eval(123456789)")];
     const hints = codeHints(entries, { limits: { fileBytes: 10, totalBytes: 14 } });
-    expect(hints).toEqual([unread("c.mjs"), { code: "loaded_later", file: "a.mjs", line: 1 }, { code: "loaded_later", file: "b.mjs", line: 1 }]);
+    const later = (path) => ({ code: "loaded_later", file: path, line: 1 });
+    expect(hints).toEqual([later("a.mjs"), later("b.mjs"), unread("c.mjs"), unread("d.mjs"), unread("e.mjs"), unread("node_modules/e.mjs")]);
+  });
+
+  it("does not stand before what is loaded later in a library, however many library files were not looked at", () => {
+    const broken = Array.from({ length: 120 }, (_, at) => file(`node_modules/a/${String(at).padStart(3, "0")}.mjs`, "const = ;"));
+    const hints = codeHints([...broken, file("node_modules/b.mjs", "eval(b)"), file("own.mjs", "const = ;")]);
+    expect(hints.slice(0, 3)).toEqual([unread("own.mjs"), { code: "loaded_later", file: "node_modules/b.mjs", line: 1 }, unread("node_modules/a/000.mjs")]);
+    expect(hints).toHaveLength(122);
   });
 
   it("puts the extension's own files before node_modules, and keeps the order in each", () => {
@@ -220,10 +229,10 @@ describe("a file that could not be looked at", () => {
       "node_modules.mjs",
       "y.mjs",
       "z.mjs",
-      "node_modules/a/d.mjs",
       "node_modules/a/c.mjs",
       "x/node_modules/e.mjs",
       "node_modules/a/b.mjs",
+      "node_modules/a/d.mjs",
     ]);
   });
 

@@ -214,6 +214,11 @@
     "**/vitest.integration.config.ts",
     "src/components/ui/**"
   ],
+  "ignoreIssues": {
+    "packages/sdk-ui/src/ui/card.tsx": [
+      "exports"
+    ]
+  },
   "ignoreBinaries": [
     "python3",
     "mkfifo",

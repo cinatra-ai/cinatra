@@ -208,7 +208,7 @@ describe("ExtensionRegistry", () => {
     const ref = makeRef();
     const actor = makeActor();
     await extensionRegistry.update("agent", ref, actor);
-    expect(handler.update).toHaveBeenCalledWith(ref, actor);
+    expect(handler.update).toHaveBeenCalledWith(ref, actor, { rowOwnership: expect.objectContaining({ organizationId: null }) });
   });
 
   // #1042 slice-1: expected-version CAS threaded through the shared registry
@@ -220,7 +220,7 @@ describe("ExtensionRegistry", () => {
     const ref = makeRef();
     const actor = makeActor();
     await extensionRegistry.update("agent", ref, actor, { expectedInstalledVersion: "1.0.0" });
-    expect(handler.update).toHaveBeenCalledWith(ref, actor);
+    expect(handler.update).toHaveBeenCalledWith(ref, actor, { rowOwnership: expect.objectContaining({ organizationId: null }) });
   });
 
   it("update with a STALE expectedInstalledVersion refuses (CAS) BEFORE the handler — fail-closed, no double-apply", async () => {

@@ -212,7 +212,7 @@ describe("agent settings Skills assignment → next-dispatch recommendation (#36
     expect(await resolveRecommendationCandidateSkillIds({ run: next, packageName: AGENT })).toEqual([SKILL]);
     expect(await maybeHoldRunForRecommendation({ run: next, template })).toMatchObject({ held: true, parkId: "park-next" });
     expect(score).toHaveBeenLastCalledWith({
-      agentId: AGENT, intent: { promptText: JSON.stringify(next.inputParams) }, restrictToSkillIds: [SKILL],
+      agentId: AGENT, intent: { promptText: JSON.stringify(next.inputParams) }, restrictToSkillIds: [SKILL], runOrgId: ORG,
     });
     expect(park).toHaveBeenCalledTimes(1);
     expect(park).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ runId: "next-dispatch" }));

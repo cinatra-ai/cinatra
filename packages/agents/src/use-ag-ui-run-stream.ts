@@ -80,6 +80,8 @@ export type LifecycleInterruptContext = LifecycleInterruptInteraction & {
 export type AgUiRunStreamResult = {
   /** How many starts of the run this page has read. Each one makes an older reading of the run's row out of date. */
   starts: number;
+  /** How many of them followed a stop. Counted frame by frame, so frames drawn together count too (cinatra#7462). */
+  restarts: number;
   /** Live run status derived from SSE events. Seeded from options.initialStatus — never null. */
   status: string;
   /** Error message from RUN_ERROR event. Null until failure. */
@@ -335,6 +337,7 @@ export function useAgUiRunStream(
 
   const [status, setStatus] = useState<string>(initialStatus);
   const [starts, setStarts] = useState(0);
+  const [restarts, setRestarts] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [presentationHint, setPresentationHint] = useState<PresentationHint | null>(null);
   const [interruptContext, setInterruptContext] = useState<InterruptContext | null>(null);
@@ -390,6 +393,9 @@ export function useAgUiRunStream(
       setA2UiSurfaces((prev) => applyA2UiFrame(prev, frame));
     };
 
+    // Counted anew here: a new subscription reads the same frames again.
+    let restartsRead = 0;
+    let stopRead = false;
     return subscribeToRunStream(runId, (event) => {
       switch (event.type) {
         case "RUN_STARTED":
@@ -398,6 +404,9 @@ export function useAgUiRunStream(
           if (seededFailed) break;
           setStatus("running");
           setStarts((n) => n + 1);
+          if (stopRead) restartsRead += 1;
+          stopRead = false;
+          setRestarts(restartsRead);
           // Clear stale interrupt context when run (re-)starts — covers the setup-loop
           // path which never emits RESUME before dispatching to LangGraph.
           setInterruptContext(null);
@@ -498,6 +507,7 @@ export function useAgUiRunStream(
         case "RUN_FINISHED": {
           const finishedStatus = event.status === "stopped" ? "stopped" : "completed";
           setStatus(finishedStatus);
+          stopRead = finishedStatus === "stopped";
           setA2UiSurfaces({});
           setLifecycleInterrupt(null);
           break;
@@ -549,6 +559,7 @@ export function useAgUiRunStream(
 
   return {
     starts,
+    restarts,
     status,
     error,
     presentationHint,

@@ -105,7 +105,7 @@ const OTHER_RESULT = {
 };
 const OTHER_INPUT = { objectId: "bundle-1" };
 
-const RUN = { id: "run-echo", orgId: "org-1", runBy: "user-1", oboCeiling: null };
+const RUN = { id: "run-echo", orgId: "org-1", runBy: "user-1", oboCeiling: [{ tier: "organization", id: "org-1" }] };
 const PLAIN = { typeHint: "@cinatra-ai/campaigns:context", rawData: { name: "Plain" } };
 
 function echoReq(input: Record<string, unknown>, idField?: string) {
