@@ -398,8 +398,8 @@ describe("the structure of a pack is a token or a rule of the retro stylesheet, 
     // The SDK SectionHeader draws its kicker with the `Kicker` part, which
     // carries the slot that the style query above selects.
     const sdk = readFileSync(path.join(ROOT, "packages/sdk-ui/src/section-header.tsx"), "utf8");
-    expect(sdk, "the SDK Kicker carries the kicker slot").toMatch(/<p\s+data-slot="kicker"/);
-    expect(sdk, "the SectionHeader kicker is the SDK Kicker").toMatch(/\{kicker != null && \(\s*<Kicker /);
+    expect(sdk, "the SDK Kicker carries the kicker slot").toMatch(/<p\b[^>]*\bdata-slot="kicker"/);
+    expect(sdk, "the SectionHeader kicker is the SDK Kicker").toMatch(/\{kicker != null && \(\s*<Kicker\b/);
     const retro = raw("packages/design/src/retro.css");
     expect(retro, "the band of the table body reads table-band").toMatch(
       /@container style\(--table-band: banded\) \{\s*:where\(\[data-theme="retro"\] \[data-slot="table-body"\]\)[^{]*tr:nth-child\(even\) \{/,
