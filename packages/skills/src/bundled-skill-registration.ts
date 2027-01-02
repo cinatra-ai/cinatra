@@ -137,6 +137,7 @@ async function runRegistrationPass(): Promise<BundledSkillRegistrationResult> {
           pkgDir: ext.pkgDir,
           pkgName: ext.pkgName,
           pkgDirName: ext.pkgDirName,
+          installed: ext.installed,
         })),
       );
     } catch (err) {
