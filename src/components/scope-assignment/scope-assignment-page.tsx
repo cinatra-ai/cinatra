@@ -19,7 +19,7 @@
 import Link from "next/link";
 
 import { Button } from "@/components/ui/button";
-import { Separator } from "@/components/ui/separator";
+import { PageHeaderRule } from "@/components/page-header-rule";
 import { TabsListRow } from "@/components/tabs-list-row";
 import { Tabs, TabsTrigger } from "@/components/ui/tabs";
 import {
@@ -88,7 +88,7 @@ function SectionHeading({ model, section }: { model: ScopeAssignmentPageModel; s
 
 function SkillsPane({ model }: { model: ScopeAssignmentPageModel }) {
   return (
-    <section data-slot="scope-assignment-skills-pane" className="py-5.5">
+    <section data-slot="scope-assignment-skills-pane" className={model.surface === "agent" ? "py-5.5" : "pt-6 pb-5.5"}>
       <h2 className="mb-1.5 text-lg font-bold text-foreground">Skills</h2>
       <p data-slot="scope-assignment-skill-limits" className="mb-3.5 text-xs text-muted-foreground">
         {`${SCOPE_ASSIGNMENT_SKILLS_PER_SCOPE} per scope here, at most ${SCOPE_ASSIGNMENT_EFFECTIVE_SKILLS_PER_RUN} effective per run. Skills are assigned to the whole package, so every template it ships shares them.`}
@@ -248,7 +248,7 @@ export function ScopeAssignmentPage({ model }: { model: ScopeAssignmentPageModel
       </div>
 
       {/* The tab strip owns the rule on an agent page. */}
-      {model.surface !== "agent" ? <Separator data-major decorative className="divider-etched bg-transparent mt-5 mb-1" /> : null}
+      {model.surface !== "agent" ? <PageHeaderRule className="mt-5 mb-0.5" /> : null}
 
       {model.surface === "agent" ? (
         // The §II tab strip, drawn with the application's OWN strip primitive
