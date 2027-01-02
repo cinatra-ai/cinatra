@@ -88,6 +88,11 @@ describe("a prepared part of the text in element content", () => {
     expect(box.textContent).not.toContain("%%");
   });
 
+  it("takes the address of a link from behind its label, also where the label holds brackets", () => {
+    const link = draw("[Autumn (new)](/campaigns/7)").querySelector("a");
+    expect([link?.getAttribute("href"), link?.textContent]).toEqual(["/campaigns/7", "Autumn (new)"]);
+  });
+
   it("keeps a label with a dollar sign as it was written", () => {
     expect(draw("a [x $& y $' z](/campaigns/7) b").querySelector("a")?.textContent).toBe("x $& y $' z");
   });
@@ -166,6 +171,27 @@ describe("a prepared part over several lines", () => {
     expect(code(text).slice(0, 1).map(({ kept }) => kept.trim())).toEqual(blocks);
     expect(box.querySelectorAll(".katex")).toHaveLength(0);
     for (const word of words) expect(box.textContent).toContain(word);
+  });
+
+  // red-first-pin: a prepared part over several lines draws a formula with an indented line in a heading once
+  // red-first-pin: a prepared part over several lines draws a formula with an indented line in a table cell once
+  it.each([
+    ["a heading", "## $$\n    x + 1\n$$", "h2"],
+    ["a table cell", "| a |\n| --- |\n| $$\n    x + 1\n$$ |", "td"],
+  ])("draws a formula with an indented line in %s once", (_name, text, place) => {
+    const box = draw(text);
+    expect(box.querySelectorAll(`${place} .katex-html`)).toHaveLength(1);
+    expect(code(text)).toEqual([]);
+    expect(box.textContent?.match(/x/g)).toHaveLength(1);
+  });
+
+  // red-first-pin: a prepared part over several lines reads a line that ends with CR LF or CR like one that ends with LF
+  it("reads a line that ends with CR LF or CR like one that ends with LF", () => {
+    const text = `1. Run:\n\n${behind("   ", SQL)}\n2. Done, $$a\n\nb$$.`;
+    const drawn = draw(text).innerHTML;
+    expect(code(text)).toHaveLength(1);
+    expect(draw(text.replaceAll("\n", "\r\n")).innerHTML).toBe(drawn);
+    expect(draw(text.replaceAll("\n", "\r")).innerHTML).toBe(drawn);
   });
 
   it("draws the link with a label over two lines in a quote without the quote mark", () => {

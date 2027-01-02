@@ -49,10 +49,12 @@ type Line = { start: string; added: number; text: string };
 
 /**
  * Cut a text that begins at `offset` of `source` into lines. Each line after
- * the first is split into its start (its spaces, and as many `>` as the line has
- * on which the text begins) and its own text. An empty line gets spaces added up
- * to the start of the line before it, so that a list item goes on; `added` is
- * their number.
+ * the first is split into its start and its own text. The start holds as many
+ * `>` as the line has on which the text begins, and no more white space than
+ * that line has; the white space beyond that belongs to the text. So no line
+ * is indented deeper than the first one. An empty line gets spaces added up to
+ * the start of the first line, so that a list item goes on; `added` is their
+ * number.
  */
 function cutLines(text: string, offset: number, source: string): Line[] {
   const [first, ...rest] = text.split("\n");
@@ -60,14 +62,16 @@ function cutLines(text: string, offset: number, source: string): Line[] {
   if (rest.length === 0) return lines;
   const before = source.slice(source.lastIndexOf("\n", offset - 1) + 1, offset);
   const lead = LINE_START_RE.exec(before)?.[0] ?? "";
-  const startRe = new RegExp(`^(?:[ \\t]*>){0,${lead.split(">").length - 1}}[ \\t]*`);
-  let last = lead.replace(/[^>\s]/g, " ");
+  // The white space of the first line: before its `>`, behind the first one, and so on.
+  const spaces = lead.replace(/[^>\s]/g, " ").split(">");
+  const quotesRe = new RegExp(`^(?:[ \\t]*>){0,${spaces.length - 1}}`);
   for (const line of rest) {
-    const start = startRe.exec(line)?.[0] ?? "";
-    const own = line.slice(start.length);
-    const spaces = own === "" ? (/^[ \t]*/.exec(last.slice(start.length))?.[0] ?? "") : "";
-    lines.push({ start: start + spaces, added: spaces.length, text: own });
-    if (own !== "") last = start;
+    const quotes = quotesRe.exec(line)?.[0] ?? "";
+    const room = spaces[quotes.split(">").length - 1];
+    const own = /^[ \t]*/.exec(line.slice(quotes.length))?.[0] ?? "";
+    const start = quotes + own.slice(0, room.length);
+    const added = line.length === quotes.length + own.length ? room.slice(own.length) : "";
+    lines.push({ start: start + added, added: added.length, text: line.slice(start.length) });
   }
   return lines;
 }
@@ -224,12 +228,15 @@ export function renderMarkdown(
 ) {
   const { md, markers, appLink } = createMarkedInstance(theme, appLinksInNewTab);
 
+  // A line can end with CR LF or CR. Everything below reads LF.
+  const source = text.replace(/\r\n?/g, "\n");
+
   // Strip mermaid fenced blocks so marked never sees them — they are rendered
   // separately as MermaidBlock React components beside the markdown HTML.
   // Also strip [chart:{...}] embeds and ```chart``` fenced blocks — rendered
   // separately as ChartEmbed components.
   const stripped = stripChartEmbeds(
-    text
+    source
       .replace(/```mermaid\n[\s\S]*?```/g, "")
       .replace(/```chart\n[\s\S]*?```/g, ""),
   );
@@ -249,10 +256,8 @@ export function renderMarkdown(
       return start + markers.mark(line.slice(start.length), offset + start.length, source, () => appLink(path, path));
     })
     // Convert markdown links to app routes into placeholders.
-    .replace(new RegExp(`\\[((?:${NO_FENCE}[^\\]])*)\\]\\([#/]*(?:${APP_ROUTES})\\/(?:${NO_FENCE}[^)])+\\)`, "g"), (match: string, label: string, offset: number, source: string) => {
-      const hrefMatch = match.match(/\(([^)]+)\)/);
-      if (!hrefMatch) return match;
-      const href = hrefMatch[1].replace(/^#/, "");
+    .replace(new RegExp(`\\[((?:${NO_FENCE}[^\\]])*)\\]\\(([#/]*(?:${APP_ROUTES})\\/(?:${NO_FENCE}[^)])+)\\)`, "g"), (match: string, label: string, address: string, offset: number, source: string) => {
+      const href = address.replace(/^#/, "");
       return markers.mark(match, offset, source, (_written, plain) => appLink(plain(href), plain(label)));
     });
 
