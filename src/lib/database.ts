@@ -1,4 +1,3 @@
-import { isAppDevelopmentMode } from "@/lib/runtime-mode";
 import {
   runPostgresQueriesSync,
 } from "@/lib/postgres-sync";
@@ -23,7 +22,6 @@ import type { ExtensionLifecycleAuditRow } from "@/lib/drizzle-store";
 import { buildKnownDefaultCapableProviders } from "@cinatra-ai/sdk-extensions/llm-provider-contract";
 import type {
   Campaign,
-  OpenAIServiceTier,
   Startup,
   StartupDataset,
   StartupOverride,
@@ -45,8 +43,6 @@ import {
   plainSettings,
   prepareSealedWrite,
   unsealSecretFields,
-  // cinatra#2581: body-logging default for the `openai_connection` row.
-  resolveOpenAIBodyLoggingDefault,
 } from "@/lib/connector-config-secret-fields";
 import { readConnectorConfigInScope } from "@/lib/connector-config-fresh-scope";
 import {
@@ -58,7 +54,6 @@ import {
   readMetadataValueInternal,
   readRawMetadataStringInternal,
   // cinatra#2581: the shared at-rest accessor (unseals + migrates the row).
-  readUnsealedOpenAIConnectionRow,
   readSkillCatalogGenerationTokenInternal,
   readSkillCatalogRowsFencedInternal,
   safeParseJson,
@@ -118,10 +113,6 @@ declare global {
 let startupDatasetCacheVersion = 0;
 // Incremented by replaceStartupOverridesInDatabase to invalidate the in-process cache.
 let startupOverridesCacheVersion = 0;
-
-function getDefaultOpenAIServiceTier() {
-  return (isAppDevelopmentMode() ? "flex" : "default") as OpenAIServiceTier;
-}
 
 // Legacy GTM-era rebrand normalization (`normalizePersistedString` /
 // `normalizePersistedValue`) was removed from the hot core-store read/write
@@ -300,33 +291,9 @@ export function replaceStartupOverrides(store: StartupOverrideStore) {
   replaceStartupOverridesInDatabase(store);
 }
 
-// Campaign storage lives in three places, each with its own direct accessor:
+// Campaign storage lives in two places, each with its own direct accessor:
 //   - cinatra.campaigns              → readCampaignRecords() (end of this file)
-//   - cinatra.metadata["openai_connection"] → readOpenAIConnectionFromDatabase()
 //   - campaign-types / drafts / overrides   → owned by @cinatra/campaigns (TODO)
-
-export function readOpenAIConnectionFromDatabase() {
-  // Reads the `openai_connection` metadata row through the shared at-rest
-  // accessor, matching the write path in src/lib/openai-connection-store.ts.
-  // Returns a populated shape with defaults so legacy consumers that destructure
-  // `.loggingEnabled` keep working. cinatra#2581: the at-rest `apiKey` is SEALED,
-  // so the accessor unseals it and upgrades a legacy plaintext row in place —
-  // this is the RUNTIME credential path, so the migration must run here too, not
-  // only on a settings surface. An UNSET body-logging preference resolves OFF
-  // regardless of runtime mode ("dev-off" ruling) instead of a hard `true`.
-  const stored = readUnsealedOpenAIConnectionRow();
-  return {
-    defaultModel: stored?.defaultModel, // or none: the connector applies its declared default (cinatra#5115)
-    apiKey: typeof stored?.apiKey === "string" ? stored.apiKey : undefined,
-    projectId: stored?.projectId,
-    organizationId: stored?.organizationId,
-    serviceTier: (stored?.serviceTier as OpenAIServiceTier | undefined) ?? getDefaultOpenAIServiceTier(),
-    loggingEnabled: resolveOpenAIBodyLoggingDefault(stored?.loggingEnabled),
-    promptCachingEnabled: stored?.promptCachingEnabled,
-    lastValidatedAt: stored?.lastValidatedAt,
-    availableModels: stored?.availableModels ?? [],
-  };
-}
 
 export function readMetadataValueFromDatabase<T>(key: string, fallback: T): T {
   return readMetadataValueInternal(key, fallback);

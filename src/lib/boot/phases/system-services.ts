@@ -126,7 +126,12 @@ export function systemServicesPhases(): BootPhase[] {
         // the answer is re-derived on demand by the projection path anyway.
         const { readKnowledgeGraphProviderKeyState, describeKnowledgeGraphIndexing } =
           await import("@/lib/knowledge-graph-indexing");
-        const state = readKnowledgeGraphProviderKeyState();
+        // Inside the application the question goes straight to the reader the
+        // indexer's endpoint uses.
+        const state = await readKnowledgeGraphProviderKeyState(async () => {
+          const { readIndexerKey } = await import("@/lib/knowledge-graph-indexer-key");
+          return readIndexerKey();
+        });
         const line = `[knowledge-graph] ${describeKnowledgeGraphIndexing(state)}`;
         if (state.providerKey === "configured") console.log(line);
         else console.warn(line);

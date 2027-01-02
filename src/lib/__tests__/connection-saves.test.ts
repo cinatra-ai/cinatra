@@ -57,7 +57,6 @@ const table = vi.hoisted(() => {
 vi.mock("@/lib/database", () => import("../database"));
 vi.mock("@/lib/database-metadata", async (importOriginal) => {
   const original = await importOriginal<typeof import("@/lib/database-metadata")>();
-  const openAi = await import("@/lib/connector-config-secret-fields");
   const { rows, note } = table;
   const write = (key: string, text: string) => {
     note(key);
@@ -71,15 +70,8 @@ vi.mock("@/lib/database-metadata", async (importOriginal) => {
   };
   const insertIfAbsent = (key: string, value: unknown) => !rows.has(key) && write(key, JSON.stringify(value));
   const compareAndSwap = (key: string, next: string, expected: string) => readRaw(key) === expected && write(key, next);
-  // The module's own OpenAI functions call the real ones beside them, so they are bound to these rows again.
-  const port = { readValue, readRaw, insertIfAbsent, compareAndSwap };
   return {
     ...original,
-    readUnsealedOpenAIConnectionRow: () => openAi.readUnsealedOpenAIConnectionRowVia(port),
-    readRawOpenAIConnectionRow: () => openAi.readRawOpenAIConnectionRowVia(port),
-    writeSealedOpenAIConnectionRow: (next: unknown, options?: { preserveExistingSecret?: boolean }) =>
-      openAi.writeSealedOpenAIConnectionRowVia(port, next, options),
-    upgradeLegacyOpenAIConnectionRow: () => openAi.upgradeLegacyOpenAIConnectionRowVia(port),
     readMetadataValueInternal: readValue,
     readRawMetadataStringInternal: readRaw,
     writeMetadataValueInternal: (key: string, value: unknown) => void write(key, JSON.stringify(value)),
@@ -785,5 +777,12 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("a
       expect(body.success).not.toBe(true);
       expect(table.changes).toEqual([]);
     }
+  });
+});
+
+describe("a provider connection is the connector's own", () => {
+  it("core keeps no way to read or write a row of its own for one (cinatra#5114)", async () => {
+    const names = Object.keys(await import("@/lib/connector-config-secret-fields"));
+    expect(names.filter((name) => name.includes("ConnectionRow"))).toEqual([]);
   });
 });

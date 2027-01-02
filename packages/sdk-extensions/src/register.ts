@@ -134,8 +134,11 @@ import type { ExtensionHostContext } from "./host-context";
  *   (`setBlogConnectorProvider`, `registerBlogConnectorViaProvider` and their
  *   type). A blog site connector registers under the `blog-provider` capability
  *   (cinatra#4864).
+ *
+ * 2.33.0: removed the two provider connection host services and their two types.
+ *   A connector keeps its connection in its own settings (cinatra#5114).
  */
-export const SDK_EXTENSIONS_ABI_VERSION = "2.32.0" as const;
+export const SDK_EXTENSIONS_ABI_VERSION = "2.33.0" as const;
 
 /**
  * The package `exports` subpaths every extension package must expose.

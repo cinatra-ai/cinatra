@@ -21,17 +21,13 @@ import "server-only";
 //   - the objects seam's indexing probe (gates the per-episode usage row).
 //
 // SECRETS. `resolveKnowledgeGraphProviderKey` is the ONLY export that returns
-// the key value, it is read through the canonical sealed-at-rest accessor
-// (cinatra#2587 — never a raw metadata read), and no function here logs it,
-// returns a prefix of it, or puts it in an error. `readKnowledgeGraphIndexingState`
-// returns presence only.
+// the key value. The running application hands it out, read through the
+// connector of the selected provider (cinatra#5114), and no function here logs
+// it, returns a prefix of it, or puts it in an error.
 // ---------------------------------------------------------------------------
 
-import {
-  readMetadataValueInternal,
-  readRawOpenAIConnectionRow,
-  readUnsealedOpenAIConnectionRow,
-} from "@/lib/database-metadata";
+import { readMetadataValueInternal } from "@/lib/database-metadata";
+import type { IndexerAppAnswer } from "@/lib/indexer-request";
 
 /** Where a resolved key came from. `null` when nothing resolved. */
 export type KnowledgeGraphKeySource = "stored-connection" | "environment";
@@ -41,7 +37,7 @@ export type KnowledgeGraphKeySource = "stored-connection" | "environment";
  * deliverable 2).
  *
  * These are the two the epic's 2026-08-09 ruling names, and the two this repo
- * stores a connection for. Upstream graphiti also ships Gemini/Groq/Azure
+ * runs extraction with. Upstream graphiti also ships Gemini/Groq/Azure
  * branches; they are deliberately NOT offered here, because cinatra has no
  * stored connection to resolve a key from — adding one is a connector question,
  * not a substrate question.
@@ -66,18 +62,12 @@ export type KnowledgeGraphKeyResolution = {
   /** Operator-facing explanation. Key-free by construction. */
   reason: string;
   /**
-   * TRUE when the STORED configuration could not be read as a usable key: no
-   * database yet, a query error, or a row whose sealed `apiKey` failed to
-   * decrypt (a rotated `CINATRA_ENCRYPTION_KEY`, a tampered blob — the seal is
-   * fail-closed and simply drops the field, so "unreadable" and "absent" look
-   * identical downstream unless the raw row is consulted, which is what
-   * `storedKeyPresentButUnreadable` below does).
+   * TRUE when the saved configuration could not be asked for: the application
+   * is not running, or it could not read the key, or no database answers.
    *
    * Distinct from "read fine, and there is no key". The bring-up needs the
-   * distinction: "I could not ask" must not overwrite a key an earlier run
-   * materialized, while "the operator removed the key" MUST — otherwise a
-   * disconnected or rotated-away credential would keep running in the indexer
-   * container indefinitely.
+   * distinction: "I could not ask" must not overwrite the key a running indexer
+   * has, while "the operator removed the key" MUST.
    */
   storedReadFailed: boolean;
 };
@@ -99,27 +89,6 @@ export type KnowledgeGraphProviderKeyState = {
 
 function trimmed(value: unknown): string | null {
   return typeof value === "string" && value.trim() !== "" ? value.trim() : null;
-}
-
-/**
- * Did the stored row CARRY an `apiKey` that the unseal then dropped?
- *
- * The canonical unsealed accessor is fail-closed: on a decrypt failure it
- * returns the row with the field removed, which is byte-identical to "the
- * operator never set one". Only the RAW row tells them apart, and the
- * difference decides whether the bring-up preserves or clears a previously
- * materialized credential. Reads shape only — never the value, sealed or not.
- */
-function storedKeyPresentButUnreadable(): boolean {
-  try {
-    const raw = readRawOpenAIConnectionRow();
-    const field = raw?.apiKey;
-    if (typeof field === "string") return field.trim() !== "";
-    return typeof field === "object" && field !== null;
-  } catch {
-    // The raw read failed too — the caller already treats that as unreadable.
-    return true;
-  }
 }
 
 /**
@@ -210,224 +179,59 @@ function readBoundExtractionProvider(): BindingRead {
   return selected ?? { bound: "unbound", vendor: null };
 }
 
-/**
- * The stored Anthropic key, or null.
- *
- * `anthropic_connection` carries NO designated secret field (asserted by
- * `src/lib/__tests__/connector-config-secret-at-rest.test.ts`), so unlike the
- * OpenAI row there is no seal to open and no "present but undecryptable" state
- * to disambiguate — the value is either there or it is not.
- */
-function readStoredAnthropicKey(): string | null {
-  const row = readMetadataValueInternal<{ apiKey?: unknown } | null>(
-    "connector_config:anthropic_connection",
-    null,
-  );
-  return trimmed(row?.apiKey);
-}
+/** How the resolution asks the running application for the saved key. */
+export type AskApplication = () => Promise<IndexerAppAnswer>;
 
 /**
- * Resolve the PROVIDER and the key the knowledge-graph indexer should run with.
- *
- * THE RULE: A BOUND VENDOR IS BINDING. Extraction sends ROW CONTENT to
- * whichever vendor runs it, so the vendor is the operator's decision and no
- * source may quietly override it — not the other vendor's stored connection,
- * and not the legacy environment key. An install that named a vendor runs
- * extraction on that vendor or does not run it at all.
- *
- * Resolution, and why:
- *  1. THE BOUND VENDOR'S OWN stored configuration, and only it. The binding is
- *     the committed `llm_default_provider`, or the wizard's
- *     `setup_provider_selection` while no commitment exists yet (cinatra#2591
- *     deliverable 2) — the places an operator actually names a vendor, and the
- *     source the ruling names.
- *  2. NOTHING ELSE, once a vendor is bound. A bound vendor with no usable key
- *     means extraction is OFF, and `describeKnowledgeGraphIndexing` says which
- *     vendor to fix. This holds for a vendor cinatra cannot run at all
- *     (gemini/groq/azure): the absence of a key for the operator's choice is
- *     not a licence to spend someone else's.
- *
- *     An earlier shape tried the OTHER supported vendor here, reasoning that an
- *     install should index rather than sit dark. Do not reinstate it. It reads
- *     as helpful and is not: it shipped object bodies to a vendor the operator
- *     never chose, and the only trace was a reason string. A provider choice a
- *     background job can silently override is not a choice.
- *  3. UNBOUND installs — and only they — try both stored vendors and then
- *     `OPENAI_API_KEY` in the process env. No choice exists anywhere, so there
- *     is nothing to violate. The legacy env path stays because the
- *     works-after/upgrade CI arms and operators who set it in `.env.local`
- *     depend on it, and because it is the only source available before the
- *     database exists (a first bring-up).
- *
- * A binding that could not be READ is not "unbound" — the absence of a fact is
- * not a fact. It resolves nothing either; see `bindingUnknown` below.
- *
- * A database that is unreachable (a cold bring-up brings Postgres up in the
- * same command) is NOT an error here: it degrades to the env fallback, and the
- * caller reports honestly if neither resolves.
+ * The key comes from the application: the connector of the selected provider
+ * reads it (cinatra#5114). `OPENAI_API_KEY` is the fallback, never for another
+ * provider than the selected one. Never throws, and never names a key.
  */
-export function resolveKnowledgeGraphProviderKey(): KnowledgeGraphKeyResolution {
-  let storedReadError: string | null = null;
-  let bound: BoundExtractionProvider = "unbound";
-  // The bound vendor's own name, for the operator-facing reason only. Non-null
-  // only when the binding names a vendor cinatra cannot run.
-  let boundVendor: string | null = null;
-  // Did we actually learn the binding, or merely fail to ask? The two must not
-  // look alike to the environment path below: "no vendor bound" may use the
-  // legacy key, "could not tell" may not.
-  //
-  // TRUE when the binding read threw but the database ANSWERED an independent
-  // probe — so the install is initialized and the binding is genuinely unknown,
-  // rather than absent because there is no database yet.
-  let bindingUnknown = false;
-
+export async function resolveKnowledgeGraphProviderKey(
+  ask: AskApplication,
+): Promise<KnowledgeGraphKeyResolution> {
+  // The selection is the host's own row, so it reads without the application.
+  let selection: BindingRead | null = null;
   try {
-    const read = readBoundExtractionProvider();
-    bound = read.bound;
-    boundVendor = read.vendor;
+    selection = readBoundExtractionProvider();
   } catch {
-    // Which failure is this? A first bring-up has no database at all, and the
-    // legacy env path exists precisely to serve it. A reachable database that
-    // would not answer this question is a different animal: the operator may
-    // well have bound Anthropic, and we simply cannot see it. Probe a DIFFERENT
-    // row to tell them apart — the answer decides whether the env key below is
-    // a reasonable default or a guess about someone else's data.
-    try {
-      readRawOpenAIConnectionRow();
-      bindingUnknown = true;
-      // "Could not ask" — and it MUST be reported as such. The bring-up
-      // generator decides whether to RECREATE the indexer container on
-      // `storedReadFailed`: a readable configuration holding no key is a
-      // disconnect it must propagate, while an unreadable one with nothing to
-      // offer must leave a container that may be running a good key alone. An
-      // unknown binding is squarely the second kind, and reporting it as the
-      // first would turn extraction off on a transient read error.
-      storedReadError = "the configured extraction provider could not be determined";
-    } catch {
-      // No database. `unbound` stands, and the legacy path stays open.
-    }
+    selection = null;
   }
 
+  let answer: IndexerAppAnswer;
   try {
-
-    // A BOUND vendor is BINDING — the indexer never silently substitutes the
-    // other one, from ANY source, including the legacy environment path below.
-    //
-    // The earlier shape here tried the operator's vendor and then fell back to
-    // the other. That reads as helpful and is not: extraction sends ROW CONTENT
-    // to whichever vendor runs it. An install bound to Anthropic whose key is
-    // momentarily undecryptable, with a stale OpenAI connection still on file,
-    // would have begun shipping object bodies to OpenAI — a vendor the operator
-    // did not choose — and the only trace was a reason string. A provider
-    // choice that a background job can silently override is not a choice. So a
-    // bound vendor with no usable key means extraction is OFF, and
-    // `describeKnowledgeGraphIndexing` says which vendor to fix.
-    //
-    // AND A VENDOR CINATRA CANNOT RUN IS STILL A BOUND VENDOR. `unsupported` is
-    // what the binding read returns for a real product selection cinatra stores
-    // no connection for — `gemini` above all, which the model picker and the
-    // background-job registry both offer and the setup action accepts. Having no
-    // Gemini key explains why the GEMINI key cannot run extraction. It says
-    // nothing about why the OPENAI key may. Coercing to OpenAI here would take
-    // an operator who explicitly chose Gemini and send their object bodies to
-    // OpenAI — the identical defect this issue closed for Anthropic, on a third
-    // vendor, and reached from a stored connection or an inherited env var
-    // alike. So it resolves NOTHING, and the reason names the vendor they chose.
-    //
-    // `unbound` is the one case that legitimately tries both: no choice exists
-    // anywhere, so there is nothing to violate, and an install that configured
-    // a vendor before reaching setup should still index.
-    //
-    // An UNKNOWN binding resolves NOTHING — not from the environment, and not
-    // from a stored connection either. The two are the same mistake: a
-    // reachable database whose binding row will not read may well say Anthropic,
-    // and picking the OpenAI connection just because it happens to be readable
-    // is the guess this whole rule exists to refuse. Extraction stays off until
-    // the install can say who it chose.
-    const order: KnowledgeGraphExtractionProvider[] =
-      bindingUnknown || bound === "unsupported"
-        ? []
-        : bound === "anthropic"
-          ? ["anthropic"]
-          : bound === "openai"
-            ? ["openai"]
-            : ["openai", "anthropic"];
-
-    for (const provider of order) {
-      if (provider === "anthropic") {
-        const stored = readStoredAnthropicKey();
-        if (stored) {
-          return {
-            key: stored,
-            provider: "anthropic",
-            source: "stored-connection",
-            reason:
-              bound === "anthropic"
-                ? "resolved from the app's stored Anthropic provider configuration"
-                : "resolved from the app's stored Anthropic provider configuration " +
-                  "(no default provider is committed yet)",
-            storedReadFailed: false,
-          };
-        }
-        continue;
-      }
-
-      // Canonical UNSEALED accessor (cinatra#2587) for the value.
-      const row = readUnsealedOpenAIConnectionRow();
-      const stored = trimmed(row?.apiKey);
-      if (stored) {
-        return {
-          key: stored,
-          provider: "openai",
-          source: "stored-connection",
-          reason:
-            bound === "openai"
-              ? "resolved from the app's stored OpenAI provider configuration"
-              // The only other way to reach this loop is `unbound` — an
-              // `unsupported` binding never enters it.
-              : "resolved from the app's stored OpenAI provider configuration " +
-                "(no default provider is committed yet)",
-          storedReadFailed: false,
-        };
-      }
-      // No usable key came back. That is EITHER "none configured" OR "the seal
-      // failed to open" — the fail-closed unseal drops the field either way, so
-      // ask the raw row which one it was.
-      if (storedKeyPresentButUnreadable()) {
-        storedReadError = "the stored key could not be decrypted";
-      }
-    }
-  } catch (err) {
-    // Error CLASS only — a decrypt/DB error must never carry key material.
-    storedReadError = err instanceof Error ? err.constructor.name : "unknown error";
-    // A throw from `storedKeyPresentButUnreadable`'s own catch cannot reach here,
-    // so anything landing here means a read genuinely failed. Whether the
-    // DATABASE is reachable was already decided by the binding read above.
+    answer = await ask();
+  } catch {
+    answer = { state: "unreadable" };
   }
 
-  // THE LEGACY ENV PATH IS BOUND TOO. `OPENAI_API_KEY` is, by its name, an
-  // OpenAI credential, so honouring it on an install bound to Anthropic would
-  // re-open the very hole the order above closes — and by the quietest route,
-  // since an env var can be inherited from a shell the operator never edited.
-  // It stays available exactly where it was always meant to be: an install with
-  // no vendor bound (a first bring-up, before any database exists), or one
-  // already bound to OpenAI.
-  //
-  // AND IT DOES NOT FAIL OPEN. If the binding read THREW, "unbound" is not a
-  // fact, it is the absence of one — so an Anthropic install whose metadata read
-  // flaked must not silently fall through to an OpenAI key. The two failure
-  // shapes are told apart by whether the database answered at all: no database
-  // is the first-bring-up signature the legacy path exists to serve, while a
-  // reachable database that would not answer this question means the binding is
-  // genuinely UNKNOWN, and an unknown binding is not a licence to guess.
-  //
-  // A binding to a vendor cinatra cannot run (`unsupported`) refuses it for the
-  // same reason it refuses the stored connection above, and this is the quieter
-  // half of that hole: an env var can be inherited from a shell the operator
-  // never edited, so a Gemini-bound install could ship row content to OpenAI
-  // with nothing anywhere recording a decision.
+  if (answer.state === "configured") {
+    const named = narrowBoundProvider(answer.provider);
+    if (!named || named.bound === "unsupported" || named.bound === "unbound") {
+      return unresolved(unsupportedReason(named?.vendor ?? null, false), false);
+    }
+    return {
+      key: answer.key.trim(),
+      provider: named.bound,
+      source: "stored-connection",
+      reason: `resolved from the ${named.bound} connection saved in the application`,
+      storedReadFailed: false,
+    };
+  }
+
+  const answered =
+    answer.state === "absent"
+      ? (narrowBoundProvider(answer.provider) ?? selection ?? { bound: "unbound" as const, vendor: null })
+      : selection;
+  const bound = answered?.bound;
+  // A damaged selection behind a running application is no reason to guess.
   const envRefused =
-    bound === "anthropic" || bound === "unsupported" || bindingUnknown;
+    bound === "anthropic" || bound === "unsupported" || (!answered && answer.state === "unreadable");
+  // With no provider selected there is no saved key the application could hand out.
+  const couldNotAsk =
+    answer.state === "unreadable" || (answer.state === "not-running" && bound !== "unbound");
+  const envSet = trimmed(process.env.OPENAI_API_KEY) !== null;
+
   const fromEnv = envRefused ? null : trimmed(process.env.OPENAI_API_KEY);
   if (fromEnv) {
     return {
@@ -435,58 +239,56 @@ export function resolveKnowledgeGraphProviderKey(): KnowledgeGraphKeyResolution 
       provider: "openai",
       source: "environment",
       reason: "resolved from OPENAI_API_KEY in the environment (legacy path)",
-      storedReadFailed: storedReadError !== null,
+      storedReadFailed: couldNotAsk,
     };
   }
 
-  // An OpenAI key IS set, and the binding is to some other vendor. Worth saying
-  // out loud: the operator can see the key on file and would otherwise read
-  // "extraction off" as a bug.
-  const envIgnoredForBoundVendor =
-    (bound === "anthropic" || bound === "unsupported") &&
-    trimmed(process.env.OPENAI_API_KEY) !== null;
-
-  return {
-    key: null,
-    provider: null,
-    source: null,
-    // NAME the bound vendor. Since the operator's choice is binding, "off" now
-    // has a vendor-specific cause, and an operator who reads "no key" while a
-    // DIFFERENT vendor is configured would otherwise have no way to tell that
-    // the other key is deliberately not being used.
-    reason: bindingUnknown
-      ? "the configured extraction provider could not be determined, so no key was " +
-        "resolved — neither a stored connection nor OPENAI_API_KEY is used as a guess, " +
-        "because extraction sends row content and must run on the vendor this install " +
-        "actually names."
-      : bound === "unsupported"
-      ? `the selected extraction provider${boundVendor ? ` (${boundVendor})` : ""} is one ` +
-        `cinatra cannot run for knowledge-graph extraction: it stores no connection for ` +
-        `that vendor, so there is no key to resolve. A DIFFERENT vendor's key is ` +
-        `deliberately NOT substituted` +
-        (envIgnoredForBoundVendor
-          ? ", including OPENAI_API_KEY, which is set but belongs to another vendor"
-          : "") +
-        `, because extraction sends row content and must run on the vendor this install ` +
-        `actually names. Select OpenAI or Anthropic to turn extraction on.`
-      : storedReadError
-      ? `no usable extraction provider key: the stored ` +
-        `${bound === "anthropic" ? "Anthropic" : "OpenAI"} configuration could not be ` +
-        `read (${storedReadError})` +
-        (envIgnoredForBoundVendor
-          ? ", and OPENAI_API_KEY is set but NOT substituted for the selected vendor"
-          : " and OPENAI_API_KEY is unset")
-      : bound === "anthropic" || bound === "openai"
-        ? `the selected extraction provider (${bound}) has no key configured in the app` +
-          (envIgnoredForBoundVendor
+  if (bound === "unsupported") {
+    return unresolved(unsupportedReason(answered?.vendor ?? null, envSet), couldNotAsk);
+  }
+  if (answer.state === "not-running") {
+    return unresolved(
+      envRefused
+        ? "the application is not running, so the key saved in it could not be asked for: " +
+            "start the application and run `npm run kg:up` again"
+        : "the application is not running, so the key saved in it could not be asked for: " +
+            "start the application and run `npm run kg:up` again, or set OPENAI_API_KEY",
+      couldNotAsk,
+    );
+  }
+  if (answer.state === "unreadable") {
+    return unresolved(
+      "the running application did not hand out the saved provider key" +
+        (envRefused && envSet ? ", and OPENAI_API_KEY is set but NOT substituted" : ""),
+      couldNotAsk,
+    );
+  }
+  return unresolved(
+    bound === "anthropic" || bound === "openai"
+      ? `the selected extraction provider (${bound}) has no key saved in the application` +
+          (envRefused && envSet
             ? ", and OPENAI_API_KEY is set but belongs to the OTHER vendor"
             : ", and OPENAI_API_KEY is unset") +
           `. A key for the other vendor is deliberately NOT substituted — extraction ` +
           `sends row content, so it runs on the vendor you chose.`
-        : "no OpenAI or Anthropic provider key is configured in the app and " +
-          "OPENAI_API_KEY is unset",
-    storedReadFailed: storedReadError !== null,
-  };
+      : "no provider key is saved in the application and OPENAI_API_KEY is unset",
+    false,
+  );
+}
+
+function unresolved(reason: string, storedReadFailed: boolean): KnowledgeGraphKeyResolution {
+  return { key: null, provider: null, source: null, reason, storedReadFailed };
+}
+
+function unsupportedReason(vendor: string | null, envSet: boolean): string {
+  return (
+    `the selected extraction provider${vendor ? ` (${vendor})` : ""} is one ` +
+    `cinatra cannot run for knowledge-graph extraction, so there is no key to resolve. ` +
+    `A DIFFERENT vendor's key is deliberately NOT substituted` +
+    (envSet ? ", including OPENAI_API_KEY, which is set but belongs to another vendor" : "") +
+    `, because extraction sends row content and must run on the vendor this install ` +
+    `actually names. Select OpenAI or Anthropic to turn extraction on.`
+  );
 }
 
 // The probe runs on the projection path, which fires every repair cycle. The
@@ -515,16 +317,17 @@ let cachedState: { at: number; state: KnowledgeGraphProviderKeyState } | null = 
  * restart. Every operator-facing string therefore says the key applies from the
  * next bring-up, and never claims the indexer is running with it.
  */
-export function readKnowledgeGraphProviderKeyState(
+export async function readKnowledgeGraphProviderKeyState(
+  ask: AskApplication,
   options?: { now?: number },
-): KnowledgeGraphProviderKeyState {
+): Promise<KnowledgeGraphProviderKeyState> {
   const now = options?.now ?? Date.now();
   if (cachedState && now - cachedState.at < PROVIDER_KEY_STATE_TTL_MS) {
     return cachedState.state;
   }
   let state: KnowledgeGraphProviderKeyState;
   try {
-    const resolved = resolveKnowledgeGraphProviderKey();
+    const resolved = await resolveKnowledgeGraphProviderKey(ask);
     if (resolved.key) {
       state = { providerKey: "configured", reason: resolved.reason };
     } else if (resolved.storedReadFailed) {

@@ -281,115 +281,6 @@ export function snapshotClaim(
 /** The verdict a teardown prints instead of `verified` when it restored nothing. */
 export const SNAPSHOT_SKIPPED_VERDICT = "skipped: not this run's snapshot";
 
-/**
- * A stable fingerprint of a SEALED secret field, for proving that the value stored
- * now is still the exact value this fixture wrote.
- *
- * It reads the CIPHERTEXT as it was stored — nothing is ever decrypted here.
- * `null` when there is nothing stored.
- *
- * WHAT IT IS COMPUTED OVER, stated correctly. This function is handed whatever
- * the row holds, including a key this fixture did not write: the caller reads the
- * live row before it writes anything (`fixtures.mts`, `readNonSecretConnection`).
- * What makes that safe is not that the value is always the fixture's own — it is
- * that the derived value is a 64-bit NON-CRYPTOGRAPHIC change detector that is
- * never logged, and that the only fingerprint ever persisted into the snapshot is
- * the one taken after the fixture wrote its OWN published placeholder.
- *
- * A CHANGE DETECTOR, DELIBERATELY NOT A CRYPTOGRAPHIC HASH. The question it
- * answers is "is what is stored now byte-identical to what I wrote a few minutes
- * ago?", and both sides of that comparison are produced by this same function
- * inside one run. It is not a security control: it authenticates nothing, guards
- * no boundary, and carries no credential material — the placeholder's own
- * fingerprint is written into the snapshot file, and nothing else's ever is.
- *
- * Running a cryptographic digest over a credential field is also the shape
- * `js/insufficient-password-hash` flags, and it flags it whatever the digest —
- * the repo carries a dismissed instance of the same rule over the production
- * credential fingerprint (`src/lib/llm-credential-fingerprint.ts`), which uses an
- * HMAC. A pair of FNV-1a passes says exactly what this needs and makes no claim it cannot
- * keep: the two inputs differ only by a whole re-sealing, so an accidental
- * collision is not a failure mode this can meet, and there is no attacker in the
- * model to engineer one — nobody can choose what this fixture wrote.
- */
-export function sealedSecretFingerprint(value: unknown): string | null {
-  if (value === undefined || value === null) return null;
-  if (typeof value === "string" && value.length === 0) return null;
-  // Key-ORDER stable, so a row that survived a JSON round-trip with its fields in
-  // a different order is not mistaken for a different stored key.
-  const text = stableStringify(value);
-  // Two 32-bit FNV-1a passes rather than one 64-bit: the repo's TypeScript target
-  // is ES2017, which has no BigInt literals. The second pass runs the string
-  // backwards from a different offset basis, so the two are not the same function
-  // of the input, and the length is carried alongside both.
-  const pass = (offsetBasis: number, reverse: boolean): string => {
-    let hash = offsetBasis;
-    for (let i = 0; i < text.length; i += 1) {
-      const code = text.charCodeAt(reverse ? text.length - 1 - i : i);
-      hash = Math.imul(hash ^ code, 0x01000193);
-    }
-    return (hash >>> 0).toString(16).padStart(8, "0");
-  };
-  return `fnv1a:${pass(0x811c9dc5, false)}${pass(0x9e3779b9, true)}:${text.length}`;
-}
-
-export interface ConnectionRevertInput {
-  /** Whether `apply` wrote the placeholder key at all. */
-  fixtureWroteConnection: boolean;
-  /** Whether a connection row existed BEFORE this fixture ran. */
-  rowExistedBefore: boolean;
-  /** The sealed key's fingerprint read back immediately AFTER the fixture's write. */
-  fixtureKeyFingerprint: string | null;
-  /** The sealed key's fingerprint as it reads NOW. */
-  liveKeyFingerprint: string | null;
-  /** The row's non-secret fields read back immediately AFTER the fixture's write. */
-  fixtureWroteNonSecret: unknown;
-  /** The row's non-secret fields as they read NOW. */
-  liveNonSecret: unknown;
-}
-
-export type ConnectionRevertPlan =
-  /** The row is still exactly the one this fixture created. Remove it. */
-  | "delete-row"
-  /** The placeholder is still stored but the row is not solely this fixture's. Clear the key only. */
-  | "clear-secret"
-  /** Nothing of this fixture's is left to revert. Touch nothing. */
-  | "leave";
-
-/**
- * WHAT MAY THE RESTORE DO TO THE CONNECTION ROW?
- *
- * The rule: revert only what this fixture itself wrote, decided by comparing the
- * LIVE row against what the fixture wrote — never by replaying a snapshot, and
- * never by deleting on the strength of "the snapshot said there was no row".
- *
- * The two holes this closes, both of which destroyed a developer's own state:
- *
- *   · the snapshot recorded NO row, so the restore deleted the row — including a
- *     connection the developer created DURING the run;
- *   · the restore cleared the secret unconditionally — including a REAL key added
- *     during the run, over the fixture's placeholder.
- *
- * Both are answered by the fingerprint. The placeholder's sealed bytes are read
- * back at write time; if what is stored now is not those exact bytes, the key is
- * somebody else's and the whole row is left alone. Only when the placeholder is
- * still there does anything happen at all, and the row is REMOVED only when its
- * non-secret fields also still read exactly as the fixture left them.
- */
-export function connectionRevertPlan(input: ConnectionRevertInput): ConnectionRevertPlan {
-  if (!input.fixtureWroteConnection) return "leave";
-  // Nothing stored now: the row or the key is already gone by somebody else's hand.
-  if (input.liveKeyFingerprint === null) return "leave";
-  // The fixture never recorded what it wrote, so it cannot prove the key is its own.
-  if (input.fixtureKeyFingerprint === null) return "leave";
-  // A different key is stored — a real one, added during the run. Never clear it.
-  if (input.liveKeyFingerprint !== input.fixtureKeyFingerprint) return "leave";
-  if (!input.rowExistedBefore && sameJson(input.liveNonSecret, input.fixtureWroteNonSecret)) {
-    return "delete-row";
-  }
-  return "clear-secret";
-}
-
 export interface McpRevertInput {
   /** Whether `apply` wrote the origin at all. */
   mcpWritten: boolean;
@@ -410,20 +301,6 @@ export function mcpRevertPlan(input: McpRevertInput): "restore" | "leave" {
   if (input.live.publicBaseUrl !== input.fixtureWrote.publicBaseUrl) return "leave";
   if (input.live.publicBaseUrlSource !== input.fixtureWrote.publicBaseUrlSource) return "leave";
   return "restore";
-}
-
-/** Structural equality over plain JSON, with object keys ordered so spelling cannot decide it. */
-export function sameJson(a: unknown, b: unknown): boolean {
-  return stableStringify(a) === stableStringify(b);
-}
-
-function stableStringify(value: unknown): string {
-  if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "undefined";
-  if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`;
-  const entries = Object.entries(value as Record<string, unknown>)
-    .filter(([, v]) => v !== undefined)
-    .sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0));
-  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stableStringify(v)}`).join(",")}}`;
 }
 
 // ---------------------------------------------------------------------------

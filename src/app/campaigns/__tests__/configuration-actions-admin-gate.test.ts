@@ -104,9 +104,9 @@ const SWEPT_ACTIONS: Array<{
     invoke: (a) => a.saveEmailSystemDevelopmentSettingsAction(new FormData() as never),
   },
   {
-    name: "saveOpenAIConnectionAction",
+    name: "saveLlmProviderConnectionAction",
     surface: "/configuration/llm",
-    invoke: (a) => a.saveOpenAIConnectionAction(new FormData() as never),
+    invoke: (a) => a.saveLlmProviderConnectionAction(new FormData() as never),
   },
   {
     name: "setDefaultImageProviderAction",
@@ -143,8 +143,8 @@ describe("cinatra#2700 — the formerly session-only /configuration actions refu
       "saveDevExtensionsSettingsAction",
       "saveDevelopmentLoggingAction",
       "saveEmailSystemDevelopmentSettingsAction",
+      "saveLlmProviderConnectionAction",
       "saveNangoConnectionAction",
-      "saveOpenAIConnectionAction",
       "saveTwentyConnectionAction",
       "setDefaultImageProviderAction",
       "setDefaultLlmProviderAction",
@@ -194,7 +194,7 @@ describe("cinatra#2700 — the formerly session-only /configuration actions refu
     // (and, with none registered in this suite, to fail loudly on that) —
     // proving the gate is the only thing that stopped the non-admin above.
     await expect(
-      actions.saveOpenAIConnectionAction(new FormData() as never),
+      actions.saveLlmProviderConnectionAction(new FormData() as never),
     ).rejects.toThrow(/not installed\/active/);
     expect(mocks.requireLlmProviderSurface).toHaveBeenCalledWith("openai");
   });

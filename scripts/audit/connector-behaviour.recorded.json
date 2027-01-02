@@ -2368,8 +2368,8 @@
               "table": "metadata",
               "change": "inserted",
               "row": {
-                "key": "openai_connection",
-                "value": "{\"defaultModel\":\"gpt-5.5\",\"serviceTier\":\"default\",\"promptCachingEnabled\":true,\"lastValidatedAt\":\"2026-01-02T03:04:05.678Z\",\"availableModels\":[\"gpt-5.5\"],\"apiKey\":{\"__enc\":1,\"ciphertext\":\"not compared\",\"iv\":\"not compared\"}}"
+                "key": "connector_config:openai",
+                "value": "{\"apiKey\":{\"ciphertext\":\"not compared\",\"iv\":\"not compared\"},\"defaultModel\":\"\",\"serviceTier\":\"default\",\"availableModels\":[\"gpt-5.5\"],\"lastValidatedAt\":\"2026-01-02T03:04:05.678Z\"}"
               }
             },
             {
@@ -2500,8 +2500,8 @@
               "table": "metadata",
               "change": "updated",
               "row": {
-                "key": "openai_connection",
-                "value": "{\"defaultModel\":\"gpt-5.5\",\"serviceTier\":\"default\",\"promptCachingEnabled\":true,\"lastValidatedAt\":\"2026-01-02T04:04:05.678Z\",\"availableModels\":[\"gpt-5.5\"],\"apiKey\":{\"__enc\":1,\"ciphertext\":\"not compared\",\"iv\":\"not compared\"}}"
+                "key": "connector_config:openai",
+                "value": "{\"apiKey\":{\"ciphertext\":\"not compared\",\"iv\":\"not compared\"},\"defaultModel\":\"\",\"lastValidatedAt\":\"2026-01-02T04:04:05.678Z\",\"serviceTier\":\"default\",\"availableModels\":[\"gpt-5.5\"]}"
               }
             },
             {
@@ -2627,8 +2627,8 @@
               "table": "metadata",
               "change": "updated",
               "row": {
-                "key": "openai_connection",
-                "value": "{\"defaultModel\":\"gpt-5.5\",\"serviceTier\":\"default\",\"promptCachingEnabled\":true,\"lastValidatedAt\":\"2026-01-02T04:04:05.678Z\",\"availableModels\":[\"gpt-5.5\"],\"apiKey\":{\"__enc\":1,\"ciphertext\":\"not compared\",\"iv\":\"not compared\"}}"
+                "key": "connector_config:openai",
+                "value": "{\"apiKey\":{\"ciphertext\":\"not compared\",\"iv\":\"not compared\"},\"defaultModel\":\"\",\"lastValidatedAt\":\"2026-01-02T04:04:05.678Z\",\"serviceTier\":\"default\",\"availableModels\":[\"gpt-5.5\"]}"
               }
             },
             {
@@ -2694,8 +2694,8 @@
               "table": "metadata",
               "change": "updated",
               "row": {
-                "key": "openai_connection",
-                "value": "{\"defaultModel\":\"gpt-5.5\",\"serviceTier\":\"default\",\"promptCachingEnabled\":true,\"availableModels\":[]}"
+                "key": "connector_config:openai",
+                "value": "{\"defaultModel\":\"\",\"serviceTier\":\"default\",\"availableModels\":[]}"
               }
             }
           ]

@@ -359,8 +359,6 @@ import {
   type HostExternalMcpRegistryService,
   type HostInstanceConnectionGateService,
   type HostRuntimeModeService,
-  type HostOpenAIConnectionService,
-  type HostAnthropicConnectionService,
   type HostGoogleOAuthService,
   type HostPortName,
   runStaticBundleActivation,
@@ -621,15 +619,9 @@ describe("transport-DI inversion services (cinatra#151 Stage 3)", () => {
     const runtimeMode = resolveSingle<HostRuntimeModeService>(svc.runtimeMode);
     expect(runtimeMode.isDevelopment()).toBe(false);
 
-    const openai = resolveSingle<HostOpenAIConnectionService>(svc.openaiConnection);
-    expect(typeof openai.readRowFromDatabase).toBe("function");
-    expect(typeof openai.read).toBe("function");
-    expect(typeof openai.update).toBe("function");
-    expect(typeof openai.clear).toBe("function");
-    expect(typeof openai.updateLoggingEnabled).toBe("function");
-
-    const anthropic = resolveSingle<HostAnthropicConnectionService>(svc.anthropicConnection);
-    expect(typeof anthropic.readRowFromDatabase).toBe("function");
+    // Each provider's connector keeps its own connection (cinatra#5114): the SDK
+    // names no host service for one.
+    expect(Object.values(svc).filter((id) => /host:(openai|anthropic)-connection/.test(id))).toEqual([]);
 
     expect(typeof resolveSingle<{ create: unknown }>(svc.notifications).create).toBe("function");
     expect(typeof resolveSingle<{ read: unknown }>(svc.skillsCatalog).read).toBe("function");
@@ -2058,10 +2050,10 @@ describe("google OAuth configuration presence through the host context (cinatra#
     delete seen.hasPresenceMember;
   });
 
-  it("admits a connector declaring >=2.8.0, whose register(ctx) sees ABI 2.32.0 and the new member", async () => {
+  it("admits a connector declaring >=2.8.0, whose register(ctx) sees ABI 2.33.0 and the new member", async () => {
     const results = await activate(["capabilities"]);
     expect(results.filter((r) => r.packageName === EXAMPLE_PKG).map((r) => r.status)).toContain("registered");
-    expect(seen.abiVersion).toBe("2.32.0");
+    expect(seen.abiVersion).toBe("2.33.0");
     expect(seen.abiVersion).toBe(SDK_EXTENSIONS_ABI_VERSION);
     expect(seen.hasPresenceMember).toBe(true);
   });

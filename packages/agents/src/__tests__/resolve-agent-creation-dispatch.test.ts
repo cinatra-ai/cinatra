@@ -16,15 +16,21 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
-// Hoisted mocks for the dynamic-import target. `readOpenAIConnectionFromDatabase`
-// mirrors the real app-layer getter: the stored `defaultModel`, or none.
+// Hoisted mocks for the dynamic-import targets. `readStoredSettings` is the
+// connector's answer of its saved settings (cinatra#5114).
 const dbMock = vi.hoisted(() => ({
   isAgentCreationPinActive: vi.fn(() => false),
   readAgentCreationLlmProviderFromDatabase: vi.fn(() => null as string | null),
   readAgentCreationModelFromDatabase: vi.fn(() => null as string | null),
-  readOpenAIConnectionFromDatabase: vi.fn(() => ({ defaultModel: undefined as string | undefined })),
 }));
 vi.mock("@/lib/database", () => dbMock);
+const readStoredSettings = vi.hoisted(() =>
+  vi.fn(async (): Promise<{ defaultModel?: string }> => ({})),
+);
+vi.mock("@/lib/llm-provider-surfaces", () => ({
+  getLlmProviderSurface: (providerId: string) =>
+    providerId === "openai" ? { providerId, readStoredSettings } : null,
+}));
 
 import {
   resolveAgentCreationDispatch,
@@ -55,9 +61,9 @@ describe("resolveAgentCreationDispatch — pin INACTIVE default", () => {
     dbMock.isAgentCreationPinActive.mockReturnValue(false);
     dbMock.readAgentCreationLlmProviderFromDatabase.mockReturnValue(null);
     dbMock.readAgentCreationModelFromDatabase.mockReturnValue(null);
-    // Out-of-box: no stored openai_connection.defaultModel.
-    dbMock.readOpenAIConnectionFromDatabase.mockReset();
-    dbMock.readOpenAIConnectionFromDatabase.mockReturnValue({ defaultModel: undefined });
+    // Out-of-box: the connector holds no chosen model.
+    readStoredSettings.mockReset();
+    readStoredSettings.mockResolvedValue({});
     clearDeclarations = recordLlmProviderDeclarations(madeUpOpenAiConnector);
   });
   afterEach(() => clearDeclarations());
@@ -77,18 +83,16 @@ describe("resolveAgentCreationDispatch — pin INACTIVE default", () => {
   });
 
   it("HONORS the operator-configured OpenAI default model when one is stored", async () => {
-    // /setup/model + /configuration/llm persist openai_connection.defaultModel;
+    // /setup/model + /configuration/llm persist it in the connector;
     // the inactive-pin dispatch must use it verbatim, never base gpt-5.
-    dbMock.readOpenAIConnectionFromDatabase.mockReturnValue({ defaultModel: "gpt-5.4" });
+    readStoredSettings.mockResolvedValue({ defaultModel: "gpt-5.4" });
     const result = await resolveAgentCreationDispatch({ hasSkillIds: true });
     expect(result.provider).toBe("openai");
     expect(result.model).toBe("gpt-5.4");
   });
 
-  it("FALLS BACK to the declared default (NOT base gpt-5) when the connection read throws (e.g. DB unavailable)", async () => {
-    dbMock.readOpenAIConnectionFromDatabase.mockImplementation(() => {
-      throw new Error("postgres unavailable");
-    });
+  it("FALLS BACK to the declared default (NOT base gpt-5) when the settings read throws (e.g. DB unavailable)", async () => {
+    readStoredSettings.mockRejectedValue(new Error("postgres unavailable"));
     const result = await resolveAgentCreationDispatch({ hasSkillIds: true });
     expect(result.provider).toBe("openai");
     expect(result.model).toBe(DECLARED_DEFAULT);

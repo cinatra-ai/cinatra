@@ -80,7 +80,7 @@ export const SETUP_METADATA_KEYS = [
   "connector_config:anthropic",
   "connector_config:anthropic_connection",
   "connector_config:anthropic_skill_sync_enabled",
-  "openai_connection",
+  "connector_config:openai",
 ];
 
 async function withClient<T>(fn: (client: Client) => Promise<T>): Promise<T> {

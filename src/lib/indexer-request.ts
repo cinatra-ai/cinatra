@@ -1,12 +1,17 @@
 import "server-only";
 
-import { decryptSecret } from "@/lib/instance-secrets";
+import { randomBytes } from "node:crypto";
+
+import { decryptSecret, encryptSecret } from "@/lib/instance-secrets";
 
 // How the knowledge-graph indexer proves that it belongs to this instance
 // (cinatra#5114): a one-time value and the time of the request, sealed with the
 // instance's encryption key.
 
 const PURPOSE = "knowledge-graph-indexer-key:request";
+const ANSWER_PURPOSE = "knowledge-graph-indexer-key:answer";
+/** The first answer of a development server includes its compile of the route. */
+const ASK_TIMEOUT_MS = 60_000;
 /** A sealed request is under 200 characters. */
 const MAX_HEADER_LENGTH = 512;
 /** How old a request may be, and how far ahead the caller's clock may run. */
@@ -69,5 +74,53 @@ export function openIndexerRequest(request: Request): string | null {
     return value;
   } catch {
     return null;
+  }
+}
+
+/** What the running application says about the key of the selected provider. */
+export type IndexerAppAnswer =
+  | { state: "configured"; provider: string; key: string }
+  | { state: "absent"; provider: string | null }
+  /** Nothing answers at the application's address. */
+  | { state: "not-running" }
+  /** Something answered, but not with the state of the key. */
+  | { state: "unreadable" };
+
+/**
+ * The asking side, for the command that starts the indexer. The request and the
+ * answer are sealed with the instance key, and neither is printed.
+ */
+export async function askApplicationForIndexerKey(
+  send: typeof fetch = fetch,
+): Promise<IndexerAppAnswer> {
+  const value = randomBytes(32).toString("hex");
+  const { ciphertext, iv } = encryptSecret(JSON.stringify({ value, at: Date.now() }), PURPOSE);
+  const base =
+    process.env.NEXT_PUBLIC_APP_URL || process.env.BETTER_AUTH_URL || "http://localhost:3000";
+  let response: Response;
+  try {
+    response = await send(new URL("/api/knowledge-graph/indexer-key", base), {
+      headers: { "x-cinatra-indexer-request": JSON.stringify({ ciphertext, iv }) },
+      redirect: "manual",
+      signal: AbortSignal.timeout(ASK_TIMEOUT_MS),
+    });
+  } catch {
+    return { state: "not-running" };
+  }
+  if (response.status !== 200) return { state: "unreadable" };
+  try {
+    const answer = JSON.parse(
+      decryptSecret(await response.json(), `${ANSWER_PURPOSE}:${value}`),
+    ) as { state?: unknown; provider?: unknown; key?: unknown };
+    const { state, provider, key } = answer;
+    if (state === "configured" && typeof provider === "string" && typeof key === "string" && key.trim()) {
+      return { state, provider, key };
+    }
+    if (state === "absent" && (provider === null || typeof provider === "string")) {
+      return { state, provider };
+    }
+    return { state: "unreadable" };
+  } catch {
+    return { state: "unreadable" };
   }
 }

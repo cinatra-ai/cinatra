@@ -14,7 +14,7 @@ and live under `/connectors/<slug>`.
 - The grid lives in `packages/connectors/src/connectors-client.tsx`
   (cards) + `pages.tsx` (wiring) + `index.ts` (surface).
 - Reuse the already-shipped connect/save logic (e.g. `SaveGeminiForm`,
-  `saveOpenAIConnectionAction`) inside the sub-page. Do NOT re-architect or
+  `saveLlmProviderConnectionAction`) inside the sub-page. Do NOT re-architect or
   fork the form components.
 - Do NOT add a new card to the legacy `?modal=<slug>` overlay host in
   `src/app/configuration/llm/apis-page.tsx` (re-exported by `src/app/configuration/llm/page.tsx`).

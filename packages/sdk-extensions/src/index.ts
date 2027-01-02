@@ -688,8 +688,6 @@ export type {
   HostRuntimeModeService,
   HostNotificationsService,
   HostSkillsCatalogService,
-  HostOpenAIConnectionService,
-  HostAnthropicConnectionService,
   HostGoogleOAuthService,
   HostSecretsCodecService,
   HostExternalMcpRegistryService,

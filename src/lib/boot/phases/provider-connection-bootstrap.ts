@@ -2,42 +2,36 @@
 //
 // A deployment already materializes the provider credential into the instance
 // ENVIRONMENT as `OPENAI_API_KEY`. The assistant, however, reads its key only
-// from the SEALED `openai_connection` metadata row that the /setup/model wizard
-// writes — so on every fresh deployment a human had to re-type a key the host
-// was already holding. This phase closes that gap, once, at boot.
+// through its connector, which stores it SEALED in its own settings — so on
+// every fresh deployment a human had to re-type a key the host was already
+// holding. This phase closes that gap, once, at boot.
 //
 // WHAT IT DOES — and, as deliberately, what it does not:
 //
-//  - IT USES THE WIZARD'S OWN WRITER. The seal goes through
-//    `updateOpenAIConnection`, which is the exact function the connector's
-//    `saveConnection` is wired to (see register-host-connector-services) and
-//    therefore the exact at-rest codec, row shape and merge-and-swap the wizard
-//    produces. There is no second sealing path to keep in step with the first.
+//  - THE CONNECTOR STORES THE KEY. The phase hands it to the surface's
+//    `storeEnvironmentKey` (cinatra#5114), so the at-rest codec and the row are
+//    the ones the connector's own save writes. Core keeps no row of its own.
 //  - IT COMPLETES THE STEP THROUGH THE SAME MACHINE. `beginSetupProviderClaim`
 //    + `commitSetupProviderClaim` are what the wizard's Continue drives, and a
-//    bootstrap that only sealed the row would still read INCOMPLETE: the step's
+//    bootstrap that only stored the key would still read INCOMPLETE: the step's
 //    derivation asks for a COMMITMENT, not for a key. So the record is written
 //    by the machine, under its fence, exactly as an operator's run would.
-//  - THE SEALED ROW WINS. When a row already carries a key, the environment is
-//    ignored. A key an operator rotated in the interface, or one this host's
+//  - THE SAVED KEY WINS. When the connector already holds a key, the environment
+//    is ignored. A key an operator rotated in the interface, or one this host's
 //    environment never had, must not be silently replaced by whatever value a
 //    deployment still carries. `CINATRA_PROVIDER_BOOTSTRAP_ROTATE=true` is the
-//    explicit, logged opt-out, and it re-seals ONCE per process.
-//    PRESENCE IS READ FROM THE RAW ROW, not from the decrypted value. A sealed
-//    blob that cannot be decrypted (a rotated `CINATRA_ENCRYPTION_KEY`, tamper)
-//    is dropped fail-closed by the unseal reader, so a decrypted read reports
-//    NO KEY for a row that plainly has one — and this phase would then overwrite
-//    an operator's credential without the rotate flag. An unreadable sealed row
-//    is still a sealed row and still wins; the flag remains the only way past it.
-//  - A ROTATION KEEPS THE STEP COMPLETE. Re-sealing changes the credential, and
+//    explicit, logged opt-out, and it replaces ONCE per process. A saved key
+//    that cannot be read is still a saved key and still wins: the connector
+//    decides that from the stored row.
+//  - A ROTATION KEEPS THE STEP COMPLETE. Replacing changes the credential, and
 //    the step's derivation compares the live credential's fingerprint against
-//    the one the commitment stored — so a re-seal that left the commitment alone
+//    the one the commitment stored — so a replacement that left the commitment alone
 //    would report the model step INCOMPLETE on an instance that was complete a
 //    moment earlier. The rotate path therefore refreshes the stored fingerprint
 //    through the machine's own byte-equal CAS.
-//  - AN INTERRUPTED BOOTSTRAP RESUMES. The seal and the commitment are two
-//    writes; a crash or a refusal between them leaves a sealed row and no
-//    commitment, and the sealed-row-wins rule would then skip forever. So when
+//  - AN INTERRUPTED BOOTSTRAP RESUMES. The key and the commitment are two
+//    writes; a crash or a refusal between them leaves a saved key and no
+//    commitment, and the saved-key-wins rule would then skip forever. So when
 //    the sealed row holds THIS environment's value and no commitment exists, the
 //    next boot finishes the half-done job. A row holding any OTHER value is an
 //    operator's, and their unfinished wizard stays theirs.
@@ -91,31 +85,6 @@ function errorClass(err: unknown): string {
   return err instanceof Error ? err.name : typeof err;
 }
 
-/**
- * Does the STORED row hold a key — read from the RAW row, never the decrypted one.
- *
- * The unseal reader drops a sealed blob it cannot decrypt (a rotated encryption
- * key, tamper) fail-closed, so a decrypted read reports NO KEY for a row that
- * plainly has one. Deciding the sealed-row-wins rule on that read would let this
- * phase overwrite an operator's credential without the rotate flag. Presence is
- * therefore syntactic: a sealed field, or a legacy plaintext one.
- */
-async function sealedRowHoldsAKey(): Promise<boolean> {
-  const { readRawOpenAIConnectionRow } = await import("@/lib/database-metadata");
-  const { isSealed, OPENAI_CONNECTION_SECRET_FIELD } = await import(
-    "@/lib/connector-config-secret-fields"
-  );
-  const raw = readRawOpenAIConnectionRow() as Record<string, unknown> | null;
-  const field = raw?.[OPENAI_CONNECTION_SECRET_FIELD];
-  if (isSealed(field)) return true;
-  return typeof field === "string" && field.trim().length > 0;
-}
-
-/**
- * The digest of the credential the row NOW holds. Always sampled AFTER a seal,
- * so the commitment stores the value that is actually stored and the step reads
- * FRESH on the very first render. Never the value itself.
- */
 async function liveCredentialFingerprint(): Promise<string | null> {
   const { readLiveCredentialFingerprint } = await import(
     "@/lib/llm-credential-fingerprint"
@@ -240,85 +209,74 @@ export function providerConnectionBootstrapPhases(): BootPhase[] {
           };
         }
 
-        const { readOpenAIConnection, updateOpenAIConnection } = await import(
-          "@/lib/openai-connection-store"
-        );
-        const rowHasKey = await sealedRowHoldsAKey();
-        const rotate = process.env[PROVIDER_BOOTSTRAP_ROTATE_ENV] === "true";
-
-        if (rowHasKey) {
-          if (!rotate) {
-            // An interrupted bootstrap left a sealed row and no commitment. When
-            // the row holds THIS environment's value the unfinished half is
-            // ours to finish; any other value belongs to an operator, and so
-            // does their setup state. The comparison is in memory only.
-            if (readOpenAIConnection()?.apiKey === apiKey) {
-              const { readSetupProviderCommitState } = await import(
-                "@/lib/setup-provider-commit"
-              );
-              if (readSetupProviderCommitState().kind === "absent") {
-                console.log(
-                  `${LOG} the connection was already sealed from this environment but ` +
-                    `the model setup step was never completed — finishing that now.`,
-                );
-                await completeModelSetupStep({ refreshExistingCommitment: false });
-                return;
-              }
-            }
-            return {
-              skipped:
-                "a sealed provider connection already exists — the sealed row wins " +
-                `over the environment (set ${PROVIDER_BOOTSTRAP_ROTATE_ENV}=true to re-seal)`,
-            };
-          }
-          if (rotatedInThisProcess) {
-            return {
-              skipped: `${PROVIDER_BOOTSTRAP_ROTATE_ENV} already re-sealed the connection this boot`,
-            };
-          }
-          console.warn(
-            `${LOG} ${PROVIDER_BOOTSTRAP_ROTATE_ENV}=true — RE-SEALING the stored ` +
-              `provider connection from the environment, once. The key that stood in ` +
-              `the row is replaced; unset the flag to make the sealed row ` +
-              `authoritative again.`,
-          );
+        // The connector stores the key, sealed, in its own settings (cinatra#5114).
+        const { getLlmProviderSurface } = await import("@/lib/llm-provider-surfaces");
+        const surface = getLlmProviderSurface(BOOTSTRAP_PROVIDER);
+        if (!surface?.storeEnvironmentKey) {
+          return { skipped: "no active connector stores this provider key" };
         }
 
+        const rotate = process.env[PROVIDER_BOOTSTRAP_ROTATE_ENV] === "true";
+        let outcome: "stored" | "replaced" | "kept";
         try {
-          await updateOpenAIConnection(
-            {
-              apiKey,
-              // Both ids are OPTIONAL: an instance configured with a plain key
-              // bootstraps exactly as well as one scoped to a project.
-              projectId: envValue(PROVIDER_BOOTSTRAP_PROJECT_ENV),
-              organizationId: envValue(PROVIDER_BOOTSTRAP_ORG_ENV),
-            },
-            // No request exists at boot, so there is no rendered route cache to
-            // drop — and `revalidatePath` throws rather than no-opping without
-            // one, which would report this LANDED seal as a failed phase.
-            { revalidateRoutes: false },
-          );
+          outcome = await surface.storeEnvironmentKey({
+            apiKey,
+            projectId: envValue(PROVIDER_BOOTSTRAP_PROJECT_ENV),
+            organizationId: envValue(PROVIDER_BOOTSTRAP_ORG_ENV),
+            // Once per process: a second run in the same boot keeps the saved key.
+            replace: rotate && !rotatedInThisProcess,
+          });
         } catch (err) {
-          // The writer's own messages carry the row key only, but this phase is
-          // the one holding a plaintext credential — it re-throws by CLASS so no
-          // future writer's message can ever reach the boot log through here.
           throw new Error(
             `${LOG} sealing the provider connection from the environment failed ` +
               `(${errorClass(err)}). The phase is retryable and runs again next boot.`,
           );
         }
 
-        if (rowHasKey) rotatedInThisProcess = true;
+        if (outcome === "kept") {
+          if (rotate && rotatedInThisProcess) {
+            return {
+              skipped: `${PROVIDER_BOOTSTRAP_ROTATE_ENV} already re-sealed the connection this boot`,
+            };
+          }
+          if (!rotate && (await surface.getConfiguredAPIKey?.()) === apiKey) {
+            const { readSetupProviderCommitState } = await import(
+              "@/lib/setup-provider-commit"
+            );
+            if (readSetupProviderCommitState().kind === "absent") {
+              console.log(
+                `${LOG} the connection was already sealed from this environment but ` +
+                  `the model setup step was never completed — finishing that now.`,
+              );
+              await completeModelSetupStep({ refreshExistingCommitment: false });
+              return;
+            }
+          }
+          return {
+            skipped:
+              "a saved provider connection already exists — it wins over the environment " +
+              (rotate
+                ? "(the connector kept it; replace the key on the LLM settings page)"
+                : `(set ${PROVIDER_BOOTSTRAP_ROTATE_ENV}=true to replace it)`),
+          };
+        }
+
+        const replaced = outcome === "replaced";
+        if (replaced) {
+          rotatedInThisProcess = true;
+          console.warn(
+            `${LOG} ${PROVIDER_BOOTSTRAP_ROTATE_ENV}=true — the saved provider key was ` +
+              `REPLACED by the one of the environment, once. Unset the flag to make the ` +
+              `saved connection authoritative again.`,
+          );
+        }
         console.log(
           `${LOG} sealed the provider connection from the environment ` +
-            `(${PROVIDER_BOOTSTRAP_KEY_ENV}); the sealed row is the source of truth ` +
+            `(${PROVIDER_BOOTSTRAP_KEY_ENV}); the saved connection is the source of truth ` +
             `from here on.`,
         );
 
-        // A first seal writes the commitment; a re-seal refreshes the fingerprint
-        // on the commitment that already stands, so a rotation never reopens a
-        // step the instance had already completed.
-        await completeModelSetupStep({ refreshExistingCommitment: rowHasKey });
+        await completeModelSetupStep({ refreshExistingCommitment: replaced });
       },
     },
   ];

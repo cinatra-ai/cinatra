@@ -42,6 +42,7 @@ const q = (s: string) => `"${s.replaceAll('"', '""')}"`;
 // Synthetic values. Not credentials, and never treated as any.
 const SYNTHETIC_CONNECTOR_SECRET = "synthetic-connector-service-secret-3135";
 const SYNTHETIC_PROVIDER_KEY = "synthetic-anthropic-provider-key-3135";
+const SYNTHETIC_OPENAI_KEY = "synthetic-openai-provider-key-5114";
 const CONNECTOR_SERVICE_URL = "http://127.0.0.1:3003";
 const PUBLIC_ORIGIN = "https://provisioning-proof.example";
 const NAMESPACE = "provisioning-proof-3135";
@@ -350,6 +351,36 @@ describeDb("development instance provisioning", () => {
     // The restart step is still printed — a re-run on an un-restarted instance
     // still owes it.
     expect(second.notices).toContain(PUBLIC_ORIGIN_RESTART_STEP);
+  }, 300_000);
+
+  // cinatra#5114: the key is kept by the provider's own connector, which this
+  // process has not activated before. The provider's model list is answered here.
+  it("provisions the openai connection through its connector, sealed in the database", async () => {
+    await truncateMetadata();
+    await resetInProcessCaches();
+    const send = globalThis.fetch;
+    globalThis.fetch = async () => Response.json({ data: [{ id: "synthetic-model", created: 1 }] });
+    try {
+      const { provisionDevInstance } = await import(
+        "@/lib/dev-instance-provisioning/provision-instance"
+      );
+      const report = await provisionDevInstance({
+        provider: { provider: "openai", apiKey: SYNTHETIC_OPENAI_KEY },
+      });
+      expect(report.provider?.written).toBe(true);
+
+      const stored = await readRawMetadata("connector_config:openai");
+      expect(Object.keys(JSON.parse(stored ?? "null").apiKey).sort()).toEqual(["ciphertext", "iv"]);
+      expect(Object.values(await snapshotMetadata()).join("\n")).not.toContain(SYNTHETIC_OPENAI_KEY);
+
+      const { getLlmProviderSurface } = await import("@/lib/llm-provider-surfaces");
+      expect(await getLlmProviderSurface("openai")?.getConfiguredAPIKey?.()).toBe(SYNTHETIC_OPENAI_KEY);
+      // The setup step reads complete, as after a run of the wizard.
+      const { deriveSetupAiStepState } = await import("@/lib/setup-provider-commit");
+      expect((await deriveSetupAiStepState()).ready).toBe(true);
+    } finally {
+      globalThis.fetch = send;
+    }
   }, 300_000);
 });
 

@@ -2247,11 +2247,6 @@
     ],
     [
       "exports",
-      "src/lib/connector-config-secret-fields.ts",
-      "readOpenAIApiKeyFromRow"
-    ],
-    [
-      "exports",
       "src/lib/connector-instance-pending-call-store.ts",
       "canonicalizeArgs"
     ],
@@ -2369,11 +2364,6 @@
       "exports",
       "src/lib/dashboards/ref-swap-primitives.ts",
       "unregisterRefSwapPrimitivesForPackage"
-    ],
-    [
-      "exports",
-      "src/lib/database-metadata.ts",
-      "upgradeLegacyOpenAIConnectionRow"
     ],
     [
       "exports",
@@ -2884,11 +2874,6 @@
       "exports",
       "src/lib/objects/memory-row-promotion.ts",
       "__internals"
-    ],
-    [
-      "exports",
-      "src/lib/openai-connection-store.ts",
-      "writeOpenAIConnection"
     ],
     [
       "exports",

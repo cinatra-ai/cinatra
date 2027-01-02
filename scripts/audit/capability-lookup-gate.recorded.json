@@ -28,7 +28,6 @@
   "entries": [
     {"id": "@cinatra-ai/host:mcp-self-client", "issue": "cinatra#7826", "reason": "Nothing looks it up."},
     {"id": "@cinatra-ai/host:skills-catalog", "issue": "cinatra#7826", "reason": "Nothing looks it up."},
-    {"id": "@cinatra-ai/host:anthropic-connection", "issue": "cinatra#7826", "reason": "Nothing looks it up."},
     {"id": "email-system", "issue": "cinatra#7826", "reason": "Nothing looks it up."},
     {"id": "@cinatra-ai/host:linkedin-connection", "issue": "cinatra#7808", "reason": "Core looks it up under a copy of its own, through two functions (src/lib/connector-client-providers.ts)."},
     {"id": "nango-connection-materializer", "issue": "cinatra#7808", "reason": "nango-connector looks it up under a constant of its own."},
