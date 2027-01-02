@@ -38,14 +38,14 @@ describe("resolveConnectorBadgeState (host badge data)", () => {
       connected: true,
       connectedLabel: "3",
     }));
-    const state = await resolveConnectorBadgeState(pkg, { userId: "u-1" });
+    const state = await resolveConnectorBadgeState(pkg, { userId: "u-1", organizationId: null });
     expect(state).toEqual({ connected: true, connectedLabel: "3" });
   });
 
   it("falls back to not-connected for a connector with no probe", async () => {
     const state = await resolveConnectorBadgeState(
       "@test/badge-no-probe-connector",
-      { userId: "u-1" },
+      { userId: "u-1", organizationId: null },
     );
     expect(state.connected).toBe(false);
   });
@@ -55,7 +55,7 @@ describe("resolveConnectorBadgeState (host badge data)", () => {
     registerConnectorReadinessProbe(pkg, async () => {
       throw new Error("status read blew up");
     });
-    const state = await resolveConnectorBadgeState(pkg, { userId: "u-1" });
+    const state = await resolveConnectorBadgeState(pkg, { userId: "u-1", organizationId: null });
     expect(state).toEqual({ connected: false, unknown: true });
   });
 
@@ -66,7 +66,7 @@ describe("resolveConnectorBadgeState (host badge data)", () => {
       seenUserId = ctx.userId;
       return { connected: false };
     });
-    await resolveConnectorBadgeState(pkg, { userId: "u-42" });
+    await resolveConnectorBadgeState(pkg, { userId: "u-42", organizationId: null });
     expect(seenUserId).toBe("u-42");
   });
 });
@@ -88,7 +88,7 @@ it("only a connection known to be missing refuses the start -6981", async () => 
         requirement: "required",
       })),
     },
-    { userId: "u-1" },
+    { userId: "u-1", organizationId: null },
   );
   expect(summary.needs.map((n) => [n.packageName, n.unknown])).toEqual([
     ["@test/test-failing-connector", true],
@@ -126,6 +126,10 @@ describe("dispatch route: no top-right badge", () => {
     expect(ROUTE_SRC).not.toContain("@cinatra-ai/connectors/connector-badge");
     expect(ROUTE_SRC).not.toMatch(/<ConnectorBadge\b/);
     expect(ROUTE_SRC).not.toMatch(/\bstatusBadge\b/);
+  });
+
+  it("seeds the status card with the connections of the person's organization", () => {
+    expect(ROUTE_SRC).toMatch(/resolveConnectorBadgeState\(packageId, \{[^}]*organizationId: actor\?\.organizationId \?\? null/);
   });
 
   it("removes the pointer-events-none overlay from the bundled-react branch", () => {

@@ -19,16 +19,11 @@ import "server-only";
 //     never seeds/overwrites the foreign row (fail-closed, actionable). The one
 //     exception is a row whose saved record was gone before the save (cinatra#5114):
 //     see `takeOverLeftRegistration`.
-//   • `revokeConnection` — the central delete helper, ORDERED so revocation
-//     is effective on the very next resolution: soft-delete the identity row
-//     FIRST (the gate fails closed immediately), then the upstream Nango
-//     connection (token), then the blob pointer record.
 // ---------------------------------------------------------------------------
 
 import {
   insertNangoConnection,
   replaceConnectionOwner,
-  softDeleteNangoConnection,
   readNangoConnectionByNaturalKey,
   type NangoConnectionIdentity,
 } from "@cinatra-ai/extensions/connection-identity-store";
@@ -36,19 +31,22 @@ import type { AgentAuthPolicy } from "@cinatra-ai/agents/auth-policy";
 import { defaultAccessPolicyForKind } from "@cinatra-ai/extensions/install-access-contract";
 import { readExtensionAccessPolicy, seedExtensionAccessPolicyIfAbsent } from "@cinatra-ai/extensions/permissions-store";
 import { EXTERNAL_MCP_CONNECTOR_PACKAGE_SENTINEL, isLeftRegistration, readStoredConnectionRecords } from "@/lib/connection-use-gate";
-import {
-  deleteNangoConnection,
-  getNangoSystem,
-  removeNangoConnectionRecord,
-  type NangoConnectorKey,
-} from "@/lib/nango-system";
 
 /**
- * The connection key of external MCP servers. It is host vocabulary (external
- * MCP servers are host rows, not connector packages) and maps to the sentinel
- * the use-gate special-cases.
+ * The connection key of external MCP servers. It is host vocabulary. A server that
+ * people add themselves maps to the sentinel the use-gate special-cases; one that a
+ * connector saved maps to the connector's package.
  */
 const EXTERNAL_MCP_CONNECTOR_KEY = "externalMcp";
+
+/** The first sharing setting of a connection that is made for everybody in the workspace. */
+export const SHARED_CONNECTION_SEED = {
+  runListVisibility: ["workspace"],
+  runDataVisibility: ["workspace"],
+  runExecuteVisibility: ["workspace"],
+  allowRunSharing: false,
+  seededDefault: true,
+} satisfies AgentAuthPolicy & { seededDefault: true };
 
 /**
  * connectorKey → the connector package that owns it, read from the installed
@@ -74,9 +72,8 @@ export {
   requireConnectionKeyOwner,
   type ConnectionChange,
 } from "@/lib/extension-capabilities-registry";
-import { ConnectionIdentityConflictError, requireConnectionKeyOwner } from "@/lib/extension-capabilities-registry";
+import { ConnectionIdentityConflictError } from "@/lib/extension-capabilities-registry";
 import "@/lib/register-connection-ownership-readers";
-
 
 /**
  * The live registration that a connection left behind when its saved record went:
@@ -226,48 +223,9 @@ export async function registerSavedConnectionIdentity(input: {
   // named fields only; the extra key is inert to evaluation.
   const basePolicy: AgentAuthPolicy =
     effectiveSeed === "workspace"
-      ? {
-          runListVisibility: ["workspace"],
-          runDataVisibility: ["workspace"],
-          runExecuteVisibility: ["workspace"],
-          allowRunSharing: false,
-        }
+      ? SHARED_CONNECTION_SEED
       : defaultAccessPolicyForKind("connection");
   const policy = { ...basePolicy, seededDefault: true };
   await seedExtensionAccessPolicyIfAbsent("connection", row.id, policy, ownerUserId);
   return row;
-}
-
-/**
- * Central revocation helper (codex round-1 finding 7 of the pre-stage).
- * ORDER is the contract:
- *   1. soft-delete the identity row — every reader is live-rows-only, so the
- *      use-gate/resolver fail CLOSED immediately (revocation-next-use);
- *   2. delete the upstream Nango connection (the token itself);
- *   3. remove the blob pointer record.
- * A failure in (2)/(3) leaves a soft-deleted identity — an availability
- * residue, never a credential leak (the gate already denies).
- */
-export async function revokeConnection(input: {
-  connectorKey: string;
-  connectionId: string;
-  providerConfigKey: string;
-  /** Skip the blob-record removal for connections that never had a pointer
-   * record (external-MCP rows, key-less imports). */
-  hasBlobRecord?: boolean;
-}): Promise<void> {
-  const { connectorKey, connectionId, providerConfigKey, hasBlobRecord = true } = input;
-  // Before the identity row goes: a refused delete changes nothing (cinatra#5317).
-  await requireConnectionKeyOwner(
-    { connectorKey, providerConfigKey, connectionIds: [connectionId] },
-    getNangoSystem(),
-  );
-  const identity = await readNangoConnectionByNaturalKey(connectorKey, connectionId);
-  if (identity) {
-    await softDeleteNangoConnection(identity.id);
-  }
-  await deleteNangoConnection(providerConfigKey, connectionId);
-  if (hasBlobRecord) {
-    await removeNangoConnectionRecord(connectorKey as NangoConnectorKey, connectionId);
-  }
 }

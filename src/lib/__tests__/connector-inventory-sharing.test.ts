@@ -34,11 +34,13 @@ const PACKAGE = "@example/notes-connector";
 vi.mock("@/lib/connectors-registry.server", () => ({
   listConnectorRegistryEntries: () => [{ packageId: PACKAGE, slug: "notes-connector", displayName: "Notes", mcpPrimitivePrefixes: ["notes_"] }],
 }));
+const saved = {
+  id: "connection-1", organizationId: "org-1", connectorPackageId: PACKAGE, connectorKey: "notes",
+  connectionId: "address-1", ownerUserId: "user-owner", createdAt: new Date(0), deletedAt: null,
+};
+const listNangoConnectionsForScopeFilter = vi.fn();
 vi.mock("@cinatra-ai/extensions/connection-identity-store", () => ({
-  listNangoConnectionsForScopeFilter: async () => [{
-    id: "connection-1", organizationId: "org-1", connectorPackageId: PACKAGE, connectorKey: "notes",
-    connectionId: "address-1", ownerUserId: "user-owner", createdAt: new Date(0), deletedAt: null,
-  }],
+  listNangoConnectionsForScopeFilter: (...args: unknown[]) => listNangoConnectionsForScopeFilter(...args),
 }));
 vi.mock("@/lib/mcp-server", () => ({ buildDelegatedChatCapabilityPlan: async () => ({ servable: [] }) }));
 
@@ -72,6 +74,7 @@ const shareWith = (audience: string) =>
   });
 
 beforeEach(() => {
+  listNangoConnectionsForScopeFilter.mockReset().mockResolvedValue([saved]);
   readExtensionAccessPolicy.mockReset().mockResolvedValue(null);
   readExtensionCoOwners.mockReset().mockResolvedValue([]);
   resolveActorGrantsForUserInOrg.mockReset().mockResolvedValue({
@@ -108,6 +111,16 @@ describe("the connector list follows the sharing setting of a connection", () =>
       shareWith("workspace");
       expect(await listedFor("user-other", role)).toEqual(["connection-1"]);
     }
+  });
+
+  it("counts the server a person saved in another organization only there", async () => {
+    const server = { ...saved, connectorKey: "externalMcp" };
+    listNangoConnectionsForScopeFilter.mockResolvedValue([server]);
+    expect(await listedFor("user-owner")).toEqual(["connection-1"]);
+    expect(await offeredTo("user-owner")).toBe(true);
+    listNangoConnectionsForScopeFilter.mockResolvedValue([{ ...server, organizationId: "org-2" }]);
+    expect(await listedFor("user-owner")).toEqual([]);
+    expect(await offeredTo("user-owner")).toBe(false);
   });
 
   it("is the same in a chat turn", async () => {

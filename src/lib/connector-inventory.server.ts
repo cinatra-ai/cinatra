@@ -483,7 +483,11 @@ export const DEFAULT_CONNECTOR_INVENTORY_DEPS: ConnectorInventoryDeps = {
     const { listNangoConnectionsForScopeFilter } = await import(
       "@cinatra-ai/extensions/connection-identity-store"
     );
-    return listNangoConnectionsForScopeFilter(organizationId, subjectUserId);
+    // A person's own rows come from every organization; one that serves only its own
+    // organization does not make the connector connected in another.
+    const { servesOrganization } = await import("@/lib/connection-use-gate");
+    const rows = await listNangoConnectionsForScopeFilter(organizationId, subjectUserId);
+    return rows.filter((row) => servesOrganization(row, organizationId));
   },
   decideUse: async (input) => {
     // The canonical per-connection `use` evaluator: owner short-circuit, the
