@@ -261,18 +261,22 @@ export function RunWindowScreenProvider({
  * card inside a chat thread or inside the third-party island draws no window
  * without knowing anything about those hosts.
  */
+export const RunWindowWithheldContext = createContext(false);
+
 export function useRunWindowScreen(
   registration: RunWindowScreenRegistration | null,
 ): void {
   const store = useContext(RunWindowScreenContext);
   const token = useMemo<ScreenToken>(() => ({ id: Symbol("run-window-screen") }), []);
+  // A screen that stays mounted and is not shown asks for no window (cinatra#7474).
+  const withheld = useContext(RunWindowWithheldContext);
   // Published on EVERY render (no dependency list) so the record the page reads
   // is never one render behind the screen it belongs to. The effect closes over
   // THIS render's registration — no ref, so nothing is read or written during
   // render — and the store decides whether anything the window draws changed.
   useEffect(() => {
     if (!store) return;
-    if (registration) store.publish(token, registration);
+    if (registration && !withheld) store.publish(token, registration);
     else store.retract(token);
   });
   // And withdrawn when the screen goes. Only this token's own record is cleared,

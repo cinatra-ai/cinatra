@@ -434,6 +434,15 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
       { status: 404 },
     );
   }
+  // cinatra#7659: every call of a run keeps to the scope that is stored with the run.
+  // A run without a valid one is refused here, before anything is claimed or done.
+  const { oboCeiling } = run;
+  if (!oboCeiling) {
+    return NextResponse.json(
+      { error: "This run has no valid stored scope, so it can call no tool.", code: "run_scope_missing" },
+      { status: 403 },
+    );
+  }
   // cinatra#4150 — no publish without a released decision, enforced at the call,
   // before any tool runs: the run the binding proved, the verified step or none.
   // cinatra#4762: the decision the check claimed for this call, as the server took it, never from the request. The
@@ -508,10 +517,9 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
       // the MCP transport stamps both. Without a role an org owner's run
       // carries no org role, and the kernel refuses object.update on an
       // organization-owned row (the publish write-back onto its post
-      // artifact through objects_update). The ceiling, when the run has one,
-      // confines that role to the agent's anchored scope.
+      // artifact through objects_update). The ceiling confines that role to the agent's anchored scope.
       ...(membershipOrgRole ? { orgRole: membershipOrgRole } : {}),
-      ...(run.oboCeiling ? { oboCeiling: run.oboCeiling } : {}),
+      oboCeiling,
       // cinatra#6464: an object this call saves is the run's own agent's, so its
       // row keeps the origin a save of the run's model step over MCP keeps
       // (`agent`), and the graph projector takes it. Only a call whose
@@ -589,7 +597,7 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
     return await mcpRequestContextStorage.run({ runId: binding.runId,
       userId: run.runBy ?? undefined, orgId: run.orgId,
       ...(runCallActor ? { delegatedActor: runCallActor } : {}),
-      ...(run.oboCeiling ? { oboCeiling: run.oboCeiling } : {}),
+      oboCeiling,
       ...(verifiedStepId ? { verifiedStepId } : {}),
       ...(verifiedExecutedSource ? { verifiedExecutedSource } : {}),
       // cinatra#4860: the call's verified publish decision, only beside its proof (the model road's `pdc` claim).
@@ -1044,7 +1052,7 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
               ...(verifiedExecutedSource ? { verifiedExecutedSource } : {}),
               userId: run.runBy ?? undefined,
               orgId: run.orgId,
-              ...(run.oboCeiling ? { oboCeiling: run.oboCeiling } : {}),
+              oboCeiling,
             },
             invokeHandler,
           )
