@@ -269,6 +269,8 @@ export async function registerExtensionSkill(input: {
   packageName: string;
   /** Absolute path to the package-bundled SKILL.md. */
   skillMdPath: string;
+  /** The extension's own package name, which the id does not always carry. */
+  extensionPackage?: string;
 }): Promise<{ id: string; sourcePath: string }> {
   return serializeBySkillId(input.skillId, () => registerExtensionSkillUnserialized(input));
 }
@@ -277,6 +279,7 @@ async function registerExtensionSkillUnserialized(input: {
   skillId: string;
   packageName: string;
   skillMdPath: string;
+  extensionPackage?: string;
 }): Promise<{ id: string; sourcePath: string }> {
   if (!existsSync(input.skillMdPath)) {
     throw new Error(
@@ -326,6 +329,7 @@ async function registerExtensionSkillUnserialized(input: {
     // predicate refuses as `not-globally-visible`, so an image-bundled skill
     // could never be offered for assignment even once it was registered.
     extensionRegistered: true,
+    extensionPackage: input.extensionPackage,
   });
 
   const sourcePath = (upserted as { sourcePath?: string }).sourcePath;

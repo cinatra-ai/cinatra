@@ -1,4 +1,5 @@
 import "server-only";
+import { isSkillNotInstalled, runSkillEntry } from "@cinatra-ai/skills/run-skill";
 import { z } from "zod";
 // cinatra#1891 DEFECT-3: the mime→extension helpers come from the pure
 // attachment decision module (NOT the heavy @cinatra-ai/llm index) so they are
@@ -859,7 +860,17 @@ async function runArtifactMatchImpl(
       continue;
     }
 
-    const system = parseFrontmatter(skill.content).body.trim();
+    let entry: Awaited<ReturnType<typeof runSkillEntry>>;
+    try {
+      entry = await runSkillEntry(skill, payload.orgId);
+    } catch (err) {
+      if (!isSkillNotInstalled(err)) throw err;
+      console.warn(
+        `[artifact-matcher] matcher skill ${cand.matcherSkillId} is not installed for this organization — skipping ${cand.extPackageName}`,
+      );
+      continue;
+    }
+    const system = parseFrontmatter(entry?.content ?? skill.content).body.trim();
     if (!system) {
       console.warn(
         `[artifact-matcher] matcher skill ${cand.matcherSkillId} has empty body — skipping ${cand.extPackageName}`,
@@ -1129,6 +1140,8 @@ function renderClassifierSignalsForPrompt(
 }
 
 type SkillEntry = {
+  name?: string;
+  packageId?: string;
   id: string;
   packageName: string;
   packageSlug: string;

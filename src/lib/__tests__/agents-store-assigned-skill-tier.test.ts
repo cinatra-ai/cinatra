@@ -16,8 +16,15 @@
  * readers, the `agent_assigned_skills` store, and the S1 I/O seam (ONE module,
  * exactly as S1's own suites double it).
  */
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, onTestFinished, vi } from "vitest";
 
+const query = vi.hoisted(() => vi.fn(async ({ queries }: { queries: { values: unknown[] }[] }) => {
+  const ids = queries[0].values[1] as string[];
+  return [{ rows: ids.map((_, i) => ({
+    idx: i + 1, status: "active", organizationId: null, ownerLevel: "workspace", ownerId: null, has_entries: true, payload: null,
+  })) }];
+}));
+vi.mock("@/lib/postgres-async", () => ({ runPostgresQueriesAsync: query }));
 vi.mock("server-only", () => ({}));
 
 // The @cinatra-ai/skills barrel transitively imports personal-skills.ts →
@@ -227,6 +234,43 @@ beforeEach(() => {
   lifecycleReadOk = true;
   catalogReadError = null;
   matchRows = [];
+});
+
+it("filters automatic tiers only for runs and retains overlapping assignments", async () => {
+  const { readSystemGlobalSkillIdsForAgent, readCustomSkillAssignmentsForAgent } = await import("@/lib/database");
+  const self = `${AGENT_PKG}:self`;
+  const system = `${OTHER_PKG}:system`;
+  const global = `${OTHER_PKG}:global`;
+  const custom = `${OTHER_PKG}:custom`;
+  catalogSkills.push(
+    { ...skillRow(self, AGENT_PKG, "self"), level: "agent", agentId: AGENT_PKG },
+    { ...skillRow(system, OTHER_PKG, "system"), level: "system" },
+    skillRow(custom, OTHER_PKG, "custom"),
+  );
+  assignmentRows = [{ skillId: ASSIGNED }];
+  matchRows = [AUTO_ONLY, ASSIGNED, custom].map(skillId => ({ skillId, matched: true, status: "ok" }));
+  const globalIds = vi.mocked(readSystemGlobalSkillIdsForAgent).mockReturnValue([global]);
+  const customRows = vi.mocked(readCustomSkillAssignmentsForAgent).mockReturnValue([{
+    skillId: custom, ownerType: "organization", ownerId: ACTOR.organizationId,
+    agentId: AGENT_PKG, createdBy: "admin",
+  }]);
+  onTestFinished(() => {
+    globalIds.mockReturnValue([]);
+    customRows.mockReturnValue([]);
+  });
+  const all = [self, ASSIGNED, custom, AUTO_ONLY, system, global];
+  expect(await getAssignedSkillIdsForAgent(AGENT_PKG, ACTOR)).toEqual(all);
+  expect(query).not.toHaveBeenCalled();
+  const scope = { durableOrgId: ACTOR.organizationId };
+  expect(await getAssignedSkillIdsForAgent(AGENT_PKG, ACTOR, scope)).toEqual([ASSIGNED, custom]);
+  expect(query).toHaveBeenCalledTimes(1);
+  expect(await getAssignedSkillIdsForAgent(AGENT_PKG, ACTOR, undefined, { runOrgId: "other" })).toEqual([ASSIGNED, custom]);
+  const installedFor = "other";
+  query.mockImplementation(async ({ queries }) => ([{ rows: (queries[0].values[1] as string[]).map((id, i) => ({
+    idx: i + 1, status: "active", organizationId: installedFor, ownerLevel: "organization", ownerId: installedFor,
+    has_entries: true, payload: { id },
+  })) }] as never));
+  expect(await getAssignedSkillIdsForAgent(AGENT_PKG, ACTOR, undefined, { runOrgId: installedFor })).toEqual(all);
 });
 
 describe("union placement — after the agent's own skills, before automatic matches", () => {

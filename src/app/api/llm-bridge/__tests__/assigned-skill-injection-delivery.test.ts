@@ -22,7 +22,13 @@
  * explicit, or written by the headless auto-apply policy — bypasses assigned and
  * automatically matched skills ALIKE.
  */
-import { describe, it, expect, beforeEach, vi } from "vitest";
+// Loaded in a hook so that a tree without the module fails by an assertion.
+let runSkill: typeof import("@cinatra-ai/skills/run-skill") | null = null;
+beforeAll(async () => {
+  const specifier = "@cinatra-ai/skills/run-skill";
+  runSkill = await import(/* @vite-ignore */ specifier).catch(() => null);
+});
+import { describe, it, expect, beforeEach, vi, beforeAll } from "vitest";
 
 const {
   runResolvedSkillAwareDeterministicLlmTaskMock,
@@ -63,6 +69,8 @@ const {
   ),
 }));
 
+const entryQuery = vi.hoisted(() => vi.fn(async () => [{ rows: [] as unknown[] }]));
+vi.mock("@/lib/postgres-async", () => ({ runPostgresQueriesAsync: entryQuery }));
 vi.mock("server-only", () => ({}));
 
 const AGENT_PKG = "@example/page-scrape-agent";
@@ -411,6 +419,45 @@ function deliveredCatalogIds(): string[] {
 }
 
 describe("an assigned skill REACHES THE MODEL on all three run shapes (AC 1)", () => {
+  // red-first-expect: the run-skill module
+  it.each(["assigned", "selected"])("stops a missing %s skill at the read", async kind => {
+    expect(runSkill?.runSkillEntry, "the run-skill module").toBeTypeOf("function");
+    readAgentRunByTokenHashMock.mockResolvedValue(PROBE);
+    readAgentRunByIdMock.mockResolvedValue(VERIFIED_RUN);
+    resolveAssignedSkillsActorForRunMock.mockResolvedValue(SCOPED_ACTOR);
+    const id = kind === "assigned" ? ASSIGNED : AUTO_ONLY;
+    if (kind === "selected") {
+      readRunSelectedSkillRevisionsMock.mockReturnValue([{
+        runId: VERIFIED_RUN.id, skillId: id, skillRevisionId: "rev", selectionSource: SELECTION_SOURCES.userForced,
+      }]);
+    }
+    runResolvedSkillAwareDeterministicLlmTaskMock.mockImplementationOnce(async () => {
+      expect(deliveredCatalogIds()).toContain(id);
+      entryQuery.mockResolvedValueOnce([{ rows: [{
+        idx: 1, status: "active", organizationId: null, ownerLevel: "workspace", ownerId: null, has_entries: true, payload: null,
+      }] }]);
+      await runSkill?.runSkillEntry({ id });
+      return { text: "ok", artifacts: [] };
+    });
+    const response = await POST(makeRequest({ user: "hi", agent_id: AGENT_SLUG }, { "x-cinatra-run-token": RUN_TOKEN }));
+    expect(response.status).toBe(422);
+    expect((await response.json()).error).toBe(`The skill ${id} is not installed for this organization. Install it for this organization or for the workspace, then run it again.`);
+  });
+
+  // red-first-expect: the run-skill module
+  it.each([true, false])("uses only the token-proven organization for delivery (token %s)", async verified => {
+    expect(runSkill?.runSkillOrganization, "the run-skill module").toBeTypeOf("function");
+    readAgentRunByTokenHashMock.mockResolvedValue(PROBE);
+    readAgentRunByIdMock.mockResolvedValue(VERIFIED_RUN);
+    const observed: Array<string | null> = [];
+    runResolvedSkillAwareDeterministicLlmTaskMock.mockImplementationOnce(async () => {
+      observed.push(runSkill?.runSkillOrganization("session") as string | null);
+      return { text: "ok", artifacts: [] };
+    });
+    await POST(makeRequest({ user: "hi", agent_id: AGENT_SLUG }, verified ? { "x-cinatra-run-token": RUN_TOKEN } : {}));
+    expect(observed).toEqual([verified ? VERIFIED_RUN.orgId : null]);
+  });
+
   it("ATTRIBUTED run — a vetted run with a scope-aware actor", async () => {
     readAgentRunByTokenHashMock.mockResolvedValue(PROBE);
     readAgentRunByIdMock.mockResolvedValue(VERIFIED_RUN);

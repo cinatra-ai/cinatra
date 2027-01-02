@@ -114,6 +114,11 @@ vi.mock("@/lib/agents-store", () => ({
   getAssignedSkillIdsForAgent: getAssignedSkillIdsForAgentMock,
 }));
 
+vi.mock("./run-skill", async importOriginal => ({
+  ...await importOriginal<typeof import("./run-skill")>(),
+  runSkillEntry: async () => null,
+}));
+
 vi.mock("./skills-registry", () => ({
   listInstalledSkills: listInstalledSkillsMock,
   getInstalledSkillById: getInstalledSkillByIdMock,
@@ -201,6 +206,22 @@ describe("createOrUpdatePersonalSkillForAgent — prompt delta semantics", () =>
       },
     ]);
     listPersonalSkillsForCurrentUserAndAgentMock.mockResolvedValue([]);
+  });
+
+  // red-first-expect: the run-skill module
+  it("resolves base skills for the run organization", async () => {
+    const specifier = "./run-skill";
+    const runSkill = await import(/* @vite-ignore */ specifier).catch(() => null);
+    expect(runSkill?.withRunSkillOrganization, "the run-skill module").toBeTypeOf("function");
+    await runSkill!.withRunSkillOrganization("run-org", () => createOrUpdatePersonalSkillForAgent({
+      agentId: "agent-x",
+      promptEntries: [{ id: "p1", kind: "initial", prompt: "be concise", savedAt: new Date().toISOString() }],
+      skillName: "Test",
+    }));
+
+    expect(getAssignedSkillIdsForAgentMock).toHaveBeenCalledWith(
+      "agent-x", undefined, undefined, { runOrgId: "run-org" },
+    );
   });
 
   it.each([

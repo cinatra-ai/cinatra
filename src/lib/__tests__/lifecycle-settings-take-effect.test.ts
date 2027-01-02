@@ -221,6 +221,8 @@ const { installedGetMock, generateMock, revisionStore } = vi.hoisted(() => ({
   revisionStore: { active: new Map<string, string>(), content: new Map<string, string | null>(), mirror: new Map<string, string>() },
 }));
 
+// No installation keeps its own version here, so every reader takes the shared skill.
+vi.mock("@/lib/postgres-async", () => ({ runPostgresQueriesAsync: async () => [{ rows: [] }] }));
 vi.mock("server-only", () => ({}));
 
 // --- the provider side: three made-up adapters, one per delivery way -------

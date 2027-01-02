@@ -30,8 +30,10 @@ import {
   buildAssistantInjectionPorts,
   readChatMcpCatalogState,
 } from "@/lib/assistant-runtime/runtime";
+import { runSkillOrganization, withRunSkillOrganization } from "@cinatra-ai/skills/run-skill";
 import {
   assembleAssistantTurnTools,
+  turnSkillOrganization,
   type AssistantTurnToolAssembly,
   type AssistantTurnToolAssemblyReads,
   type AssistantTurnToolAssemblyResume,
@@ -197,7 +199,7 @@ function createRequestSnapshot() {
         deliver: (request) =>
           memoized(
             deliveries,
-            JSON.stringify([provider, request.selectionMode ?? null, request.skillIds]),
+            JSON.stringify([runSkillOrganization(), provider, request.selectionMode ?? null, request.skillIds]),
             () =>
               adapter.deliver(request).catch((error: unknown) => {
                 throw new ManifestRouteError(deliveryErrorCode(error), error);
@@ -208,7 +210,7 @@ function createRequestSnapshot() {
     deliverInjectedSkillsInline: (input) =>
       memoized(
         inlineDeliveries,
-        JSON.stringify(input.set),
+        JSON.stringify([runSkillOrganization(), input.set]),
         () => deliverInjectedSkillsInline(input),
       ) as ReturnType<typeof deliverInjectedSkillsInline>,
     resolveChatExternalMcpTools: (provider, context, connectionCall) =>
@@ -245,7 +247,7 @@ function createRequestSnapshot() {
       sessionId: string,
       { userId, platformRole, newThread }: RoadInputs,
     ): Promise<readonly string[]> {
-      const key = JSON.stringify([agentId, sessionId, userId, platformRole]);
+      const key = JSON.stringify([runSkillOrganization(), agentId, sessionId, userId, platformRole]);
       return memoized(assignedSkills, key, async () => {
         const { readThreadAssignmentScope, resolveAssistantAssignedSkillIds } = await import(
           "@/lib/assistant-assigned-skills-delivery"
@@ -282,11 +284,19 @@ type RoadInputs = {
   newThread?: { orgId: string | null; scopeActor: ActorContext };
 };
 
+/** One road, with the skills as they are installed for the organization of its turn. */
+function assembleRoad(...args: Parameters<typeof assembleRoadTools>) {
+  const { actorContext, sessionOrgId } = args[3];
+  return withRunSkillOrganization(turnSkillOrganization(actorContext, sessionOrgId), () =>
+    assembleRoadTools(...args),
+  );
+}
+
 /**
  * Drive the one assembly for one road, resuming each write step WITHOUT the
  * write. Returns the assembled array or throws the road's 503 code.
  */
-async function assembleRoad(
+async function assembleRoadTools(
   snapshot: ReturnType<typeof createRequestSnapshot>,
   adapter: { provider: Parameters<typeof assembleAssistantTurnTools>[0]["provider"]; defaultModel: string },
   runtimeConfig: Awaited<ReturnType<typeof getCinatraAssistantRuntimeConfig>>,
