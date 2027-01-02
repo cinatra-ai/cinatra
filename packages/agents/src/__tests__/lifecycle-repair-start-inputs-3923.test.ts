@@ -17,6 +17,8 @@ const ports = vi.hoisted(() => ({
   created: [] as { input: Record<string, unknown>; authority: unknown }[],
   role: "member" as "member" | undefined,
   createFailure: null as Error | null,
+  // cinatra#7756: the items chosen at the start, as the producing run stores them.
+  storedChoice: null as string | null,
   queued: vi.fn(),
   // cinatra#4264 B1b: the drain delivers a Regenerate repair under ONE claim of
   // its repair row (a pooled client's advisory lock): the keys another drain
@@ -73,6 +75,20 @@ vi.mock("../db", () => ({
             expect(params).toEqual([id, "repair-org"]);
             const anchor = { v: 1, kind: "team", id: "repair-team" };
             return { limit: async () => [{ anchor }] };
+          } };
+        } };
+      }
+      // cinatra#7756: the items chosen at the start of the run it repairs, by that run.
+      if (fields?.contextPicks) {
+        expect(fields).toEqual({ contextPicks: agentRuns.contextPicks });
+        return { from: (table: unknown) => {
+          expect(table).toBe(agentRuns);
+          return { where: (condition: Parameters<PgDialect["sqlToQuery"]>[0]) => {
+            const { params } = new PgDialect().sqlToQuery(condition);
+            const id = params[0];
+            if (id !== "producer-original") throw new Error("Unexpected run read-back");
+            expect(params).toEqual([id, "repair-org"]);
+            return { limit: async () => [{ contextPicks: ports.storedChoice }] };
           } };
         } };
       }
@@ -276,7 +292,7 @@ function schemaForRoot(contract: typeof producerContracts[number]) {
 beforeEach(() => {
   ports.producer = { inputParams: "{}" };
   ports.reads = []; ports.updateResults = []; ports.writes = []; ports.created = [];
-  ports.role = "member"; ports.createFailure = null;
+  ports.role = "member"; ports.createFailure = null; ports.storedChoice = null;
   ports.claims = new Set(); ports.claimEvents = []; ports.clientsReleased = 0; ports.carried = [];
   vi.clearAllMocks();
 });
@@ -389,6 +405,20 @@ describe("repair start inputs satisfy the actual producing root contracts", () =
       await dispatchPendingProducerRepairs();
       expect(JSON.stringify(inputParams())).toBe(JSON.stringify({ instructions: FINDINGS_TEXT, custom: "retained",
         lifecycleRepairRequest: deliveredRequest() }));
+    }
+  });
+});
+
+describe("the items chosen at the start of the repaired run (cinatra#7756)", () => {
+  it("creates the repair run with the items chosen for the run it repairs, and with none when none were chosen", async () => {
+    const choice = JSON.stringify({ brandVoice: [{ artifactId: "voice-b" }] });
+    for (const stored of [choice, null]) {
+      ports.created = [];
+      ports.storedChoice = stored;
+      arrangeProducer({ custom: "retained" });
+      await dispatchPendingProducerRepairs();
+      expect(ports.created).toHaveLength(1);
+      expect(ports.created[0].input).toMatchObject({ parentRunId: "producer-original", contextPicks: stored });
     }
   });
 });

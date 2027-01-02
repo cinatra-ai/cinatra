@@ -263,6 +263,19 @@ describe("run read primitives: co-owner + empty-list + denial audit", () => {
     );
   });
 
+  it("run_get leaves out the items chosen at the start (cinatra#7756)", async () => {
+    const handlers = await getHandlers();
+    storeMock.readAgentRunById.mockResolvedValueOnce({ ...BASE_RUN, coOwnerUserIds: ["co-owner-1"], contextPicks: '{"ideas":[{"artifactId":"item-1"}]}' });
+    const result = await handlers["agent_run_get"]({
+      primitiveName: "agent_run_get",
+      input: { runId: "run-1" },
+      actor: { userId: "co-owner-1", actorType: "human", source: "mcp" },
+      mode: "deterministic",
+    });
+    expect((result as { id?: string }).id).toBe("run-1");
+    expect(JSON.stringify(result)).not.toContain("item-1");
+  });
+
   // -------------------------------------------------------------------------
   // Test 2: run_get non-owner — 403 + denial audit
   // -------------------------------------------------------------------------

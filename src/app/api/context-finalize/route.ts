@@ -1,5 +1,6 @@
 import "server-only";
 
+import { hasStartChoice, startChoiceFor } from "@/lib/artifacts/context-start-chosen";
 import { z } from "zod";
 import { NextResponse } from "next/server";
 import {
@@ -160,6 +161,7 @@ export async function POST(req: Request): Promise<Response> {
             snapshot: ctx.run.assignmentScopeSnapshot,
             durableOrgId: ctx.run.orgId,
           },
+          chosenAtStart: startChoiceFor(ctx),
         },
         { fresh: true },
       );
@@ -204,8 +206,9 @@ export async function POST(req: Request): Promise<Response> {
 
     // Trusted modes come from the SLOT, not the body/envelope — except that a
     // repair inheriting its own producing run's answered screen runs the slot
-    // in the flow's no-person mode (cinatra#3080). `/api/context-resolve`
-    // derives that mode from the SAME server-read facts through the SAME
+    // in the flow's no-person mode (cinatra#3080), and that a slot with items
+    // chosen at the start of the run is shown to the person (cinatra#7756).
+    // `/api/context-resolve` derives that mode from the SAME server-read facts through the SAME
     // helper, so the value the flow carried here is checked against it exactly
     // as the declared mode always was: a body claiming `autonomous` for an
     // ordinary interactive slot is still refused, because nothing a caller can
@@ -224,7 +227,8 @@ export async function POST(req: Request): Promise<Response> {
       // provenance it actually had rather than asserting a person.
       declaredSelectionMode: slot.selectionMode,
     });
-    const selectionMode = effectiveSelectionMode(slot.selectionMode, inherited);
+    const chosenAtStart = hasStartChoice(startChoiceFor(ctx), body.slotId);
+    const selectionMode = effectiveSelectionMode(slot.selectionMode, inherited, chosenAtStart);
     if (body.selectionMode !== selectionMode) {
       throw new ContextRouteError(
         422,

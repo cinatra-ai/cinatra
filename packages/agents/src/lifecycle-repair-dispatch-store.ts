@@ -592,6 +592,8 @@ async function deliverRepair(row: typeof lifecycleRepair.$inferSelect): Promise<
   }
 
   if (!already) {
+    // cinatra#4264 B1b: a Regenerate's parent is the provenance run.
+    const repairedRunId = segmentParentRunId ?? row.producerRunId ?? null;
     try {
       // cinatra#1940 P3 (Decision 2): the guarded creation perimeter needs
       // an authority — this drain has no session, so mint the system
@@ -629,8 +631,12 @@ async function deliverRepair(row: typeof lifecycleRepair.$inferSelect): Promise<
           // CHILD DISPATCH (#1035): the repair run runs under the producing
           // run. Its own ceiling is server-derived inside the primitive; the
           // parent's PERSISTED chain is the compose operand only, never copied.
-          // cinatra#4264 B1b: a Regenerate's parent is the provenance run.
-          parentRunId: segmentParentRunId ?? row.producerRunId ?? null,
+          parentRunId: repairedRunId,
+          // cinatra#7756: the items chosen at the start of the run it repairs, so
+          // that the plan of its slots ranks them first too. They open nothing: the
+          // plan asks every right of the repair run, which names no person and no
+          // project, so a private item and an item of a project are not offered.
+          contextPicks: await readStoredStartChoice(repairedRunId, row.orgId),
           parentOboCeiling: producer.parentOboCeiling,
           // A re-drain re-derives the same key, so an at-least-once delivery
           // converges on the SAME repair run.
@@ -725,6 +731,17 @@ async function stopRunAtEndedPause(
   }
   await clearRunLifecycleMomentOrThrow(gate.runId, authority);
   return "stopped";
+}
+
+/** The items chosen when the run was started, as the run stores them (cinatra#7756). */
+async function readStoredStartChoice(runId: string | null, orgId: string): Promise<string | null> {
+  if (!runId) return null;
+  const [run] = await db
+    .select({ contextPicks: agentRuns.contextPicks })
+    .from(agentRuns)
+    .where(and(eq(agentRuns.id, runId), eq(agentRuns.orgId, orgId)))
+    .limit(1);
+  return run?.contextPicks ?? null;
 }
 
 /** Resolve the producing run's template (the agent that must repair). */

@@ -19,7 +19,7 @@ import {
   type ResourceForAccessCheck,
 } from "@/lib/authz/enforce-resource-access";
 import { normalizeOwnerLevel } from "@/lib/authz/resource-ref";
-import { getObjectById, type ObjectRecord } from "@/lib/objects-store";
+import { getObjectById, listObjectsByFilter, type ObjectRecord } from "@/lib/objects-store";
 import {
   objectTypeRegistry,
   isDispositionGovernedType,
@@ -171,6 +171,27 @@ export function readArtifactRowForActor(input: {
   // carve-out, never an authorization backdoor.
   if (!actorPassesObjectAuthz(rec, input.actor, "object.read")) return null;
   return rec;
+}
+
+/** Several artifact rows in one query, each with the same filter, type check and
+ *  decision as `readArtifactRowForActor`, in the order of the ids. A row that is
+ *  absent, no artifact or not readable by the actor is left out. */
+export function readArtifactRowsForActor(input: {
+  artifactIds: readonly string[];
+  orgId: string;
+  actor: ActorContext;
+}): ObjectRecord[] {
+  const ids = [...new Set(input.artifactIds)];
+  if (ids.length === 0) return [];
+  const rows = listObjectsByFilter({ orgId: input.orgId, ids, limit: ids.length }, input.actor);
+  ensureArtifactRegistry();
+  const types = artifactObjectTypeIds();
+  const readable = new Map(
+    rows
+      .filter((row) => types.has(row.type) && actorPassesObjectAuthz(row, input.actor, "object.read"))
+      .map((row) => [row.id, row]),
+  );
+  return ids.flatMap((id) => readable.get(id) ?? []);
 }
 
 // Serve-side resolver. Tenant isolation is enforced HERE: a representation is

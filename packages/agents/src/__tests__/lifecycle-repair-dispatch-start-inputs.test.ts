@@ -97,6 +97,20 @@ vi.mock("../db", () => ({
           } };
         } };
       }
+      // cinatra#7756: the items chosen at the start of the run it repairs, by that run.
+      if (fields?.contextPicks) {
+        expect(fields).toEqual({ contextPicks: agentRuns.contextPicks });
+        return { from: (table: unknown) => {
+          expect(table).toBe(agentRuns);
+          return { where: (condition: Parameters<PgDialect["sqlToQuery"]>[0]) => {
+            const { params } = new PgDialect().sqlToQuery(condition);
+            const id = params[0];
+            if (id !== "producer-original" && id !== "provenance-run") throw new Error("Unexpected run read-back");
+            expect(params).toEqual([id, "repair-org"]);
+            return { limit: async () => [{ contextPicks: `picks-of-${id}` }] };
+          } };
+        } };
+      }
       let table: unknown = null;
       let ordered = false;
       const query = {
@@ -327,7 +341,7 @@ describe("input data cannot become repair authorization", () => {
       { oboCeiling: JSON.stringify(parentCeiling) });
     await dispatchPendingProducerRepairs();
     const created = ports.created[0];
-    expect(created.input).toMatchObject({ orgId: "repair-org", runBy: "human-origin", parentRunId: "producer-original",
+    expect(created.input).toMatchObject({ orgId: "repair-org", runBy: "human-origin", parentRunId: "producer-original", contextPicks: "picks-of-producer-original",
       parentOboCeiling: parentCeiling, templateId: "template-producing", idempotencyKey: "lifecycle-repair:repair-current", launchProducer: "lifecycle_repair" });
     const authority = created.authority as { orgId: string; can: (capability: string) => boolean };
     expect(authority.orgId).toBe("repair-org");
@@ -458,7 +472,7 @@ describe("input data cannot become repair authorization", () => {
     expect(segmentPlan.calls[0]).not.toHaveProperty("note");
     expect(ports.created).toHaveLength(1);
     expect(ports.created[0].input).toMatchObject({ parentRunId: "provenance-run", runBy: "human-origin", orgId: "repair-org",
-      launchScopeAnchor: { v: 1, kind: "team", id: "team-of-provenance-run" } });
+      launchScopeAnchor: { v: 1, kind: "team", id: "team-of-provenance-run" }, contextPicks: "picks-of-provenance-run" });
     expect(inputParams()).toEqual(segmentInputs);
     expect(ports.queued).toHaveBeenCalledOnce();
     expect(ports.writes).toHaveLength(1);

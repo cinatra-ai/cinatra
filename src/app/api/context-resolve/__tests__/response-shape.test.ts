@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { afterEach, describe, it, expect, vi, beforeEach } from "vitest";
 import type { AgentContextSlot } from "@cinatra-ai/extensions/agent-context-slots-reader";
 import type { ContextCandidate } from "@/lib/artifacts/context-route-support";
 
@@ -22,6 +22,8 @@ vi.mock("@/lib/artifacts/context-route-io", () => ({
 
 // Importing AFTER vi.mock so the route picks up the mocked module.
 const { POST } = await import("../route");
+const gateModule = await import("@/lib/artifacts/context-allocation-gate");
+const plannerModule = await import("@/lib/artifacts/context-allocation-planner");
 
 function makeSlot(over: Partial<AgentContextSlot> = {}): AgentContextSlot {
   return {
@@ -144,6 +146,67 @@ describe("/api/context-resolve response shape", () => {
       "resolutionMode",
     ]) {
       expect(body).toHaveProperty(key);
+    }
+  });
+});
+
+describe("/api/context-resolve with items chosen at the start (cinatra#7756)", () => {
+  // The planner is stubbed here: the case is about what the route shows of a plan.
+  beforeEach(() => {
+    vi.spyOn(gateModule, "planAllocationForGate").mockResolvedValue({ token: "token-1", allocation: {} as never });
+    vi.spyOn(plannerModule, "allocationForSlot").mockReturnValue({
+      refs: [makeCandidate("b"), makeCandidate("a")],
+    } as never);
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  const picked = (ids: string[]) =>
+    JSON.stringify({
+      draftContext: ids.map((id) => ({
+        artifactId: id,
+        representationRevisionId: `${id}-rev`,
+        semanticAssertionId: `${id}-sem`,
+      })),
+    });
+
+  async function answer(contextPicks: string | null, selectionMode: "interactive" | "autonomous", slotOwner = "@example/draft-writer-agent") {
+    deriveContextRouteContext.mockReset();
+    deriveContextRouteContext.mockResolvedValue({
+      actor: { sub: "user-1", organizationId: "org-1" },
+      run: { id: "run-1", orgId: "org-1", runBy: "user-1", contextPicks },
+      servedBy: "context_id",
+      projectId: undefined,
+      trustedPackageName: "@example/draft-writer-agent",
+      trustedSlotPackageName: slotOwner,
+      verifiedSlots: null,
+    });
+    loadTrustedSlot.mockReset();
+    loadTrustedSlot.mockResolvedValue(makeSlot({ selectionMode, resolutionMode: "accumulate", maxItems: 3 }));
+    resolveCandidates.mockReset();
+    resolveCandidates.mockReturnValue([makeCandidate("a"), makeCandidate("b")]);
+    const res = await POST(makeRequest());
+    expect(res.status).toBe(200);
+    return (await res.json()) as { selectionMode: string; slotMeta: Record<string, unknown> };
+  }
+
+  it("answers that the card is shown for a slot with a choice, also one that would choose by itself", async () => {
+    expect((await answer(picked(["b"]), "autonomous")).selectionMode).toBe("interactive");
+    expect((await answer(picked(["gone"]), "autonomous")).selectionMode).toBe("interactive");
+  });
+
+  it("answers the slot's own mode for a slot of the same name of an agent inside the flow", async () => {
+    expect((await answer(picked(["b"]), "autonomous", "@example/inner-agent")).selectionMode).toBe("autonomous");
+  });
+
+  it("marks a slot with a choice only when it is the started agent's own", async () => {
+    expect((await answer(picked(["b"]), "interactive")).slotMeta.chosenAtStart).toBe(true);
+    expect((await answer(picked(["b"]), "interactive", "@example/inner-agent")).slotMeta).not.toHaveProperty("chosenAtStart");
+    expect((await answer(null, "interactive")).slotMeta).not.toHaveProperty("chosenAtStart");
+  });
+
+  it("answers the slot's own mode without a choice, or with an unreadable one", async () => {
+    for (const contextPicks of [null, "not json"]) {
+      expect((await answer(contextPicks, "autonomous")).selectionMode).toBe("autonomous");
     }
   });
 });

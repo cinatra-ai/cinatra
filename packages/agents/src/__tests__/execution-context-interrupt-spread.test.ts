@@ -503,3 +503,55 @@ describe("execution.ts — a step's drawing hint comes from its own message, nev
     expect(JSON.stringify(messages)).toContain("Plinth note");
   });
 });
+
+describe("execution.ts: the ticks of a context card after a choice at the start (cinatra#7756)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    enrichSpy.mockImplementation(async (schema: unknown) => ({ ...(schema as object) }));
+    bindTemplate(makeTemplate());
+    storeMock.updateAgentRunA2ATaskId.mockResolvedValue(undefined);
+    storeMock.updateAgentRunA2AContextId.mockResolvedValue(undefined);
+  });
+  const ref = (id: string, revision = `${id}-rev`) => ({ artifactId: id, representationRevisionId: revision, semanticAssertionId: `${id}-sem` });
+  /** The card of a flow that ticks everything it offers, for a run with this choice. */
+  async function card(contextPicks: string | null, mark: object = { chosenAtStart: true }) {
+    const offered = [ref("x"), ref("y"), ref("z")];
+    const run = { ...makeRun(), contextPicks };
+    await handleWayflowTaskState({ authority: TEST_AUTHORITY,
+      runId: run.id,
+      run,
+      fromStatus: "running",
+      task: taskWithAgentJson({
+        candidates: offered,
+        selectedRefs: offered,
+        slotMeta: { slotId: "ideas", resolutionMode: "accumulate", selectionMode: "interactive", ...mark },
+      }),
+    });
+    return onInterruptSpy.mock.calls[0]![2] as { candidates: unknown; selectedRefs: unknown };
+  }
+
+  it("ticks only the chosen one of three offered items, and offers all three", async () => {
+    const values = await card(JSON.stringify({ ideas: [ref("y")] }));
+    expect(values.selectedRefs).toEqual([ref("y")]);
+    expect(values.candidates).toEqual([ref("x"), ref("y"), ref("z")]);
+  });
+
+  it("ticks nothing when the chosen item is gone", async () => {
+    expect((await card(JSON.stringify({ ideas: [ref("gone")] }))).selectedRefs).toEqual([]);
+  });
+
+  it("ticks nothing when the chosen item has another revision", async () => {
+    expect((await card(JSON.stringify({ ideas: [ref("y", "y-older")] }))).selectedRefs).toEqual([]);
+  });
+
+  it("keeps the ticks of the card of an agent inside the flow whose slot has the same name", async () => {
+    expect((await card(JSON.stringify({ ideas: [ref("y")] }), {})).selectedRefs).toEqual([ref("x"), ref("y"), ref("z")]);
+  });
+
+  it("keeps the ticks of the flow without a choice for the slot", async () => {
+    for (const contextPicks of [null, "not json", JSON.stringify({ other: [ref("y")] })]) {
+      onInterruptSpy.mockClear();
+      expect((await card(contextPicks)).selectedRefs).toEqual([ref("x"), ref("y"), ref("z")]);
+    }
+  });
+});

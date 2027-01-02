@@ -52,6 +52,8 @@ export default defineConfig({
       "src/lib/artifacts/__tests__/extension-artifact-reads.integration.test.ts",
       "src/lib/artifacts/__tests__/context-slot-file-form-7743.integration.test.ts",
       "src/lib/artifacts/__tests__/context-item-read.integration.test.ts",
+      // cinatra#7756: the items a person chose when a run was started; own schema.
+      "src/lib/artifacts/__tests__/context-start-items-7756.integration.test.ts",
       "src/lib/artifacts/__tests__/context-mcp-resolve-capture.integration.test.ts",
       // The SQL form and the row form of the ownership rules, the reading rule of a run included.
       "src/lib/__tests__/integration/scope-vantage-lockstep.integration.test.ts",

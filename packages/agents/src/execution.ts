@@ -618,7 +618,7 @@ import {
 // cinatra#5649: the form of a gate as catalogue fields, decided beside the
 // generic schema form's own reading of the gate.
 import { pausedStepSchema, readSchemaFieldGateForm } from "./hitl-gate-submit";
-import { stepFiresRendererGate, reviewGateNodeSteps, stepForVerifiedPause, ARTIFACT_REVIEW_GATE_UNVERIFIED_TEXT, PAUSE_POLICY_UNREAD_TEXT, readPausePolicyWithRetry, readPausedStepChoice, readPausedStepDrawingHintFrom, HOST_TRANSPORT_KEYS, isContextSelectorInterruptPayload, placePauseByNode } from "./orchestrator-gate-predicate";
+import { stepFiresRendererGate, reviewGateNodeSteps, stepForVerifiedPause, ARTIFACT_REVIEW_GATE_UNVERIFIED_TEXT, PAUSE_POLICY_UNREAD_TEXT, readPausePolicyWithRetry, readPausedStepChoice, readPausedStepDrawingHintFrom, HOST_TRANSPORT_KEYS, isContextSelectorInterruptPayload, placePauseByNode, withStartChoiceTicked } from "./orchestrator-gate-predicate";
 import { readChoiceRows } from "@cinatra-ai/agent-ui-protocol/choice-translator";
 // cinatra#5630: a static import, not a second `import()` split point beside the lazy `./oas-compiler` one (whose static
 // closure already holds this module). That extra split point made the production Turbopack build emit two different
@@ -3672,7 +3672,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
     const enrichedValues: Record<string, unknown> = {
       ...withoutKeys(gateRunInputs, keysWithheldFromRunInputs),
       ...gateInputValues,
-      ...spreadSafe,
+      ...(gateAsksForContext ? withStartChoiceTicked(spreadSafe, run.contextPicks) : spreadSafe),
       ...(wayflowStepNumber !== null ? { stepNumber: wayflowStepNumber } : {}),
       ...(interruptOutput !== undefined ? { output: interruptOutput } : {}),
     };

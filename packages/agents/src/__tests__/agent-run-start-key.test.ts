@@ -8,7 +8,7 @@
  * concurrent starts included, is `agent-run-start-key.integration.test.ts`.
  * The harness is the one `mcp-run-create-execute-gate.test.ts` uses.
  */
-import { describe, it, expect, vi, beforeAll, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from "vitest";
 
 // ---------------------------------------------------------------------------
 // Auth-session mock
@@ -138,6 +138,11 @@ vi.mock("../store", () => storeMock);
 // in-memory table below, so a stored value is seen exactly as it was written.
 const runRowMock = vi.hoisted(() => ({ readAgentRunRowForOrgWriteAuthority: vi.fn(async (_id: string): Promise<unknown> => null) }));
 vi.mock("../org-write-run-row", () => runRowMock);
+// The limit of a run is read from its template row; there is no database here.
+vi.mock("../agent-run-serde", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agent-run-serde")>()),
+  deriveRunOboCeilingJson: async () => JSON.stringify([{ tier: "organization", id: "org-1" }]),
+}));
 
 
 // ---------------------------------------------------------------------------
@@ -773,5 +778,66 @@ describe("the start key helpers", () => {
     const person = (...within: Array<ReturnType<typeof team>>) => [{ tier: "user", id: "u", within } as const, org];
     expect(key(person(team("a"), team("b")))).toBe(key(person(team("b"), team("a"))));
     expect(new Set([person(), person(team("a")), person(team("b")), person(team("a"), team("b"))].map(key)).size).toBe(4);
+  });
+});
+
+describe("agent_run with chosen context items (cinatra#7756)", () => {
+  const SLOT = Symbol.for("cinatra.agents.contextStartPicks.v1");
+  const hostSlot = globalThis as unknown as Record<symbol, unknown>;
+  const checkStartPicks = vi.fn();
+  const contextItems = [{ slotId: "brandVoice", artifactId: "art-1" }];
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    authPolicyMock.enforceRunAccess.mockImplementation(async () => undefined);
+    seedOwnerSession();
+    storeMock.readAgentVersionsByTemplate.mockResolvedValue([{ id: "ver-1" }]);
+    installRunTable();
+    checkStartPicks.mockResolvedValue({ ok: true, stored: '{"brandVoice":[]}' });
+    hostSlot[SLOT] = { checkStartPicks, listAgentContextSlots: async () => [] };
+  });
+  afterEach(() => {
+    delete hostSlot[SLOT];
+  });
+  const expectNoRun = () => {
+    expect(storeMock.createAgentRun).not.toHaveBeenCalled();
+    expect(enqueueMock).not.toHaveBeenCalled();
+  };
+
+  it("checks the items for the run it makes and keeps them with it", async () => {
+    expect(await run({ contextItems }, { chat: true })).toMatchObject({ runId: expect.any(String) });
+    // the insert takes a second argument, so the first one is read on its own
+    const [inserted] = storeMock.createAgentRun.mock.calls[0] as unknown as [Record<string, unknown>];
+    expect(inserted.contextPicks).toBe('{"brandVoice":[]}');
+    expect(checkStartPicks).toHaveBeenCalledWith(
+      expect.objectContaining({
+        picks: contextItems,
+        run: expect.objectContaining({ id: inserted.id, runBy: "owner-1", orgId: "org-1", sourceType: "agent_builder", oboCeiling: [{ tier: "organization", id: "org-1" }] }),
+      }),
+    );
+  });
+
+  it("creates no run for a wrong item and says which one", async () => {
+    checkStartPicks.mockResolvedValue({ ok: false, error: "Item art-1 cannot be used." });
+    expect((await run({ contextItems }, { chat: true })).error).toBe("Item art-1 cannot be used.");
+    expectNoRun();
+  });
+
+  it("creates no run when nothing can check the items", async () => {
+    delete hostSlot[SLOT];
+    expect((await run({ contextItems }, { chat: true })).error).toContain("cannot be checked here");
+    expectNoRun();
+  });
+
+  it("takes no items where no person is present, and none for a repeating schedule", async () => {
+    expect((await run({ contextItems })).error).toMatch(/needs a person/);
+    const selection = {
+      frequency: "weekly", interval: 1, weekdays: [1], dayOfMonth: 1, monthlyMode: "date", nthWeek: 1,
+      monthlyWeekday: 1, quarterAnchor: "start", yearlyMonth: 1, hour: 9, minute: 0,
+    };
+    const schedule = { kind: "recurring", timezone: "UTC", selection };
+    expect((await run({ contextItems, schedule }, { chat: true })).error).toMatch(/repeating schedule/);
+    expect(checkStartPicks).not.toHaveBeenCalled();
+    expectNoRun();
   });
 });

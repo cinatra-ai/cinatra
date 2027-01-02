@@ -375,6 +375,30 @@ describe.each(Object.keys(inputs) as Tool[])("%s", tool => {
   );
 });
 
+describe("agent_get says which context slots an agent has (cinatra#7756)", () => {
+  const SLOT = Symbol.for("cinatra.agents.contextStartPicks.v1");
+  const hostSlot = globalThis as unknown as Record<symbol, unknown>;
+  const row = agentRow as { packageName?: string };
+  afterEach(() => { delete hostSlot[SLOT]; delete row.packageName; });
+  const withSlots = (listAgentContextSlots: () => Promise<unknown[]>) => {
+    hostSlot[SLOT] = { listAgentContextSlots };
+    row.packageName = "@example/writer-agent";
+    return call("agent_get", "reader") as Promise<Record<string, unknown>>;
+  };
+
+  it("lists them", async () => {
+    expect((await withSlots(async () => [{ slotId: "ideas" }])).contextSlots).toEqual([{ slotId: "ideas" }]);
+  });
+
+  it("names an error when they cannot be read, and never looks like an agent without slots", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const answer = await withSlots(async () => { throw new Error("wrong list"); });
+    expect(answer.contextSlotsError).toMatch(/cannot be read/);
+    expect(answer).not.toHaveProperty("contextSlots");
+    logged.mockRestore();
+  });
+});
+
 it("agent_get asks for the id of an agent", async () => {
   for (const templateId of [undefined, "", 1]) {
     expect(await handlers.agent_get({

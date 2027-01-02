@@ -17,6 +17,7 @@ import {
 } from "@/lib/artifacts/provider-file-cache";
 import {
   readArtifactRowForActor,
+  readArtifactRowsForActor,
   resolveArtifactVersionForServe,
 } from "@/lib/artifacts/artifact-read";
 import { createLocalDiskBlobStore } from "@/lib/artifacts/local-disk-blob-store";
@@ -51,6 +52,26 @@ const NOT_OPENED = "the file could not be opened";
 export type AttachmentReader =
   | { currentActor: () => Promise<ActorContext | undefined> }
   | { withoutPerson: string };
+
+/** Those of the named files that the person of the turn can read, with the title each one is stored with.
+ *  None when the person or the files cannot be read: the turn goes on without the names. */
+export async function readableAttachedFiles(input: {
+  orgId: string;
+  currentActor: () => Promise<ActorContext | undefined>;
+  artifactIds: readonly string[];
+}): Promise<{ artifactId: string; title: string }[]> {
+  try {
+    const actor = input.artifactIds.length > 0 ? await input.currentActor() : undefined;
+    if (!actor) return [];
+    return readArtifactRowsForActor({ artifactIds: input.artifactIds, orgId: input.orgId, actor }).map((row) => {
+      const title = (row.data as { title?: unknown } | null | undefined)?.title;
+      return { artifactId: row.id, title: typeof title === "string" ? title : "" };
+    });
+  } catch (error) {
+    console.error("[attachments] naming the files of a turn failed", error);
+    return [];
+  }
+}
 
 export function buildAttachmentResolverPorts(input: {
   orgId: string;

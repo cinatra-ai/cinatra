@@ -32,7 +32,7 @@ import {
   readAgentRunByIdempotencyKey,
   type AgentRunRecord,
 } from "../store";
-import { readAgentRunInput, statedTimePastRefusal, statedTimeRefusal, type AgentRunInput } from "../agent-run-input";
+import { checkContextItems, contextItemsRefusal, contextStartPicksHost, readAgentRunInput, statedTimePastRefusal, statedTimeRefusal, type AgentRunInput } from "../agent-run-input";
 import { verifiedHumanPresence } from "../lifecycle-coordinator";
 import { startKeyFlow } from "../run-start-creation-preflight";
 import { answerLaterStart, startAtPastRefusal, starterProjectForLaterStart } from "../later-start";
@@ -483,13 +483,11 @@ export type PrimitiveRequest<T = Record<string, unknown>> = {
 async function handleAgentBuilderRun(
   request: PrimitiveRequest<AgentRunInput>,
 ): Promise<unknown> {
-  const { templateId, packageName, timeoutSeconds, idempotencyKey, startAt, schedule } = request.input;
+  const { templateId, packageName, timeoutSeconds, idempotencyKey, startAt, schedule, contextItems } = request.input;
   // Every rule that needs no store read, before any store read.
-  const timeRefusal = statedTimeRefusal(
-    request.input,
-    verifiedHumanPresence({ frame: request.actor, runBy: request.actor?.userId }),
-  );
-  if (timeRefusal) return timeRefusal;
+  const personPresent = verifiedHumanPresence({ frame: request.actor, runBy: request.actor?.userId });
+  const notForThisCaller = statedTimeRefusal(request.input, personPresent) ?? contextItemsRefusal(request.input, personPresent);
+  if (notForThisCaller) return notForThisCaller;
   const read = readAgentRunInput(request.input, request.actor?.userId);
   if ("error" in read) return read;
   const inputParamsParsed = read.inputParams;
@@ -761,25 +759,30 @@ async function handleAgentBuilderRun(
     const starterRunId = runStartedByFromFrame(mcpRequestContextStorage.getStore());
     // The gates above take time: a start time that came too near meanwhile is refused before a run exists.
     const tooLate = startAtPastRefusal(startAt); if (tooLate) return settleLater(await startFlow.refuse(tooLate));
+    // A run started by another run is never wider than that run (see starterRunCeiling).
+    const parentOboCeiling = await starterRunCeiling(starterRunId, organizationId, actor.oboCeiling);
+    const create = {
+      id: runId, startedByRunId: starterRunId,
+      templateId: resolvedTemplateId,
+      versionId: latestVersionId,
+      inputParams: inputParamsParsed,
+      ...(schedule ? { statedSchedule: schedule } : {}),
+      timeoutSeconds: timeoutSeconds ?? null,
+      runBy: request.actor?.userId,
+      orgId: organizationId,
+      projectId: projectIdForRun,
+      delegatedActorSnapshot: delegatedActorSnapshotJson,
+      idempotencyKey: startFlow.key,
+      // cinatra#2485 C — install-scope run gate (see scopeActorFromFrame).
+      scopeActor: request.actor?.userId ? (scopeActorFromFrame as unknown as ActorContext) : null,
+    };
+    // cinatra#7756: a chosen context item is checked before a run exists; a wrong one refuses the start and is named.
+    const items = await checkContextItems(contextItems, template.packageName, { ...create, parentOboCeiling });
+    if ("error" in items) return settleLater(await startFlow.refuse(items));
     const launched = await createAgentRunForLaunchFrame({
       frame: request.actor,
       waitsForItsTime: laterStart !== null,
-      create: {
-        // A run started by another run is never wider than that run (see starterRunCeiling).
-        id: runId, startedByRunId: starterRunId, parentOboCeiling: await starterRunCeiling(starterRunId, organizationId, actor.oboCeiling),
-        templateId: resolvedTemplateId,
-        versionId: latestVersionId,
-        inputParams: inputParamsParsed,
-        ...(schedule ? { statedSchedule: schedule } : {}),
-        timeoutSeconds: timeoutSeconds ?? null,
-        runBy: request.actor?.userId,
-        orgId: organizationId,
-        projectId: projectIdForRun,
-        delegatedActorSnapshot: delegatedActorSnapshotJson,
-        idempotencyKey: startFlow.key,
-        // cinatra#2485 C — install-scope run gate (see scopeActorFromFrame).
-        scopeActor: request.actor?.userId ? (scopeActorFromFrame as unknown as ActorContext) : null,
-      },
+      create: { ...create, parentOboCeiling, contextPicks: items.contextPicks },
       template,
       // cinatra#1056 connector edges + cinatra#1062 LLM-provider package identity.
       enqueueOptions: enqueueDepsForTemplate(template),
@@ -895,7 +898,19 @@ async function handleAgentBuilderGet(
   if (!templateId || typeof templateId !== "string") return { error: "templateId is required." };
   try {
     const { readAgent } = await import("../agent-version-access");
-    return await readAgent(request.actor as PrimitiveActorContext, templateId);
+    const found = await readAgent(request.actor as PrimitiveActorContext, templateId);
+    // cinatra#7756: what the agent takes, so a chosen item can name its slot.
+    const packageName = "error" in found ? null : found.packageName;
+    if (!packageName) return found;
+    try {
+      const host = contextStartPicksHost();
+      if (!host) throw new Error("no reader of context slots is registered");
+      const contextSlots = await host.listAgentContextSlots(packageName);
+      return contextSlots.length > 0 ? { ...found, contextSlots } : found;
+    } catch (err) {
+      console.error("[agent_get] the context slots of an agent could not be read", { packageName }, err);
+      return { ...found, contextSlotsError: "The context slots of this agent cannot be read, so it is not known which items it takes." };
+    }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     return { error: `Get failed: ${message}` };
@@ -941,7 +956,7 @@ async function handleAgentBuilderRunGet(
     const roles = await resolveRoleHintsFromSession(request.actor as RoleHintsActor, { organizationId });
     const run = await readAgentRunById(runId, actor, roles);
     if (!run) return { error: `Run not found: ${runId}` };
-    return run;
+    return { ...run, contextPicks: undefined }; // the items chosen at the start are for the context card only
   };
   try {
     return waitMs === undefined ? await readOnce() : await readRunUntilItMovedOn(readOnce, waitMs, request.signal);

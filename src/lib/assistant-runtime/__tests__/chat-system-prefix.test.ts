@@ -25,6 +25,7 @@ const BASE: ChatSystemPromptFragments = {
   instanceContext: "\n\nINSTANCE",
   extensionConfirmationPolicy: "\n\nPOLICY",
   userContext: "\n\nUser context:\nUC",
+  attachedFiles: "\n\nFiles attached:\nAF",
   // cinatra#3016 (lifecycle-b W5b) — the prompt window's run frame. Non-empty
   // here for the same reason the bound card is: the ordering case locates
   // fragments by their own text.
@@ -96,6 +97,7 @@ describe("byte-stability", () => {
       instanceContext: "",
       extensionConfirmationPolicy: "",
       userContext: "",
+      attachedFiles: "",
       runFrameContext: "",
       instanceFreezeState: "",
       pendingConfirmationContext: "",

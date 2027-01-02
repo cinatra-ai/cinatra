@@ -303,6 +303,8 @@ export const agentRuns = cinatraSchema.table("agent_runs", {
   runBy:       text("run_by"),
   status:      text("status").notNull().default("queued"), // queued | running | completed | failed | pending_approval | pending_input
   inputParams: text("input_params").notNull(),  // JSON string
+  // cinatra#7756: the context items a person chose at the start, per slot (JSON). Twin: core__0178.
+  contextPicks: text("context_picks"),
   stepResults: text("step_results"),            // JSON string — array of per-step outputs
   startedAt:   timestamp("started_at", { withTimezone: true }),
   completedAt: timestamp("completed_at", { withTimezone: true }),

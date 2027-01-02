@@ -150,6 +150,51 @@ export function isContextSelectorInterruptPayload(parsed: Record<string, unknown
   );
 }
 
+// cinatra#7756: the items a person chose when a run was started, kept with the run.
+// They are no answer: the context card opens with them ticked, and the person decides there.
+type ContextRef = { artifactId: string; representationRevisionId: string };
+
+/** The stored choice per slot. Nothing for a run without one, or with one that cannot be read. */
+export function startChoiceBySlot(contextPicks: string | null | undefined): Map<string, ContextRef[]> {
+  if (!contextPicks) return new Map();
+  try {
+    const stored = JSON.parse(contextPicks) as Record<string, unknown> | null;
+    return new Map(Object.entries(stored ?? {}).filter((entry): entry is [string, ContextRef[]] => Array.isArray(entry[1])));
+  } catch {
+    return new Map();
+  }
+}
+
+/**
+ * The values of a context card, with the ticks a choice made at the start asks for:
+ * the chosen items that the card still offers in the revision that was chosen, and no
+ * other item. A slot without a choice keeps its values.
+ *
+ * The ticks are set here and not in the flow, because every context card passes here,
+ * whatever flow asked for it. Whether the card is one of the started agent's own slots
+ * is what /api/context-resolve decided: it marks the slot with `chosenAtStart`. The slot
+ * id alone does not tell, because an agent inside the flow may have a slot of that name.
+ */
+export function withStartChoiceTicked(
+  values: Record<string, unknown>,
+  contextPicks: string | null | undefined,
+): Record<string, unknown> {
+  const slot = values.slotMeta as { slotId?: unknown; chosenAtStart?: unknown } | null | undefined;
+  const made =
+    slot?.chosenAtStart === true && typeof slot.slotId === "string"
+      ? startChoiceBySlot(contextPicks).get(slot.slotId)
+      : undefined;
+  if (!made) return values;
+  const offered = Array.isArray(values.candidates) ? (values.candidates as ContextRef[]) : [];
+  const selectedRefs = made.flatMap(
+    (ref) =>
+      offered.find(
+        (item) => item.artifactId === ref.artifactId && item.representationRevisionId === ref.representationRevisionId,
+      ) ?? [],
+  );
+  return { ...values, selectedRefs };
+}
+
 // cinatra#5666: `metadata.cinatra.choice` on an InputMessageNode declares that
 // the gate asks a person to pick one or several rows. `rowsFrom` names one of
 // the gate's own declared inputs (its title); the flow fills that input from
