@@ -6,8 +6,8 @@ set -euo pipefail
 #
 # Non-interactive overrides (useful for CI / scripted installs):
 #   MODE=dev|prod   bash scripts/setup.sh   # skip the dev/prod prompt
-#   MODE=demo       bash scripts/setup.sh   # demo overlay: dev + the bundled app
-#                                           #   profiles + demo profile + seed
+#   MODE=demo       bash scripts/setup.sh   # demo overlay: dev + the connectors'
+#                                           #   services + demo profile + seed
 #   SEED=1|0        bash scripts/setup.sh   # skip the sample-data prompt
 #   YES=1           bash scripts/setup.sh   # accept all defaults (MODE=dev, SEED=0)
 #   NO_WAYFLOW=1    bash scripts/setup.sh   # do not start the WayFlow agent runtime
@@ -61,10 +61,9 @@ normalize_mode() {
 # ── Demo overlay (cinatra#1238) ──────────────────────────────────────────────
 # `MODE=demo` is a strict SUPERSET of a dev install: the DEVELOPMENT runtime
 # (`CINATRA_RUNTIME_MODE=development`) PLUS the orthogonal demo install profile
-# (`CINATRA_INSTALL_PROFILE=demo`) — which brings up the bundled app profiles
-# (wordpress, drupal) and the development services the connectors
-# declare, forces the sample-data seed, and activates the demo dev-fixtures +
-# the lazy monolithic ACME seed at app boot.
+# (`CINATRA_INSTALL_PROFILE=demo`) — which brings up the development services
+# the connectors declare, forces the sample-data seed, and activates the demo
+# dev-fixtures + the lazy monolithic ACME seed at app boot.
 # It is DELIBERATELY not a third runtime mode (that would flip the dozens of
 # `RUNTIME_MODE === "development"` checks); the profile is an independent axis.
 #
@@ -77,7 +76,7 @@ if [ "$(printf '%s' "${MODE:-}" | tr '[:upper:]' '[:lower:]')" = "demo" ]; then
   DEMO=1
   INSTALL_PROFILE="demo"
   MODE="dev"   # downstream mode resolution treats demo as a development install
-  info "Demo overlay requested (MODE=demo): development runtime + demo profile + the bundled app profiles + forced sample seed."
+  info "Demo overlay requested (MODE=demo): development runtime + demo profile + the connectors' services + forced sample seed."
 elif [ -z "${MODE:-}" ] && [ -f .env.local ] && grep -q '^CINATRA_INSTALL_PROFILE=demo$' .env.local; then
   DEMO=1
   INSTALL_PROFILE="demo"
@@ -186,7 +185,7 @@ fi
 # ── Install profile (cinatra#1238) ───────────────────────────────────────────
 # Upsert CINATRA_INSTALL_PROFILE to match this run (demo or dev). ALWAYS written
 # — a plain dev/prod re-run NORMALIZES the profile back to `dev` so a prior
-# `MODE=demo` .env.local never leaks a demo overlay (extra app profiles, forced
+# `MODE=demo` .env.local never leaks a demo overlay (extra services, forced
 # seed, the lazy ACME seed) into a subsequent plain reconcile. Idempotent:
 # rewrite-if-present, append-if-absent (.env.example may not ship the key).
 if grep -q '^CINATRA_INSTALL_PROFILE=' .env.local; then
@@ -255,8 +254,8 @@ node scripts/gen-wayflow-env.mjs --require-bridge-token
 # PROPAGATION: `eval` of the step's `export` lines puts COMPOSE_PROJECT_NAME and
 # the CINATRA_*_HOST_PORT values into THIS shell, so every later `docker compose`
 # in this file inherits them as a child process — the wayflow build and the
-# `up -d` below, the `docker compose exec` health waits, the demo profile
-# bring-up, and the graphiti recreate near the end. This
+# `up -d` below, the `docker compose exec` health waits, and the graphiti
+# recreate near the end. This
 # script never `cd`s and runs no compose inside a subshell or a function, so
 # there is no invocation the exports miss.
 #
@@ -330,48 +329,6 @@ if [ "$WAYFLOW" = "1" ]; then
   if curl -sf http://127.0.0.1:3010/.health >/dev/null 2>&1; then
     info "WayFlow agent runtime is ready (http://localhost:3010)."
   fi
-fi
-
-# ── Demo app profiles (cinatra#1238) ─────────────────────────────────────────
-# On a demo install, bring up the bundled app profiles and wait for each to
-# answer. Their connectors' dev-auto-setup hooks converge a live connection to
-# each at app boot (dev-auto-setup.ts), so the apps must be reachable BEFORE the
-# first `pnpm dev`. Health-wait is BOUNDED and NON-FATAL: a slow/failed app
-# warns but never aborts setup — the boot-time hooks are idempotent and re-wire
-# on the next boot once the container is healthy. WordPress + Drupal seed their
-# own demo content from their entrypoints; Twenty content is seeded from the
-# app-side demo path once its connection converges.
-if [ "$DEMO" = "1" ]; then
-  # The `wordpress` + `drupal` profiles below ALSO bring up the shared `wayflow`
-  # runtime container (docker-compose.yml: the wayflow service declares
-  # `profiles: [wayflow, drupal, wordpress]`); its bridge-token env file was
-  # generated above. That membership is why NO_WAYFLOW=1 cannot hold on a demo
-  # install: say so rather than let the operator believe an opt-out that the CMS
-  # profiles override.
-  if [ "$WAYFLOW" = "0" ]; then
-    warn "NO_WAYFLOW=1 does not apply to a demo install: the wordpress and drupal profiles include the shared WayFlow runtime, so it starts anyway."
-  fi
-  info "Bringing up the demo app profiles (wordpress, drupal)..."
-  docker compose -f docker-compose.yml -f docker-compose.dev.yml \
-    --profile wordpress --profile drupal up -d
-
-  # Bounded HTTP health-wait. $1=label $2=url $3=timeout-seconds.
-  wait_for_app() {
-    _label="$1"; _url="$2"; _deadline=$(( $(date +%s) + ${3:-300} ))
-    info "Waiting for $_label ($_url)..."
-    until curl -sf -o /dev/null --max-time 5 "$_url"; do
-      if [ "$(date +%s)" -ge "$_deadline" ]; then
-        warn "$_label did not answer within ${3:-300}s — continuing. Its connection re-wires on the next \`pnpm dev\` boot once it is healthy."
-        return 0
-      fi
-      sleep 3
-    done
-    info "$_label is ready."
-  }
-  wait_for_app "WordPress" "http://localhost:8080/wp-json/" 300
-  wait_for_app "Drupal"    "http://localhost:8082/"         300
-
-  info "Demo app profiles up. Connections converge at the first \`pnpm dev\` boot."
 fi
 
 # ── App setup ─────────────────────────────────────────────────────────────────
@@ -469,7 +426,9 @@ fi
 # starts each of them here: after the clone (the files come with the connectors),
 # the install (the check reads YAML) and `pnpm setup:dev` (it clones the
 # development apps the services mount), and before the first `pnpm dev`, whose
-# dev-setup hooks connect to them. Non-fatal, like the demo profiles above.
+# dev-setup hooks connect to them. The WordPress and Drupal demo sites start
+# here and nowhere else in this script. Non-fatal: a slow or failed service
+# warns, and the boot-time hooks connect on a later boot.
 if [ "$DEMO" = "1" ] && [ "$RESOLVED_MODE" != "production" ]; then
   info "Starting the development services the connectors declare..."
   node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/dev-services.mjs \

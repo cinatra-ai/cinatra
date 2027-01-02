@@ -185,7 +185,7 @@
     {
       "packageName": "@cinatra-ai/drupal-mcp-connector",
       "repo": "cinatra-ai/drupal-mcp-connector",
-      "resolvedSha": "7c53fb1c3d6b5df48b9151d6062a2a946474fb50"
+      "resolvedSha": "9dc8dd9b033df9b344fb5e4c9770e33cc1f55166"
     },
     {
       "packageName": "@cinatra-ai/drupal-widget-chat-skill",
@@ -440,7 +440,7 @@
     {
       "packageName": "@cinatra-ai/wordpress-mcp-connector",
       "repo": "cinatra-ai/wordpress-mcp-connector",
-      "resolvedSha": "93dbf335f79f0dba566bfd573cf0610415d5d235"
+      "resolvedSha": "fd97f80d5149b543c4c17ef67716c881490d1207"
     },
     {
       "packageName": "@cinatra-ai/wordpress-widget-chat-skill",

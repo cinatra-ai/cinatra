@@ -5,9 +5,9 @@ setup:
 	bash scripts/setup.sh
 
 # Demo install (cinatra#1238): a strict SUPERSET of `make setup` — development
-# runtime + the demo install profile. Brings up the bundled app profiles
-# (wordpress, drupal) and the development services the connectors declare
-# (`cinatra.devServices`, scripts/dev-services.mjs), forces the sample seed, and
+# runtime + the demo install profile. Brings up the development services the
+# connectors declare, their demo sites among them (`cinatra.devServices`,
+# scripts/dev-services.mjs), forces the sample seed, and
 # activates the demo dev-fixtures + the lazy monolithic ACME seed (fires at boot
 # once the first human admin registers). Equivalent to
 # `MODE=demo bash scripts/setup.sh`.

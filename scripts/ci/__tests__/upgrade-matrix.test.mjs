@@ -181,10 +181,6 @@ describe("Plane and Twenty are not among the services core brings up (cinatra#53
     expect(setupLines(setup).sort()).toEqual([
       'COMPOSE_PROFILE_ARGS="--profile wayflow"',
       "docker compose -f docker-compose.yml -f docker-compose.dev.yml --profile wayflow build wayflow \\",
-      "--profile wordpress --profile drupal up -d",
-      "wait_for_app() {",
-      'wait_for_app "WordPress" "http://localhost:8080/wp-json/" 300',
-      'wait_for_app "Drupal"    "http://localhost:8082/"         300',
     ].sort());
     // The services that the connectors declare are started by this script.
     expect(setup).toMatch(/^\s*node .*scripts\/dev-services\.mjs/m);
