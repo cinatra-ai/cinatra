@@ -29,7 +29,7 @@
 //       corner   `rounded-[10px]`, `borderRadius`
 //       shadow   `shadow-[...]`, `boxShadow`
 //     A value that names a token (`var(--...)`) does not count, and `inherit`,
-//     `none`, `normal` and 0 do not count;
+//     `none`, `normal` and 0 do not count (but see `restyle`);
 //   - and one finding `frame` is one class list that draws a card by hand: an
 //     edge (`border`), a ground (`bg-surface`, `bg-card`, `bg-background`,
 //     `bg-popover`, `bg-muted`) and a corner (`rounded-...`) together.
@@ -46,12 +46,18 @@
 //     too: a constant or a function of the file, or one that it imports from a
 //     file of this repository. A stock component is one that the file imports
 //     from a `ui` folder. `Skeleton` does not count: its shape is given where it
-//     is used.
-//   Not seen: a class list that a component gets as a property and hands on, a
-//   value that the code puts together from parts, a class that stands as a name
-//   in an object (`cn({ "bg-card": open })`), a size with a line height in
-//   brackets (`text-[11px]/[1.4]`), a name behind `export * from` or
-//   `import * as`, and a frame with a tinted ground (`bg-destructive/10`).
+//     is used. Here `shadow-none`, `border-none` and `rounded-[inherit]` count,
+//     because they change the look of the component.
+//   Not seen:
+//     - a class list that a component gets as a property and hands on, or that
+//       it gets through a spread (`<Alert {...status}>`);
+//     - a value that the code puts together from parts, and a negative number in
+//       a style object;
+//     - a class that stands as a name in an object (`cn({ "bg-card": open })`);
+//     - a size with a line height in brackets (`text-[11px]/[1.4]`);
+//     - a name behind `export * from` or `import * as`;
+//     - a frame whose ground is none of the five above (`bg-destructive/10`,
+//       `bg-logo-tile`), or is chosen inside a template text.
 //
 // BASELINE: scripts/design/baselines/hand-styles.json holds the counts of each
 // file by kind. `--check` fails when a count grows, and also when it shrinks
