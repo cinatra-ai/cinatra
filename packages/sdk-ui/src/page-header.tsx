@@ -69,8 +69,8 @@ export const pageTitleVariants = cva(
  * theme: sans 600, upright; retro theme: Archivo italic 800, from retro.css)
  * end-to-end so consumer pages never roll their own. Use the `tone` prop to opt into the brand-mustard treatment on top-level pages.
  *
- * The line of the retro theme is the `.divider-etched` utility class shipped by
- * `@cinatra-ai/design/utilities.css`, and `retro.css` shows it.
+ * The line of the retro theme is the utility class `.divider-etched` of the
+ * design package, and `retro.css` shows it.
  */
 export function PageHeader({
   title,
