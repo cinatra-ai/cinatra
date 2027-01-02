@@ -23,9 +23,9 @@ import { readRunContextAnswers } from "./run-context-selections-store";
 // names. A child started as a run of its own has its own answers, and only those.
 //
 // At every reading: the run has not ended, the item is one the run picked, the
-// person the run works for may still see it, it lies inside the scope ceiling
-// saved with the run, and the reading is recorded before anything is given. No
-// ceiling, no read.
+// person the run works for may still see it, the run's place may read it (the
+// reading rule over the scope ceiling saved with the run), and the reading is
+// recorded before anything is given. No ceiling, no read.
 // ---------------------------------------------------------------------------
 
 /** Longer than any short name (`c1`, `c2`, ...). A given name is cut here, because a refusal repeats it. */
@@ -238,8 +238,8 @@ async function openPickedItem(
   { orgId, actor }: Exclude<Awaited<ReturnType<typeof readerOfRun>>, Unavailable>,
   { item, artifactId, representationRevisionId, extension }: PickedContextItem,
 ) {
-  // May this person still see the item, inside the ceiling: the ownership filter
-  // decides both. What else the choosing looks at (the project and the types of
+  // May this person still see the item, and may the run's place read it: the
+  // ownership filter decides both. What else the choosing looks at (the project and the types of
   // the slot) was decided when the item was picked, and is not asked again.
   // A deleted row is read to say that it is deleted.
   const row = getObjectById(artifactId, { orgId }, actor, { allowDeleted: true });

@@ -16,8 +16,9 @@
  *     mirror the scope's vantage — so the scope guard is verified against real
  *     SQL, not merely against its own evaluator.
  *
- * Gated by CINATRA_DB_INTEGRATION_TESTS=1 + a live SUPABASE_DB_URL (the same
- * contract as the other integration/** suites; excluded from the default run).
+ * Runs in the real-database tier of vitest/integration/3031.config.ts
+ * (`pnpm test:extension-tables`, with a live SUPABASE_DB_URL); excluded from the
+ * default run.
  */
 
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
@@ -133,6 +134,39 @@ describe("actor projection — SQL vs row predicate agree on the same corpus", (
     const fromSql = await sqlSet(actor);
     const fromPredicate = predicateSet(vantageFromActor(actor), actor.oboCeiling);
     expect(fromPredicate).toEqual(fromSql);
+  });
+});
+
+describe("the reading rule of a run — SQL vs row predicate agree", () => {
+  const places: NonNullable<ActorContext["oboCeiling"]> = [
+    { tier: "user", id: "user-1" },
+    { tier: "user", id: "user-2" },
+    { tier: "team", id: "team-a" },
+    { tier: "workspace", id: ORG },
+    { tier: "project", id: "proj-x" },
+  ];
+  const chains: NonNullable<ActorContext["oboCeiling"]>[] = [
+    [{ tier: "organization", id: ORG }],
+    ...places.map((place) => [place, { tier: "organization" as const, id: ORG }]),
+    ...places.slice(0, 4).map((place) => [
+      place, { tier: "organization" as const, id: ORG }, { tier: "project" as const, id: "proj-x" },
+    ]),
+    // Started runs: the places above them bound what the rule opens.
+    ...[
+      { tier: "user" as const, id: "user-1", within: [{ tier: "team" as const, id: "team-a" }] },
+      { tier: "user" as const, id: "user-1", within: [{ tier: "workspace" as const, id: ORG }] },
+      { tier: "user" as const, id: "user-1", within: [{ tier: "team" as const, id: "team-a" }, { tier: "workspace" as const, id: ORG }] },
+      { tier: "team" as const, id: "team-a", within: [{ tier: "workspace" as const, id: ORG }] },
+    ].map((place) => [place, { tier: "organization" as const, id: ORG }]),
+    // A platform admin sees open rows of every organization; the limit keeps to its own.
+    [{ tier: "team", id: "team-a" }, { tier: "organization", id: ORG2 }],
+    [{ tier: "team", id: "team-a" }],
+  ];
+  it.each(chains.map((chain) => [chain.map((c) => [`${c.tier} ${c.id}`, ...(c.within ?? []).map((w) => `${w.tier} ${w.id}`)].join(" within ")).join(" + "), chain] as const))("%s", async (_name, oboCeiling) => {
+    for (const platformRole of ["member", "platform_admin"] as const) {
+      const actor = baseActor({ teamIds: ["team-a", "team-b"], projectIds: ["proj-x"], platformRole, oboCeiling });
+      expect(predicateSet(vantageFromActor(actor), oboCeiling)).toEqual(await sqlSet(actor));
+    }
   });
 });
 

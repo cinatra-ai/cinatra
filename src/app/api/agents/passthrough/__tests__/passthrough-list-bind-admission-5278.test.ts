@@ -157,6 +157,13 @@ describe("cinatra#5278 — list_bind on the passthrough", () => {
     expect(call.run).toMatchObject({ id: RUN.id, orgId: RUN.orgId, runBy: RUN.runBy, verifiedStepId: NODE });
   });
 
+  it("hands on the place of the run with its person", async () => {
+    await POST(makeReq(sourceHeaders()));
+    expect(h.scoped.mock.calls.map(([call]) => (call as { actor: unknown }).actor)).toEqual([
+      expect.objectContaining({ principalId: "user-1", oboCeiling: RUN.oboCeiling }),
+    ]);
+  });
+
   it("is refused for a run without a valid stored scope, before any dispatch (cinatra#7659)", async () => {
     h.readAgentRunById.mockResolvedValue({ ...RUN, oboCeiling: null });
     const res = await POST(makeReq(sourceHeaders()));
