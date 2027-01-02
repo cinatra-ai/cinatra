@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 /**
  * InstallScopeDialog contract test.
  *
@@ -9,7 +10,7 @@
  *
  * Tests:
  *  - value→target adapter is wired (org / team:* / project:*)
- *  - defaultValue=null branch renders the destructive Alert (no AccessCombobox path)
+ *  - defaultValue=null branch renders the destructive Alert and no picker (rendered)
  *  - server-error catch keeps dialog open + renders Alert
  *  - Install button uses text swap + disabled (NO isLoading prop on Button)
  *  - Success toast text composes from ownerEntityNames lookup
@@ -17,9 +18,14 @@
  *  - pickerValueToTarget returns null for the three excluded values (defensive)
  */
 import { readFileSync } from "node:fs";
-import { describe, it, expect } from "vitest";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, describe, it, expect, vi } from "vitest";
 
 import * as path from "node:path";
+import { InstallScopeDialog } from "../install-scope-dialog";
+
+afterEach(cleanup);
+
 // Resolve relative to this test file so it works whether invoked from the
 // repo root or from packages/agents.
 const SOURCE = readFileSync(
@@ -90,11 +96,34 @@ describe("InstallScopeDialog", () => {
 
   // defaultValue=null branch
   it("D2: defaultValue=null path renders a destructive Alert (no AccessCombobox in that branch)", () => {
-    expect(SOURCE).toMatch(/defaultValue\s*===\s*null|defaultValue\s*==\s*null|!defaultValue|defaultValue\s*\?/);
-    expect(SOURCE).toMatch(/Alert/);
-    expect(SOURCE).toMatch(/variant=["']destructive["']/);
+    const open = (defaultValue: string | null) => {
+      render(
+        <InstallScopeDialog
+          packageName="example"
+          installTargets={[{ value: "org:o1", level: "organization", id: "o1", label: "Example", disabled: false }]}
+          ownerEntityNames={{ "org:o1": "Example" }}
+          activeOrgId="o1"
+          defaultValue={defaultValue}
+          installAction={vi.fn()}
+        />,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Install" }));
+      return within(screen.getByRole("dialog"));
+    };
+
+    // With a scope to choose, the picker is drawn and no alert.
+    const choosing = open("org:o1");
+    expect(choosing.getByRole("combobox")).toBeTruthy();
+    expect(choosing.queryByRole("alert")).toBeNull();
+    cleanup();
+
+    const refused = open(null);
+    const alert = refused.getByRole("alert");
     // Empty-state copy locked by UI-SPEC.
-    expect(SOURCE).toMatch(/org admin, team admin, or project ownership/);
+    expect(alert.textContent).toContain("org admin, team admin, or project ownership");
+    expect(alert.className).toContain("text-destructive");
+    expect(alert.querySelectorAll("svg.lucide-octagon-x")).toHaveLength(1);
+    expect(refused.queryByRole("combobox")).toBeNull();
   });
 
   // server error keeps dialog open

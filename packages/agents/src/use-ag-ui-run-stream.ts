@@ -78,6 +78,10 @@ export type LifecycleInterruptContext = LifecycleInterruptInteraction & {
 };
 
 export type AgUiRunStreamResult = {
+  /** How many starts of the run this page has read. Each one makes an older reading of the run's row out of date. */
+  starts: number;
+  /** How many of them followed a stop. Counted frame by frame, so frames drawn together count too (cinatra#7462). */
+  restarts: number;
   /** Live run status derived from SSE events. Seeded from options.initialStatus — never null. */
   status: string;
   /** Error message from RUN_ERROR event. Null until failure. */
@@ -157,7 +161,13 @@ type RunStreamEvent = { type: string; [key: string]: unknown };
 type RunStreamListener = (event: RunStreamEvent) => void;
 type A2UiFrameListener = (frame: A2UiFrame) => void;
 type SharedRunStream = {
-  source: EventSource;
+  source: EventSource | null;
+  /** The last log entry read: a stream opened again goes on after it. */
+  lastEntryId: string | null;
+  /** The last entry read is an end of the run, and this is the entry before it (null: none). */
+  end: { after: string | null } | null;
+  /** How many resumes of the run are under way: an end read meanwhile may not be its last. */
+  resuming: number;
   listeners: Set<RunStreamListener>;
   a2uiListeners: Set<A2UiFrameListener>;
   /** Both kinds in arrival order, so a later listener replays them in order. */
@@ -172,7 +182,94 @@ const runStreams = new Map<string, SharedRunStream>();
 function closeRunStream(stream: SharedRunStream) {
   if (stream.closed) return;
   stream.closed = true;
-  stream.source.close();
+  stream.source?.close();
+}
+
+/** Opens the run's stream after this log entry (null: from the start), and hands what arrives to the listeners. */
+function connect(runId: string, shared: SharedRunStream, after: string | null) {
+  closeRunStream(shared);
+  const url = `/api/agents/runs/${encodeURIComponent(runId)}/stream`;
+  const source = new EventSource(after ? `${url}?after=${after}` : url);
+  shared.source = source;
+  shared.closed = false;
+  source.onmessage = (message: MessageEvent<string>) => {
+    if (shared.closed) return;
+    let event: RunStreamEvent;
+    try {
+      event = JSON.parse(message.data) as RunStreamEvent;
+    } catch {
+      return;
+    }
+    if (!event || typeof event.type !== "string") return;
+    const ends = event.type === "RUN_FINISHED" || event.type === "RUN_ERROR";
+    if (message.lastEventId) {
+      shared.end = ends ? { after: shared.lastEntryId } : null;
+      shared.lastEntryId = message.lastEventId;
+    }
+    shared.history.push({ event });
+    for (const subscriber of [...shared.listeners]) subscriber(event);
+    if (ends) {
+      closeRunStream(shared);
+      if (shared.resuming) connect(runId, shared, shared.lastEntryId);
+    }
+  };
+  // The run's A2UI frames arrive as the named SSE event `a2ui` (the route
+  // sends them so `onmessage` never sees them). Data that does not parse,
+  // or that readA2UiFrame refuses (no object, no single known kind, no
+  // surface of this run), is dropped; the message itself stays unjudged.
+  const keep = (frame: A2UiFrame) => {
+    shared.history.push({ frame });
+    for (const subscriber of [...shared.a2uiListeners]) subscriber(frame);
+  };
+  source.addEventListener("a2ui", (message: MessageEvent<string>) => {
+    if (shared.closed) return;
+    // cinatra#5680: data above the frame byte bound is dropped unparsed. Its
+    // surface id is inside the frame, and the SSE envelope carries only the
+    // log entry id, so the hook cannot tell which surface lost it: every
+    // live surface gets a frame with no message, which the surface reader
+    // refuses, so each reads as "cannot be shown" rather than drawing
+    // without the lost frame. A later createSurface starts a surface again.
+    if (a2uiSerialisedBytes(message.data, A2UI_FRAME_MAX_BYTES) > A2UI_FRAME_MAX_BYTES) {
+      for (const surfaceId of shared.liveSurfaces) {
+        keep({ kind: "updateDataModel", surfaceId, message: null });
+      }
+      return;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(message.data);
+    } catch {
+      return;
+    }
+    const frame = readA2UiFrame(parsed, runId);
+    if (!frame) return;
+    if (frame.kind === "createSurface") shared.liveSurfaces.add(frame.surfaceId);
+    if (frame.kind === "deleteSurface") shared.liveSurfaces.delete(frame.surfaceId);
+    keep(frame);
+  });
+  // EventSource reconnects itself on transient errors. Only a terminal
+  // event or the final subscriber leaving closes the shared transport.
+}
+
+/**
+ * Resumes a run whose page closed its stream at the run's end, and lets the page
+ * follow it (cinatra#7462). While `resume` is under way no end is taken for the
+ * last: the stream goes on after it, so the run's next start reaches the page.
+ * When `resume` has answered and the last entry read is an end, the server is
+ * asked again from before it. It sends that end once more when it is the run's
+ * last, and passes over it when the run started after it.
+ */
+export async function followRunAfterItsEnd<Result>(runId: string, resume: () => Promise<Result>): Promise<Result> {
+  const stream = runStreams.get(runId);
+  if (!stream) return resume();
+  stream.resuming += 1;
+  if (stream.closed) connect(runId, stream, stream.lastEntryId);
+  try {
+    return await resume();
+  } finally {
+    stream.resuming -= 1;
+    if (!stream.resuming && stream.end && runStreams.get(runId) === stream) connect(runId, stream, stream.end.after);
+  }
 }
 
 function subscribeToRunStream(
@@ -182,68 +279,19 @@ function subscribeToRunStream(
 ) {
   let stream = runStreams.get(runId);
   if (!stream) {
-    const source = new EventSource(`/api/agents/runs/${encodeURIComponent(runId)}/stream`);
-    const shared: SharedRunStream = {
-      source,
+    stream = {
+      source: null,
+      lastEntryId: null,
+      end: null,
+      resuming: 0,
       listeners: new Set(),
       a2uiListeners: new Set(),
       history: [],
       liveSurfaces: new Set(),
       closed: false,
     };
-    runStreams.set(runId, shared);
-    stream = shared;
-    source.onmessage = (message: MessageEvent<string>) => {
-      if (shared.closed) return;
-      let event: RunStreamEvent;
-      try {
-        event = JSON.parse(message.data) as RunStreamEvent;
-      } catch {
-        return;
-      }
-      if (!event || typeof event.type !== "string") return;
-      shared.history.push({ event });
-      for (const subscriber of [...shared.listeners]) subscriber(event);
-      if (event.type === "RUN_FINISHED" || event.type === "RUN_ERROR") {
-        closeRunStream(shared);
-      }
-    };
-    // The run's A2UI frames arrive as the named SSE event `a2ui` (the route
-    // sends them so `onmessage` never sees them). Data that does not parse,
-    // or that readA2UiFrame refuses (no object, no single known kind, no
-    // surface of this run), is dropped; the message itself stays unjudged.
-    const keep = (frame: A2UiFrame) => {
-      shared.history.push({ frame });
-      for (const subscriber of [...shared.a2uiListeners]) subscriber(frame);
-    };
-    source.addEventListener("a2ui", (message: MessageEvent<string>) => {
-      if (shared.closed) return;
-      // cinatra#5680: data above the frame byte bound is dropped unparsed. Its
-      // surface id is inside the frame, and the SSE envelope carries only the
-      // log entry id, so the hook cannot tell which surface lost it: every
-      // live surface gets a frame with no message, which the surface reader
-      // refuses, so each reads as "cannot be shown" rather than drawing
-      // without the lost frame. A later createSurface starts a surface again.
-      if (a2uiSerialisedBytes(message.data, A2UI_FRAME_MAX_BYTES) > A2UI_FRAME_MAX_BYTES) {
-        for (const surfaceId of shared.liveSurfaces) {
-          keep({ kind: "updateDataModel", surfaceId, message: null });
-        }
-        return;
-      }
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(message.data);
-      } catch {
-        return;
-      }
-      const frame = readA2UiFrame(parsed, runId);
-      if (!frame) return;
-      if (frame.kind === "createSurface") shared.liveSurfaces.add(frame.surfaceId);
-      if (frame.kind === "deleteSurface") shared.liveSurfaces.delete(frame.surfaceId);
-      keep(frame);
-    });
-    // EventSource reconnects itself on transient errors. Only a terminal
-    // event or the final subscriber leaving closes the shared transport.
+    runStreams.set(runId, stream);
+    connect(runId, stream, null);
   }
 
   stream.listeners.add(listener);
@@ -288,6 +336,8 @@ export function useAgUiRunStream(
   const { enabled, initialStatus, initialStreamedText } = options;
 
   const [status, setStatus] = useState<string>(initialStatus);
+  const [starts, setStarts] = useState(0);
+  const [restarts, setRestarts] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [presentationHint, setPresentationHint] = useState<PresentationHint | null>(null);
   const [interruptContext, setInterruptContext] = useState<InterruptContext | null>(null);
@@ -343,6 +393,9 @@ export function useAgUiRunStream(
       setA2UiSurfaces((prev) => applyA2UiFrame(prev, frame));
     };
 
+    // Counted anew here: a new subscription reads the same frames again.
+    let restartsRead = 0;
+    let stopRead = false;
     return subscribeToRunStream(runId, (event) => {
       switch (event.type) {
         case "RUN_STARTED":
@@ -350,12 +403,20 @@ export function useAgUiRunStream(
           // back to "running" (cinatra#809 — see seededFailed above).
           if (seededFailed) break;
           setStatus("running");
+          setStarts((n) => n + 1);
+          if (stopRead) restartsRead += 1;
+          stopRead = false;
+          setRestarts(restartsRead);
           // Clear stale interrupt context when run (re-)starts — covers the setup-loop
           // path which never emits RESUME before dispatching to LangGraph.
           setInterruptContext(null);
           // A running run is not held: the hold is strictly pre-dispatch, so a
           // (re-)start is proof its question was answered.
           setLifecycleInterrupt(null);
+          // A surface of before the start can be answered no more. The run's
+          // end clears them too, but the log passes over an end that this start
+          // follows (cinatra#7462).
+          setA2UiSurfaces({});
           break;
 
         case "STATE_SNAPSHOT":
@@ -446,6 +507,7 @@ export function useAgUiRunStream(
         case "RUN_FINISHED": {
           const finishedStatus = event.status === "stopped" ? "stopped" : "completed";
           setStatus(finishedStatus);
+          stopRead = finishedStatus === "stopped";
           setA2UiSurfaces({});
           setLifecycleInterrupt(null);
           break;
@@ -496,6 +558,8 @@ export function useAgUiRunStream(
   }, [runId, enabled, initialStreamedText]); // Re-seed on prop change
 
   return {
+    starts,
+    restarts,
     status,
     error,
     presentationHint,

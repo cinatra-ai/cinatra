@@ -64,6 +64,7 @@ vi.mock("../agent-ui-override-registry", () => ({
 }));
 vi.mock("../orchestrator-actions", () => ({
   cancelOrchestratorAction: vi.fn(async () => ({ ok: true })),
+  canResumeStoppedOrchestratorAction: vi.fn(async () => true),
   resumeStoppedOrchestratorAction: vi.fn(async () => ({ ok: true })),
 }));
 vi.mock("../run-actions", () => ({
@@ -122,8 +123,8 @@ const steps: PanelProps["stepperSteps"] = [
 ];
 function props(initialStatus: string): PanelProps {
   return { runId: "run-3806", initialStatus, initialError: null, agUiEnabled: false,
-    agentPackageName: "@cinatra-ai/blog-pipeline-agent", inputParams: {}, stepperSteps: steps,
-    agentId: "cinatra-ai/blog-pipeline-agent", lgThreadId: null, templateId: "names-3806",
+    agentPackageName: "@example/letter-series-agent", inputParams: {}, stepperSteps: steps,
+    agentId: "example/letter-series-agent", lgThreadId: null, templateId: "names-3806",
     templateName: "Blog Pipeline", railExtras: [] };
 }
 function railEntries(status: RunStepRailEntry["status"]): RunStepRailEntry[] {

@@ -159,6 +159,45 @@ describe("a step that names an outward tool and is not a publishing step fails, 
   }, 120_000);
 });
 
+describe("a model step without a tool list names the outward tools of its written prompt (cinatra#7458)", () => {
+  /** A model step with no tool list, written with `data`. */
+  const unlisted = (id, data, cinatra) => ({ component_type: "ApiNode", id, name: id, url: MODEL_BRIDGE, http_method: "POST", data, ...(cinatra ? { metadata: { cinatra } } : {}) });
+  // The shape of a write step that gets the whole toolbox: its prompt tells the model which tool writes.
+  const WRITE_PROMPT = `You edit the post. The update goes through \`${OUTWARD}\`.\nReturn JSON.`;
+  const line = (id) => `@example-org/post-agent: cinatra/oas.json ${id} ${OUTWARD}`;
+
+  it("in its system or its user text: a finding while it is no publishing step, and none once it is", async () => {
+    const steps = (cinatra) => [
+      unlisted("by_system", { system: WRITE_PROMPT, user: "{{ instructions }}" }, cinatra),
+      unlisted("by_user", { user: `Call ${OUTWARD}, then stop.` }, cinatra),
+    ];
+    const r = await check(makeRoot({ packs: { "post-agent": agent(flow(steps())) } }));
+    expect(r.ok).toBe(false);
+    expect([...r.found.keys()].sort()).toEqual([line("by_system"), line("by_user")]);
+    expect(text(r)).toContain(`+ ${line("by_system")} — model step without a tool list names an outward tool in its prompt: it is not a publishing step`);
+    const publishing = await check(makeRoot({ packs: { "post-agent": agent(flow(steps({ publishes: true }))) } }));
+    expect(publishing.ok, text(publishing)).toBe(true);
+    expect(publishing.counts.outwardSteps).toBe(2);
+  }, 120_000);
+
+  it("only the exact name counts, only in the prompt, and a step with a tool list is judged by its list", async () => {
+    const steps = [
+      unlisted("exact", { system: `Use ${OUTWARD}.` }),
+      unlisted("beside_a_sign", { system: `Call ${OUTWARD}\u2469.` }),
+      unlisted("longer_name", { system: `Never mind ${OUTWARD}_status and my_${OUTWARD} here.` }),
+      unlisted("wider_name", { system: `Read ${OUTWARD}\uFF12 and \u00E9${OUTWARD} here.` }),
+      unlisted("no_name", { system: "Send the post to the site." }),
+      unlisted("name_elsewhere", { system: "Read the post.", toolbox_ids: [OUTWARD] }),
+      modelStep("listed", ["example_post_read"]),
+    ];
+    steps.at(-1).data.system = `Do not call ${OUTWARD}.`;
+    const r = await check(makeRoot({ packs: { "post-agent": agent(flow(steps)) } }));
+    // A circled number is a numeric sign, no letter and no digit, so the name beside it is the whole name.
+    expect([...r.found.keys()].sort()).toEqual([line("beside_a_sign"), line("exact")]);
+    expect(r.counts.outwardSteps).toBe(2);
+  }, 120_000);
+});
+
 describe("a publishing step, or a step under one, passes", () => {
   it("the same step declared publishing passes, as a model step and as a passthrough step", async () => {
     const r = await check(makeRoot({ packs: { "post-agent": agent(flow([modelStep("send", [OUTWARD], { publishes: true }), passStep("post", OUTWARD, { publishes: true })])) } }));
@@ -178,6 +217,45 @@ describe("a publishing step, or a step under one, passes", () => {
     expect(r.ok, text(r)).toBe(true);
     expect(r.counts.toolsNamed).toBe(2);
     expect(r.counts.outwardSteps).toBe(0);
+  }, 120_000);
+});
+
+describe("a step that files a drafted agent's proposal after a person's answer needs no publish card (cinatra#6472)", () => {
+  const FILING = "agent_creation_request_propose";
+  const SEND = { filesAfterAnswer: { decision: "send" } };
+  const found = async (steps) => {
+    const r = await check(makeRoot({ packs: { "post-agent": agent(Array.isArray(steps) ? flow(steps) : steps) }, outward: [OUTWARD, FILING] }));
+    expect(r.counts.outwardSteps, text(r)).toBe(1);
+    expect(r.ok).toBe(r.found.size === 0);
+    return [...r.found.keys()];
+  };
+  const line = (id, tool = FILING) => `@example-org/post-agent: cinatra/oas.json ${id} ${tool}`;
+
+  it("a passthrough step with a valid declaration passes, also in a nested flow", async () => {
+    expect(await found([passStep("file", FILING, SEND)])).toEqual([]);
+    expect(await found(nestedFlow([passStep("file", FILING, SEND)]))).toEqual([]);
+  }, 120_000);
+
+  it.each([
+    ["no declaration", undefined],
+    ["two fields", { decision: "send", other: "yes" }],
+    ["no field", {}],
+    ["an empty value", { decision: "" }],
+    ["a value that is no text", { decision: true }],
+    ["a text in place of the field", "send"],
+  ])("the same step fails with %s", async (_what, filesAfterAnswer) => {
+    expect(await found([passStep("file", FILING, filesAfterAnswer === undefined ? {} : { filesAfterAnswer })])).toEqual([line("file")]);
+  }, 120_000);
+
+  it("the same declaration fails on another outward tool and on a model step", async () => {
+    expect(await found([passStep("send", OUTWARD, SEND)])).toEqual([line("send", OUTWARD)]);
+    expect(await found([modelStep("file", [FILING], SEND)])).toEqual([line("file")]);
+  }, 120_000);
+
+  it("a valid declaration does not cover publishes: false, riskClass read_only or optional", async () => {
+    for (const cinatra of [{ publishes: false }, { riskClass: "read_only" }, { optional: true }]) {
+      expect(await found([passStep("file", FILING, { ...SEND, ...cinatra })])).toEqual([line("file")]);
+    }
   }, 120_000);
 });
 

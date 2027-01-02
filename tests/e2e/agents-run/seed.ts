@@ -174,9 +174,17 @@ export async function seedAgentRun(
     c.query(
       `INSERT INTO ${SCHEMA}.agent_runs
          (id, template_id, run_by, status, input_params, source_type,
-          package_version, ag_ui_enabled, org_id)
-       VALUES ($1, $2, $3, 'queued', $4, 'agent_builder', $5, true, $6)`,
-      [runId, templateId, userId, JSON.stringify(inputParams), packageVersion, orgId],
+          package_version, ag_ui_enabled, org_id, obo_ceiling)
+       VALUES ($1, $2, $3, 'queued', $4, 'agent_builder', $5, true, $6, $7)`,
+      [
+        runId,
+        templateId,
+        userId,
+        JSON.stringify(inputParams),
+        packageVersion,
+        orgId,
+        JSON.stringify([{ tier: "organization", id: orgId }]),
+      ],
     ),
   );
   // Enqueue the execution job. Use the same shape as run-actions.ts:94 —

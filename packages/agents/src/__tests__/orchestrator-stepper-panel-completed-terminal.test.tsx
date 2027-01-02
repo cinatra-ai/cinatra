@@ -56,6 +56,7 @@ vi.mock("next/navigation", () => ({
 
 vi.mock("../orchestrator-actions", () => ({
   cancelOrchestratorAction: vi.fn(async () => ({ ok: true })),
+  canResumeStoppedOrchestratorAction: vi.fn(async () => true),
   resumeStoppedOrchestratorAction: vi.fn(async () => ({ ok: true })),
 }));
 
@@ -151,12 +152,12 @@ function baseProps(overrides: Partial<PanelProps> = {}): PanelProps {
     initialStatus: "completed",
     initialError: null,
     agUiEnabled: false as boolean | null,
-    agentPackageName: "@cinatra-ai/blog-draft-writer-agent",
+    agentPackageName: "@example/letter-draft-agent",
     inputParams: {},
     stepperSteps: [
       { index: 1, stepNumber: 0, label: "Setup", xRenderer: "grouped-setup-form" },
     ],
-    agentId: "cinatra-ai/blog-draft-writer-agent",
+    agentId: "example/letter-draft-agent",
     lgThreadId: null,
     templateId: "tmpl-2482",
     templateName: "Blog draft writer",

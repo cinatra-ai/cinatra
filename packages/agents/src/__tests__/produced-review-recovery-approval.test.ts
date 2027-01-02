@@ -55,6 +55,7 @@ const holdSpy = vi.hoisted(() =>
 );
 vi.mock("../run-produced-review-hold", () => ({
   holdRunForProducedReview: holdSpy,
+  isParkedOnProducedReview: vi.fn(() => false),
   releaseHeldRun: vi.fn(async () => ({ released: false, reason: "not-parked" })),
   readGateRunOwner: vi.fn(async () => null),
   listReleasableHeldRuns: vi.fn(async () => []),
@@ -225,12 +226,12 @@ describe("cinatra#3007 — an unrecordable hold inside the operator's approval",
     storeMock.readAgentRunByTaskId.mockResolvedValue(pausedRun());
     storeMock.readAgentTemplateById.mockResolvedValue({
       id: "tmpl-1",
-      packageName: "@cinatra-ai/web-research-agent",
+      packageName: "@example/desk-research-agent",
       sourceType: "internal",
     });
     sendTaskSpy.mockResolvedValue(completedTask());
     materializeSpy.mockResolvedValue([
-      { ok: true, outputId: "draft", nodeId: "end", extension: "@cinatra-ai/blog-post-artifact" },
+      { ok: true, outputId: "draft", nodeId: "end", extension: "@example/field-note-artifact" },
     ]);
     holdSpy.mockResolvedValue({ held: true, reason: "hold-unpersisted" });
   });
@@ -242,6 +243,8 @@ describe("cinatra#3007 — an unrecordable hold inside the operator's approval",
 
     expect(err).toBeInstanceOf(ProducedReviewHoldUnpersistedError);
     expect(err.delivered).toBe(true);
+    const { isParkedOnProducedReview } = await import("../run-produced-review-hold");
+    expect(isParkedOnProducedReview).toHaveBeenCalled();
 
     const call = deliveredRecovery();
     expect(call).toBeDefined();

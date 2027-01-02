@@ -9,7 +9,21 @@ import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "@testing-library/react";
 
-const h = vi.hoisted(() => ({ identity: null as Record<string, unknown> | null }));
+const h = vi.hoisted(() => ({
+  identity: null as Record<string, unknown> | null,
+  /** The stored row of the connection; null while the instance is not connected. */
+  connection: null as string | null,
+}));
+
+vi.mock("@/lib/database", async (importActual) => {
+  const actual = await importActual<typeof import("@/lib/database")>();
+  return {
+    ...actual,
+    readRawMetadataStringFromDatabase: (key: string) =>
+      key === "marketplace_connection" ? h.connection : actual.readRawMetadataStringFromDatabase(key),
+  };
+});
+vi.mock("@/lib/cli-api/route-guard", () => ({ authorizeCliRequest: async () => ({ ok: true }) }));
 
 vi.mock("@/lib/instance-identity-store", async (importActual) => ({
   ...(await importActual<typeof import("@/lib/instance-identity-store")>()),
@@ -34,6 +48,11 @@ vi.mock("../submissions/withdraw-submission-button", () => ({
 }));
 
 import VendorSubmissionsPage from "../submissions/page";
+import { POST as cliSubmit } from "@/app/api/cli/extensions/submit/route";
+import { marketplaceMySubmissionsContract } from "@/lib/approvals/sources/marketplace-my-submissions.contract";
+import { invalidateMarketplaceApprovalCounts } from "@/lib/approvals/sources/marketplace-shared";
+import { encryptSecret } from "@/lib/instance-secrets";
+import { marketplaceIssuer } from "@/lib/marketplace-connection-client";
 import { withdrawSubmissionAction } from "../submissions/actions";
 import { hasInstanceToken, resolveInstanceToken } from "@/lib/approvals/sources/marketplace-shared";
 import { withdrawMarketplaceSubmission } from "@/lib/approvals/marketplace-decision-helpers";
@@ -57,6 +76,8 @@ beforeEach(async () => {
   delete process.env.MARKETPLACE_INSTANCE_TOKEN;
   process.env.CINATRA_ENCRYPTION_KEY = FAKE_ENCRYPTION_KEY;
   h.identity = attachedIdentity();
+  h.connection = null;
+  invalidateMarketplaceApprovalCounts();
   stub = await startMarketplaceStub();
 });
 
@@ -148,5 +169,74 @@ describe("approvals inbox, the instance's own submissions", () => {
     expect(stub.calls.map((c) => [c.tool, c.authorization])).toEqual([
       ["cinatra-extension-submission-withdraw", STORED_LOGIN_HEADER],
     ]);
+  });
+});
+
+describe("a connected instance submits and lists with the key of its connection", () => {
+  // Built from parts: a key of the marketplace's form, made up.
+  const KEY = ["cmk", "11111111-1111-4111-8111-111111111111", "0".repeat(64)].join("_");
+  const withKey = `Bearer ${KEY}`;
+
+  /** The stored row, sealed for the marketplace of the stub; `active` false leaves the key waiting. */
+  function connect({ active = true } = {}) {
+    const sealed = encryptSecret(KEY, `marketplace.connection.key ${marketplaceIssuer()}`);
+    const stored = { connectionId: "c", keyCiphertext: sealed.ciphertext, keyIv: sealed.iv, keyAlgo: "aes-256-gcm" };
+    h.connection = JSON.stringify({ active: active ? stored : null, pending: active ? null : stored, replaced: [] });
+  }
+
+  const submit = () =>
+    cliSubmit(
+      new Request("http://localhost/api/cli/extensions/submit", {
+        method: "POST",
+        body: JSON.stringify({
+          namespace: "@acme",
+          extension_name: "widget",
+          version: "1.0.0",
+          artifact_digest_sha256: "a".repeat(64),
+          artifact_size_bytes: 3,
+          tarball_base64: "YWJj",
+        }),
+      }),
+    );
+
+  const authorizations = () => stub.calls.map((c) => [c.tool, c.authorization]);
+
+  it("the page, the inbox, its count and the command line send the key, also with no stored login", async () => {
+    h.identity = null;
+    connect();
+    render(await VendorSubmissionsPage());
+    const inbox = await marketplaceMySubmissionsSource.fetchMine!(ADMIN_VIEWER);
+    expect(inbox.rows.map((r) => r.id)).toEqual([PENDING_SUBMISSION.submission_id]);
+    expect(marketplaceMySubmissionsSource.sectionConfigured!(ADMIN_VIEWER, "mine")).toBe(true);
+    expect(await marketplaceMySubmissionsContract.counts(ADMIN_VIEWER)).toEqual({ inbox: 0, mine: 1 });
+    expect((await submit()).status).toBe(200);
+    expect(authorizations()).toEqual([
+      ["cinatra-extension-submission-list-self", withKey],
+      ["cinatra-extension-submission-list-self", withKey],
+      ["cinatra-extension-submission-list-self", withKey],
+      ["cinatra-extension-submit-for-review", withKey],
+    ]);
+  });
+
+  it("withdraws with the stored login, as before", async () => {
+    connect();
+    const form = new FormData();
+    form.set("submission_id", PENDING_SUBMISSION.submission_id);
+    await expect(withdrawSubmissionAction(form)).rejects.toThrow("ok=withdraw");
+    expect(authorizations()).toEqual([["cinatra-extension-submission-withdraw", STORED_LOGIN_HEADER]]);
+  });
+
+  it("calls nothing with another login while the connection cannot be used", async () => {
+    connect({ active: false });
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { container } = render(await VendorSubmissionsPage());
+    expect(container.textContent).toContain("The stored marketplace login could not be read.");
+    await expect(marketplaceMySubmissionsSource.fetchMine!(ADMIN_VIEWER)).rejects.toThrow("cannot be used");
+    expect(marketplaceMySubmissionsSource.sectionConfigured!(ADMIN_VIEWER, "mine")).toBe(true);
+    expect(await marketplaceMySubmissionsContract.counts(ADMIN_VIEWER)).toEqual({ inbox: 0, mine: 0 });
+    const answer = await submit();
+    expect([answer.status, await answer.json()]).toEqual([502, { error: "The marketplace submit failed." }]);
+    expect(stub.calls).toEqual([]);
+    errSpy.mockRestore();
   });
 });

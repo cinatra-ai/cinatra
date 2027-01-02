@@ -6,12 +6,13 @@
 // (lifecycle-primitive.ts). Static checks enforce this boundary.
 import "server-only";
 
-import { sql } from "drizzle-orm";
+import { sql, type SQLWrapper } from "drizzle-orm";
 import { satisfiesVersionRange } from "@cinatra-ai/registries";
 import { eq, and, inArray, asc, or } from "drizzle-orm";
 import { pgSchema } from "drizzle-orm/pg-core";
 import { text, timestamp, jsonb, boolean, integer } from "drizzle-orm/pg-core";
 
+import type { ResolvedAssistantDeclaration } from "@cinatra-ai/sdk-extensions/assistant-declaration";
 import type {
   DependencyEdgeType,
   DependencyRequirement,
@@ -69,6 +70,9 @@ export const installedExtensionTable = canonicalSchema.table("installed_extensio
   // declares none and for rows written before the column. Schema DDL lives in
   // src/lib/extension-grant-schema.ts + migrations/core/core__0145.
   connectorConnectionDeclaration: jsonb("connector_connection_declaration"),
+  // What an agent package declares about the assistant it is (cinatra#1927);
+  // written as the last step of an install or update.
+  assistantDeclaration: jsonb("assistant_declaration"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
@@ -396,7 +400,15 @@ async function replaceDependencyEdgesInTx(
   dependencies: readonly ExtensionDependency[],
   organizationId: string | null,
 ): Promise<void> {
-  const resolved = await resolveDeclaredEdges(tx, dependencies, organizationId);
+  await writeDependencyEdgesInTx(tx, dependentId, await resolveDeclaredEdges(tx, dependencies, organizationId));
+}
+
+/** The writing half of the replacement: these edges, bound as they are. Same caller duty. */
+async function writeDependencyEdgesInTx(
+  tx: CanonicalDbLike,
+  dependentId: string,
+  resolved: readonly ResolvedDependencyEdge[],
+): Promise<void> {
   await tx
     .delete(extensionDependencyEdgeTable)
     .where(eq(extensionDependencyEdgeTable.dependentInstallId, dependentId));
@@ -405,6 +417,21 @@ async function replaceDependencyEdgesInTx(
       resolved.map((edge, index) => resolvedEdgeToRowValues(newEdgeId(), dependentId, edge, index)),
     );
   }
+}
+
+/**
+ * The row and its edges as of one moment: a change committed between the two reads is not
+ * seen, so what the source names and what the record depends on belong together.
+ */
+export async function readInstalledExtensionInOneReading(id: string): Promise<InstalledExtension | null> {
+  const db = await getDb();
+  return db.transaction(
+    async (tx) => {
+      const rows = await tx.select().from(installedExtensionTable).where(eq(installedExtensionTable.id, id)).limit(1);
+      return rows[0] ? hydrateSingleRow(tx, rows[0]) : null;
+    },
+    { isolationLevel: "repeatable read", accessMode: "read only" },
+  );
 }
 
 export async function readInstalledExtensionById(id: string): Promise<InstalledExtension | null> {
@@ -449,6 +476,63 @@ export async function readInstalledExtensionsByPackageName(
     .from(installedExtensionTable)
     .where(eq(installedExtensionTable.packageName, packageName));
   return hydrateInstalledRows(db, rows);
+}
+
+/** The content an install writes over, as the database holds it: the driver reads a stored
+ *  JSON `null` and an empty column as the same value. */
+export type StoredContent = Record<
+  "source" | "accessDeclaration" | "widgetAuthTokenKeys" | "connectorConnectionDeclaration",
+  string | null
+>;
+
+export async function readStoredContent(id: string): Promise<StoredContent | null> {
+  const db = await getDb();
+  const text = (column: unknown) => sql<string | null>`${column}::text`;
+  const rows = await db
+    .select({
+      source: text(installedExtensionTable.source),
+      accessDeclaration: text(installedExtensionTable.accessDeclaration),
+      widgetAuthTokenKeys: text(installedExtensionTable.widgetAuthTokenKeys),
+      connectorConnectionDeclaration: text(installedExtensionTable.connectorConnectionDeclaration),
+    })
+    .from(installedExtensionTable)
+    .where(eq(installedExtensionTable.id, id));
+  return rows[0] ?? null;
+}
+
+/** What the connection-declaration column of one installation holds. */
+export type StoredConnectionDeclaration =
+  | { state: "absent" | "malformed" }
+  | { state: "object"; declaration: Record<string, unknown> };
+
+/**
+ * The connection declarations of a package's installations, by installation id.
+ * The database tells the states apart: the driver returns the same `null` for an
+ * empty column (absent) and for a stored JSON `null` (malformed, like every other
+ * value that is no object).
+ */
+export async function readStoredConnectionDeclarations(
+  packageName: string,
+): Promise<Map<string, StoredConnectionDeclaration>> {
+  const db = await getDb();
+  const column = installedExtensionTable.connectorConnectionDeclaration;
+  const rows = await db
+    .select({
+      id: installedExtensionTable.id,
+      state: sql<StoredConnectionDeclaration["state"]>`CASE
+        WHEN ${column} IS NULL THEN 'absent'
+        WHEN jsonb_typeof(${column}) = 'object' THEN 'object'
+        ELSE 'malformed' END`,
+      declaration: column,
+    })
+    .from(installedExtensionTable)
+    .where(eq(installedExtensionTable.packageName, packageName));
+  return new Map(
+    rows.map(({ id, state, declaration }) => [
+      id,
+      state === "object" ? { state, declaration: declaration as Record<string, unknown> } : { state },
+    ]),
+  );
 }
 
 /**
@@ -564,6 +648,13 @@ function deriveVersionFromSource(source: ExtensionSource): string {
 
 // Internal — used only by the lifecycle primitive. Static checks prevent
 // other callers from importing these functions.
+/**
+ * One database lock per package, held to the end of the transaction: a new record of the
+ * package and the move of a record's version wait for each other (cinatra#4859).
+ */
+const packageRecordsLock = (packageName: SQLWrapper | string) =>
+  sql`pg_advisory_xact_lock(hashtext('cinatra-installed-extension'), hashtext(${packageName}))`;
+
 export async function _internalInsertInstalledExtension(
   // version / isDefault are OPTIONAL on the input (cinatra#1040 S1): the store
   // derives version from the source and defaults isDefault to true, matching the
@@ -582,6 +673,7 @@ export async function _internalInsertInstalledExtension(
   // failed edge write rolls the row back too, and the returned shape can never
   // interleave with a concurrent replace.
   return db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT ${packageRecordsLock(row.packageName)}`);
     const result = await tx
       .insert(installedExtensionTable)
       .values({
@@ -629,6 +721,41 @@ export async function _internalUpdateInstalledExtensionStatus(
   });
 }
 
+/**
+ * The `version` column follows the row's own source: one statement that writes only while
+ * the source names `version`, the record has no organization and the package has no other
+ * record without one, at any owner level. Among such records a dependency picks one by its version, so beside
+ * another the column is left as it is; also when that record is being created at the same
+ * moment. Returns null when nothing moved.
+ */
+export async function _internalFollowSourceVersion(
+  id: string,
+  version: string,
+): Promise<InstalledExtension | null> {
+  const db = await getDb();
+  const row = installedExtensionTable;
+  try {
+    return await db.transaction(async (tx) => {
+      // Taken first: the statement below then sees a record whose creation held the lock before.
+      await tx.execute(sql`SELECT ${packageRecordsLock(row.packageName)} FROM ${row} WHERE ${row.id} = ${id}`);
+      const result = await tx
+        .update(row)
+        .set({ version, updatedAt: new Date() })
+        .where(
+          sql`${row.id} = ${id} AND ${row.organizationId} IS NULL AND ${row.source}->>'version' = ${version} AND NOT EXISTS (
+            SELECT 1 FROM ${row} AS other WHERE other.id <> ${row.id} AND other.organization_id IS NULL
+              AND other.package_name = ${row.packageName})`,
+        )
+        .returning();
+      return result[0] ? hydrateSingleRow(tx, result[0]) : null;
+    });
+  } catch (err) {
+    const code = (err as { code?: unknown; cause?: { code?: unknown } }).cause?.code ?? (err as { code?: unknown }).code;
+    if (code === "23505") return null;
+    throw err;
+  }
+}
+
 export async function _internalUpdateInstalledExtensionSource(
   id: string,
   source: ExtensionSource,
@@ -655,7 +782,11 @@ export async function _internalUpdateInstalledExtensionMetadata(
     accessDeclaration?: InstalledExtension["accessDeclaration"];
     widgetAuthTokenKeys?: string[] | null;
     connectorConnectionDeclaration?: Record<string, unknown> | null;
+    assistantDeclaration?: ResolvedAssistantDeclaration | null;
   },
+  // `installedFiles`: the row must be live and hold the files with this digest in the
+  // statement that writes it; otherwise nothing is written and the write is refused.
+  onlyIf?: { installedFiles: string },
 ): Promise<InstalledExtension> {
   const db = await getDb();
   const setClause: Record<string, unknown> = { updatedAt: new Date() };
@@ -664,15 +795,26 @@ export async function _internalUpdateInstalledExtensionMetadata(
   if (patch.accessDeclaration !== undefined) setClause.accessDeclaration = patch.accessDeclaration;
   if (patch.widgetAuthTokenKeys !== undefined) setClause.widgetAuthTokenKeys = patch.widgetAuthTokenKeys;
   if (patch.connectorConnectionDeclaration !== undefined) setClause.connectorConnectionDeclaration = patch.connectorConnectionDeclaration;
+  if (patch.assistantDeclaration !== undefined) setClause.assistantDeclaration = patch.assistantDeclaration;
   // ONE transaction for the row patch + edge replacement + hydrated return
   // (cinatra#1040 S2): a failed edge write rolls the metadata patch back too.
   return db.transaction(async (tx) => {
     const result = await tx
       .update(installedExtensionTable)
       .set(setClause)
-      .where(eq(installedExtensionTable.id, id))
+      .where(
+        and(
+          eq(installedExtensionTable.id, id),
+          onlyIf ? inArray(installedExtensionTable.status, ["active", "locked"]) : undefined,
+          onlyIf ? sql`${installedExtensionTable.source}->>'activeDigest' = ${onlyIf.installedFiles}` : undefined,
+        ),
+      )
       .returning();
-    if (!result[0]) throw new Error(`installed_extension ${id} not found for metadata update`);
+    if (!result[0]) {
+      throw new Error(
+        `installed_extension ${id} ${onlyIf ? "is not live with the files just installed" : "not found for metadata update"}`,
+      );
+    }
     // A dependencies patch REPLACES the persisted edge rows (declared order,
     // write-time resolution) — cinatra#1040 S2.
     if (patch.dependencies !== undefined) {
@@ -842,6 +984,8 @@ export async function _internalReanchorInstallRowAtomic(args: {
         .limit(1);
       if (!head[0]) throw new ReanchorRollback({ code: "not_found" });
       const packageName = head[0].packageName;
+      // Before any row lock: a move changes which records stand without an organization.
+      await tx.execute(sql`SELECT ${packageRecordsLock(packageName)}`);
       await tx.execute(sql`
         SELECT id FROM ${installedExtensionTable}
         WHERE package_name = ${packageName}
@@ -991,6 +1135,59 @@ export async function _internalReanchorInstallRowAtomic(args: {
  */
 function platformizeOwnerIdForAnchor(anchor: InstallRowOwnership): string {
   return anchor.ownerId ?? PLATFORM_OWNER_SENTINEL;
+}
+
+/**
+ * Write a record back as `row` and `stored` have it: status, source, version, declarations
+ * and dependencies, in one transaction. The dependencies are bound as `row` has them, not
+ * resolved again; one whose installation is gone by now, or belongs to another
+ * organization, is bound to nothing.
+ *
+ * The targets are locked first and the record second, as a move to another owner locks
+ * them. `FOR SHARE` makes this wait for a move of a target, and a move wait for this.
+ */
+export async function _internalUpdateInstalledExtensionStatusAndContent(
+  row: InstalledExtension,
+  stored: StoredContent,
+): Promise<InstalledExtension> {
+  const db = await getDb();
+  const json = (text: string | null) => (text === null ? null : sql`${text}::jsonb`);
+  return db.transaction(async (tx) => {
+    const edges = row.dependencyEdges ?? [];
+    const bound = edges.flatMap((edge) => edge.resolvedInstallId ?? []);
+    const there = bound.length === 0 ? [] : await tx
+      .select({ id: installedExtensionTable.id })
+      .from(installedExtensionTable)
+      .where(and(
+        inArray(installedExtensionTable.id, bound),
+        // Only a target this record may use: it can belong to another organization by now.
+        or(
+          sql`${installedExtensionTable.organizationId} IS NULL`,
+          sql`${installedExtensionTable.organizationId} = ${row.organizationId}`,
+        ),
+      ))
+      .orderBy(asc(installedExtensionTable.id))
+      .for("share");
+    const result = await tx
+      .update(installedExtensionTable)
+      .set({
+        status: row.status,
+        source: json(stored.source),
+        version: row.version,
+        accessDeclaration: json(stored.accessDeclaration),
+        widgetAuthTokenKeys: json(stored.widgetAuthTokenKeys),
+        connectorConnectionDeclaration: json(stored.connectorConnectionDeclaration),
+        updatedAt: new Date(),
+      })
+      .where(eq(installedExtensionTable.id, row.id))
+      .returning();
+    if (!result[0]) throw new Error(`installed_extension ${row.id} not found`);
+    const isThere = new Set<string | null>(there.map((target) => target.id));
+    await writeDependencyEdgesInTx(tx, row.id, edges.map((edge) =>
+      isThere.has(edge.resolvedInstallId) ? edge : { ...edge, resolvedInstallId: null },
+    ));
+    return hydrateSingleRow(tx, result[0]);
+  });
 }
 
 export async function _internalDeleteInstalledExtension(id: string): Promise<void> {

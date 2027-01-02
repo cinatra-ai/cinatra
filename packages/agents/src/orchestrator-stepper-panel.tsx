@@ -40,7 +40,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { toast } from "@/lib/cinatra-toast";
 import { buildAgentWorkspacePath } from "@/lib/agent-url";
-import { AlertCircle, ArrowRight, Check, Info, Loader2, Pause, X } from "lucide-react";
+import { ArrowRight, Check, Info, Loader2, OctagonXIcon, Pause, X } from "lucide-react";
 
 import {
   Stepper,
@@ -74,9 +74,10 @@ import { classifyMidRunHitl, hasMidRunOutputBinding } from "./orchestrator-mid-r
 import { useRuntimeFieldRendererBindings } from "./use-runtime-field-renderer-bindings";
 import { useRunWindowScreen } from "./run-window-screen-context";
 import { useRunWindowConversation } from "./use-run-window-conversation";
-import { useAgUiRunStream } from "./use-ag-ui-run-stream";
+import { followRunAfterItsEnd, useAgUiRunStream } from "./use-ag-ui-run-stream";
 import {
   cancelOrchestratorAction,
+  canResumeStoppedOrchestratorAction,
   resumeStoppedOrchestratorAction,
 } from "./orchestrator-actions";
 import { startDevChildPreviewRun, buildSubmissionMapByStepIndex, type SubmissionMapEntry, type SubmissionMapEntries } from "./run-actions";
@@ -114,7 +115,7 @@ import {
   LIFECYCLE_VIEW_SCHEMA_VERSION,
 } from "./review-gate-card";
 import { ensureOrCheckRunNameAction } from "./run-name-actions";
-import { approveReviewTask } from "./hitl-actions";
+import { approveReviewTask, readListAgain } from "./hitl-actions";
 // cinatra#6267: the one mount of a paused step's A2UI choice surface.
 import { GateSurfaceMount, selectGateSurface, type GateSurfaceSend } from "./agent-hitl-screen-card";
 import { GateBoxContext, GateContinueHoldContext, readGateBox, SchemaOnlyFloorRenderer, useGateBoxSlot } from "./schema-field-renderer";
@@ -151,6 +152,7 @@ import {
   wrapPrimitiveSetupPayload,
   type GateValidityStore,
   readSchemaFieldGate,
+  nameTypedText,
 } from "./hitl-gate-submit";
 import { readPassthroughStepRefusal } from "./run-status";
 // `resolveFieldLabel` joins it for cinatra#3532 fix leg 3: the answered step
@@ -260,7 +262,8 @@ export type OrchestratorStepperPanelProps = {
   inputParams?: Record<string, unknown>;
   stepperSteps: StepperStep[];
   agentId: string;
-  lgThreadId: string | null;
+  /** Not read: the server says whether a stopped run can be resumed (cinatra#7462). Callers in tests and fixtures pass it. */
+  lgThreadId?: string | null;
   // Agent template ID forwarded into FieldRendererContext so HITL
   // renderers can publish supplemental context for the fill road (cinatra#2934).
   templateId: string;
@@ -357,6 +360,7 @@ function SpinnerCard({
   onPause,
   onResume,
   isPaused,
+  canResume,
   isPausing,
   isResuming,
   status,
@@ -367,6 +371,7 @@ function SpinnerCard({
   onPause: () => void;
   onResume: () => void;
   isPaused: boolean;
+  canResume: boolean;
   isPausing: boolean;
   isResuming: boolean;
   status: string;
@@ -404,7 +409,7 @@ function SpinnerCard({
         })()}
         {progressError && (
           <Alert variant="destructive">
-            <AlertCircle className="h-4 w-4" />
+            <OctagonXIcon className="h-4 w-4" />
             <AlertDescription>{progressError}</AlertDescription>
           </Alert>
         )}
@@ -418,11 +423,11 @@ function SpinnerCard({
             >
               {isPausing ? "Pausing…" : "Pause"}
             </Button>
-          ) : (
+          ) : canResume ? (
             <Button size="sm" onClick={onResume}>
               Resume
             </Button>
-          )}
+          ) : null}
         </div>
       </CardContent>
     </Card>
@@ -706,6 +711,7 @@ function HitlApprovalCard({
   onApproved,
   onApproveRejected,
   onApprovalSubmitted,
+  onAutomaticRead,
   onSetupAnswerAccepted,
   embedMode = false,
   surfaces,
@@ -723,6 +729,7 @@ function HitlApprovalCard({
   templateName: string;
   onApproved?: () => void;
   onApproveRejected?: () => void;
+  onAutomaticRead?: () => void;
   /** Called after the approval API call succeeds. Receives the submitted payload,
    *  the schema, and the xRenderer so the stepper can immediately populate the
    *  replay map without waiting for a DB refetch. */
@@ -1102,14 +1109,8 @@ function HitlApprovalCard({
       approvedAt: new Date().toISOString(),
     };
     nextBuffered = withAnswer(nextBuffered) as Record<string, unknown>;
-    // Renderer-specific approvalNote lifts (setup-form /
-    // scrape-schema-review / final-list-review) — snapshot exactly what was
-    // approved at this gate for the downstream continuation. Shared with
-    // agentic-run-panel via ./hitl-gate-submit.
-    const approvalNoteLift = liftRendererApprovalNote(
-      interruptContext.xRenderer,
-      answered,
-    );
+    // Only a declared setup form adds an empty approval note.
+    const approvalNoteLift = liftRendererApprovalNote(interruptContext.xRenderer);
     nextBuffered = { ...nextBuffered, ...approvalNoteLift };
     // #817: context-selector gate — synthesize the selection envelope when the
     // renderer emitted none (zero-candidate slot; /api/context-finalize would
@@ -1186,6 +1187,11 @@ function HitlApprovalCard({
   // Continue, and its answer goes through the same approval as the Continue.
   const gateSurface = selectGateSurface({ runId, gate: interruptContext, surfaces });
   const sendGateSurfaceAnswer = async (send: GateSurfaceSend) => {
+    if (send.automatic) {
+      const outcome = await readListAgain(interruptContext.reviewTaskId).catch(() => null);
+      if (outcome?.ok) onAutomaticRead?.();
+      return;
+    }
     if (!(await checkRunName())) return;
     onApproved?.();
     setIsApproving(true);
@@ -1404,7 +1410,7 @@ function HitlApprovalCard({
       // that is not finite) is refused here, the card stays, nothing is sent.
       let gatePayload: Record<string, unknown>;
       try {
-        gatePayload = buildSchemaFieldGatePayload({ schema: interruptContext.schema, next });
+        gatePayload = nameTypedText(interruptContext, buildSchemaFieldGatePayload({ schema: interruptContext.schema, next }));
       } catch (err) {
         toast.error(gateSubmitFailureText(err));
         return;
@@ -1638,13 +1644,8 @@ function HitlApprovalCard({
                           approved: true,
                           approvedAt: new Date().toISOString(),
                         };
-                        // Renderer approvalNote lift — for the grouped-setup
-                        // path only the `:setup-form` suffix matches (the
-                        // other lifted renderers are never grouped-setup).
-                        const groupedLift = liftRendererApprovalNote(
-                          interruptContext.xRenderer,
-                          nextBuffered,
-                        );
+                        // Only a declared setup form adds an empty approval note.
+                        const groupedLift = liftRendererApprovalNote(interruptContext.xRenderer);
                         approvalPayload = withAnswer(approvalPayload) as Record<string, unknown>;
                         if (groupedLift) {
                           approvalPayload = { ...approvalPayload, ...groupedLift };
@@ -1883,28 +1884,30 @@ function resumeErrorMessage(error: string): string {
 function CancelledCard({
   runId,
   agentId,
-  lgThreadId,
+  canResume,
   launchBase,
 }: {
   runId: string;
   agentId: string;
-  lgThreadId: string | null;
+  /** Null until the server has answered: the card then says neither. */
+  canResume: boolean | null;
   launchBase?: string | null;
 }) {
   const router = useRouter();
   const [isPending, startTransition] = useTransition();
 
-  const canResume = lgThreadId !== null;
   const description = canResume
     ? "You stopped this run during review. You can resume from the last checkpoint or start fresh."
-    : "You stopped this run mid-execution. Start a fresh run to continue.";
+    : canResume === false
+      ? "You stopped this run mid-execution. Start a fresh run to continue."
+      : null;
 
   const handleResume = () =>
     startTransition(async () => {
       try {
-        const r = await resumeStoppedOrchestratorAction(runId);
+        const r = await followRunAfterItsEnd(runId, () => resumeStoppedOrchestratorAction(runId));
         if (!r.ok) {
-          if (r.error === "no-thread") {
+          if (r.error === "no-context") {
             toast.error(
               "This run can't be resumed. Start a fresh run instead.",
             );
@@ -1927,9 +1930,11 @@ function CancelledCard({
         <CardTitle className="text-sm font-semibold text-foreground">
           Run stopped
         </CardTitle>
-        <CardDescription className="text-sm leading-6 text-muted-foreground">
-          {description}
-        </CardDescription>
+        {description && (
+          <CardDescription className="text-sm leading-6 text-muted-foreground">
+            {description}
+          </CardDescription>
+        )}
       </CardHeader>
       <CardContent className="flex flex-col gap-4 p-6 pt-0">
         <div className="flex items-center gap-2">
@@ -2401,7 +2406,6 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
     inputParams,
     stepperSteps,
     agentId,
-    lgThreadId,
     templateId,
     templateName = "",
     embedMode = false,
@@ -2590,6 +2594,7 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
   const streamedStatus = stream.status;
   const { rowStatus, rowProducedReviewPark, heardFromRun } = useRunRowWatch(runId, {
     enabled: runStreamMayBeMute(streamEnabled, streamedStatus),
+    starts: stream.starts,
   });
   const status = resolveRunSurfaceStatus({
     streamEnabled,
@@ -2844,7 +2849,7 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
   // transitions (i.e. user just submitted a HITL gate; the new row landed in
   // agent_run_hitl_prompts). This keeps same-session UX fresh without an
   // in-memory ref overlay.
-  const prevInterruptRef = useRef<unknown>(null);
+  const prevInterruptRef = useRef<typeof effectiveInterruptContext>(null);
   useEffect(() => {
     const prev = prevInterruptRef.current;
     prevInterruptRef.current = effectiveInterruptContext;
@@ -2978,16 +2983,36 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
     return activeStep;
   })();
 
-  const spinnerLabel =
-    stepperSteps.find((s) => s.index === spinnerStepIndex)?.label ??
-    `Step ${spinnerStepIndex}`;
-
   // ---------------------------------------------------------------------------
   // Pause / Resume wiring
   // ---------------------------------------------------------------------------
-  // isPaused is local — survives only the current session; page refresh
-  // shows CancelledCard for a stopped run regardless. Acceptable for v1.
-  const [isPaused, setIsPaused] = useState(false);
+  // What a Pause or a Resume of this page leaves on it belongs to the run as it was then: a start that follows a stop
+  // ends it (cinatra#7462). So it is kept with the restarts read by then and only compared, and no order of frames,
+  // renders and answers can leave it standing. No transitions: React ends all that are under way together.
+  // It is local: after a reload a stopped run shows CancelledCard.
+  const { restarts } = stream;
+  const [pause, setPause] = useState<{ restarts: number; answered: boolean } | null>(null);
+  const [resume, setResume] = useState<{ restarts: number } | null>(null);
+  const ownPause = pause !== null && pause.restarts === restarts ? pause : null;
+  const isPaused = ownPause !== null && ownPause.answered;
+  const isPausing = ownPause !== null && !ownPause.answered && status !== "stopped";
+  const isResuming = resume !== null && resume.restarts === restarts;
+
+  // cinatra#7462: the server says whether this stopped run can be resumed, by the check the resume itself makes. Both
+  // stopped cards use this one answer: null until it is there, false when it cannot be read.
+  const isStopped = isPaused || status === "stopped";
+  const [resumable, setResumable] = useState<boolean | null>(null);
+  useEffect(() => {
+    if (!isStopped) return;
+    let asking = true;
+    canResumeStoppedOrchestratorAction(runId).catch(() => false).then((answer) => {
+      if (asking) setResumable(answer);
+    });
+    return () => {
+      asking = false;
+      setResumable(null);
+    };
+  }, [runId, isStopped]);
 
   // When the user paused mid-run, cap the stepper's active step at the last
   // step actually reached so unexecuted steps don't render as completed.
@@ -2996,46 +3021,33 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
       ? toDisplayIndex(highestStepNumberRef.current) + 1
       : activeStep;
 
-  // Reset isPaused when the run transitions back to running (after resume).
-  useEffect(() => {
-    if (status === "running") setIsPaused(false);
-  }, [status]);
-
-  const [isPausing, startPause] = useTransition();
-  const [isResuming, startResume] = useTransition();
-
-  const handlePause = () => {
-    startPause(async () => {
-      try {
-        const r = await cancelOrchestratorAction(runId);
-        if (!r.ok) {
-          toast.error("Could not pause this run. Try again.");
-        } else {
-          setIsPaused(true);
-        }
-      } catch {
-        toast.error("Could not pause this run. Try again.");
-      }
-    });
+  const handlePause = async () => {
+    const sent = { restarts, answered: false };
+    setPause(sent);
+    const ok = await cancelOrchestratorAction(runId).then((r) => r.ok, () => false);
+    setPause((now) => (now !== sent ? now : ok ? { restarts, answered: true } : null));
+    if (!ok) toast.error("Could not pause this run. Try again.");
   };
 
-  const handleResume = () => {
-    startResume(async () => {
-      try {
-        const r = await resumeStoppedOrchestratorAction(runId);
-        if (!r.ok) {
-          if (r.error === "no-context") {
-            toast.error("This run can't be resumed — no checkpoint found.");
-          } else {
-            toast.error(resumeErrorMessage(r.error));
-          }
+  const handleResume = async () => {
+    const sent = { restarts };
+    setResume(sent);
+    try {
+      const r = await followRunAfterItsEnd(runId, () => resumeStoppedOrchestratorAction(runId));
+      if (!r.ok) {
+        if (r.error === "no-context") {
+          toast.error("This run can't be resumed — no checkpoint found.");
         } else {
-          setIsPaused(false);
+          toast.error(resumeErrorMessage(r.error));
         }
-      } catch {
-        toast.error("Could not resume this run. Try again or start fresh.");
+      } else {
+        // The pause it was pressed on, never a later one.
+        setPause((now) => (now === pause ? null : now));
       }
-    });
+    } catch {
+      toast.error("Could not resume this run. Try again or start fresh.");
+    }
+    setResume((now) => (now === sent ? null : now));
   };
 
   // ---------------------------------------------------------------------------
@@ -3059,38 +3071,6 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
     return () => window.clearInterval(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [status, effectiveInterruptContext === null]);
-
-  // ---------------------------------------------------------------------------
-  // Progress message — shown below spinner label in SpinnerCard
-  // ---------------------------------------------------------------------------
-  const spinnerStepData = stepperSteps.find(s => s.index === spinnerStepIndex);
-  const subAgentRaw = spinnerStepData?.childAgentPackageName?.split("/").pop() ?? null;
-  // "email-outreach-agent" → "email outreach agent"
-  const subAgentName = subAgentRaw
-    ? subAgentRaw.replace(/-agent$/, "").replace(/-/g, " ")
-    : null;
-
-  const progressMessage = (() => {
-    if (isPaused) return "Agent paused at current step.";
-    if (awaitingNextStep) return "Processing response…";
-    if (status === "queued" || status === "pending_input") return "Queueing agent…";
-    if (status === "pending_approval" && effectiveInterruptContext === null) {
-      return "Processing response…";
-    }
-    if (status === "running") {
-      if (elapsed < 5) {
-        return subAgentName ? `Spawning ${subAgentName}…` : "Starting agent…";
-      }
-      if (elapsed < 20) {
-        return subAgentName ? `${subAgentName} is running…` : "Agent is running…";
-      }
-      if (elapsed < 60) {
-        return subAgentName ? `${subAgentName} still running…` : "Still running…";
-      }
-      return "This is taking a while — still running…";
-    }
-    return null;
-  })();
 
   // ---------------------------------------------------------------------------
   // State-discriminated card — ORDER MATTERS (Pitfall 8): check stopped FIRST.
@@ -3323,6 +3303,45 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
   // The read alone decides it, never also this panel's status (the agentic panel's rule: the decision is written before
   // the run's status moves, so a `running` status beside a `pending` read is the same pause).
   const parkedAtPublishGate = publishGateIsOpen(publishRead, status);
+  // THE NAME OF THE STEP THAT RUNS, NEVER A NUMBER (cinatra#7954). A listed step has the name of the list. After "Allow"
+  // the run works on the allowed step, which is no entry of the list, so from then on neither the title nor the message
+  // of the box names a listed step. Without a name the title reads "Running" or "Paused" by the same local state as the
+  // icon, message and button, so they agree between a click on Pause or Resume and the stream's answer.
+  const listedStep =
+    publishRead.state?.state === "approved" ? undefined : stepperSteps.find((s) => s.index === spinnerStepIndex);
+  const spinnerLabel = listedStep?.label.trim() || (isPaused && !isResuming ? "Paused" : "Running");
+
+  // ---------------------------------------------------------------------------
+  // Progress message — shown below spinner label in SpinnerCard
+  // ---------------------------------------------------------------------------
+  const subAgentRaw = listedStep?.childAgentPackageName?.split("/").pop() ?? null;
+  // "email-outreach-agent" → "email outreach agent"
+  const subAgentName = subAgentRaw
+    ? subAgentRaw.replace(/-agent$/, "").replace(/-/g, " ")
+    : null;
+
+  const progressMessage = (() => {
+    if (isPaused) return "Agent paused at current step.";
+    if (awaitingNextStep) return "Processing response…";
+    if (status === "queued" || status === "pending_input") return "Queueing agent…";
+    if (status === "pending_approval" && effectiveInterruptContext === null) {
+      return "Processing response…";
+    }
+    if (status === "running") {
+      if (elapsed < 5) {
+        return subAgentName ? `Spawning ${subAgentName}…` : "Starting agent…";
+      }
+      if (elapsed < 20) {
+        return subAgentName ? `${subAgentName} is running…` : "Agent is running…";
+      }
+      if (elapsed < 60) {
+        return subAgentName ? `${subAgentName} still running…` : "Still running…";
+      }
+      return "This is taking a while — still running…";
+    }
+    return null;
+  })();
+
   // THE DECIDE DOOR (cinatra#4758) for this panel's transport: Allow and Do not allow go live for a reader who may decide.
   const publishDecide = usePublishDecisionDecide(ambientLifecycleAuth);
   // Keyed by the run alone under this panel's own `run_card` declaration; it draws nothing with no decision.
@@ -3380,7 +3399,7 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
     );
   } else if (status === "failed") {
     stageCard = <FailedCard agentId={agentId} errorMessage={runError} launchBase={launchBase} />;
-  } else if (isPaused && status === "stopped") {
+  } else if (isPaused && status === "stopped" && resumable !== false) {
     // User explicitly paused — show SpinnerCard in paused state so they can resume inline.
     stageCard = (
       <SpinnerCard
@@ -3390,6 +3409,7 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
         onPause={handlePause}
         onResume={handleResume}
         isPaused={true}
+        canResume={resumable === true}
         isPausing={isPausing}
         isResuming={isResuming}
         status={status}
@@ -3397,7 +3417,7 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
     );
   } else if (status === "stopped") {
     stageCard = (
-      <CancelledCard runId={runId} agentId={agentId} lgThreadId={lgThreadId} launchBase={launchBase} />
+      <CancelledCard runId={runId} agentId={agentId} canResume={resumable} launchBase={launchBase} />
     );
   } else if (
     status === "pending_approval" &&
@@ -3441,6 +3461,10 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
         isFirstStep={isFirstHitlStep}
         templateId={templateId}
         templateName={templateName}
+        onAutomaticRead={() => {
+          if (prevInterruptRef.current?.reviewTaskId === effectiveInterruptContext.reviewTaskId) setAwaitingNextStep(true);
+          if (!embedMode) router.refresh();
+        }}
         onApproved={() => setAwaitingNextStep(true)}
         onApproveRejected={() => setAwaitingNextStep(false)}
         onSetupAnswerAccepted={(gateKey, answer) => {
@@ -3511,6 +3535,7 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
         // the user clicks Pause, before the SSE stream flips status to
         // "stopped".
         isPaused={isPaused}
+        canResume={resumable === true}
         isPausing={isPausing}
         isResuming={isResuming}
         status={status}
@@ -3658,7 +3683,7 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
   let rightColumn: ReactNode;
   if (devActiveChild) {
     rightColumn = (
-      <div className="flex flex-col gap-3 rounded-card border border-warning/30 bg-warning/10 p-3 text-warning">
+      <div className="flex flex-col gap-3 rounded-2xl border border-warning/30 bg-warning/10 p-3 text-warning">
         <div className="flex items-center justify-between text-xs font-medium">
           <span>
             Dev preview · <span className="font-semibold">{devActiveChild.label}</span>
@@ -3692,7 +3717,6 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
           inputParams={{}}
           stepperSteps={[]}
           agentId={devActiveChild.agentSlug}
-          lgThreadId={null}
           templateId={devActiveChild.templateId}
           templateName={devActiveChild.templateName}
         />
@@ -3700,7 +3724,7 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
     );
   } else if (devLoading) {
     rightColumn = (
-      <div className="flex items-center gap-3 rounded-card border border-warning/30 bg-warning/10 p-6 text-warning">
+      <div className="flex items-center gap-3 rounded-2xl border border-warning/30 bg-warning/10 p-6 text-warning">
         <LoadingSpinner className="h-5 w-5" />
         <span className="text-sm">Starting dev preview…</span>
       </div>

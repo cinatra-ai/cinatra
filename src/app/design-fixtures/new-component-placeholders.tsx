@@ -61,7 +61,7 @@ export function NewComponentPlaceholders() {
       <PrimitiveRow
         name="BrandMark (§I)"
         spec="@/components/brand-mark"
-        conformance="Mark + outlined wordmark, ink only (currentColor); the mark is 1.37 C high, the gap is 0.328 of the mark height; tones ink (default) / paper."
+        conformance="Mark + outlined wordmark, ink only (currentColor); the gap between the two boxes is 0.328 of the height of the mark; tones ink (default) / paper."
       >
         <BrandMark tone="ink" size={28} />
       </PrimitiveRow>

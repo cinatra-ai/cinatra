@@ -35,7 +35,11 @@ export type {
   HostNangoPort,
   HostAuthSessionPort,
   HostMcpPort,
+  HostStoredFile,
+  HostStoredFileRefusalCode,
+  HostStoredFileRequest,
   HostMcpToolRegistration,
+  ExtensionToolRecordsDeclaration,
   HostObjectsPort,
   HostObjectTypeDescriptor,
   HostJobsPort,
@@ -529,15 +533,16 @@ export {
 
 // The LLM-PROVIDER declaration contract (the `./llm-provider-contract` subpath,
 // cinatra#1712 epic #1711 S1): the versioned top-level `cinatra.llmProvider`
-// field by which an LLM connector (openai/anthropic/gemini) ships its OWN
+// field by which an LLM connector ships its own
 // capability matrix (function_tools/media_input/native_mcp {status,transports?,
 // approval?}) + model catalog. The PUBLIC, host-neutral MIRROR of the host
 // declaration model in `@cinatra-ai/agents`'s `llm-provider-policy.ts` (a
 // drift-guard coupling test in agents keeps the two byte-equivalent). Tolerant
 // parse (degrade at runtime / reject at publish); the conformance gate DERIVES
-// the ABI version + vocabularies from this leaf.
+// the ABI version, provider id pattern and vocabularies from this leaf.
 export {
   LLM_PROVIDER_ABI_VERSION,
+  LLM_PROVIDER_ID_PATTERN,
   LLM_PROVIDERS,
   LLM_CAPABILITIES,
   NATIVE_MCP_STATUSES,
@@ -654,13 +659,6 @@ export {
   _resetObjectsProviderForTests,
 } from "./objects-provider-contract";
 export type { ObjectsProvider, ObjectsSaveResult } from "./objects-provider-contract";
-export {
-  setBlogConnectorProvider,
-  registerBlogConnectorViaProvider,
-  getBlogConnectorProviderOrNull,
-  _resetBlogConnectorProviderForTests,
-} from "./blog-connector-provider-contract";
-export type { BlogConnectorProvider } from "./blog-connector-provider-contract";
 
 // Host connector-services capability contracts (the transport-registration cutover — transport/provider
 // registration via capabilities). Type-only for extensions: an extension types
@@ -673,9 +671,6 @@ export type { BlogConnectorProvider } from "./blog-connector-provider-contract";
 export type {
   HostConnectorConfigService,
   HostMcpPaginationService,
-  HostContentEditorDispatchService,
-  WidgetActorContext,
-  WidgetActorOverride,
   HostDrupalMcpService,
   HostDrupalWidgetAuthService,
   HostWordPressMcpService,
@@ -701,7 +696,6 @@ export type {
   HostMcpSelfClientService,
   HostInstanceIdentityService,
   HostEmailRoutingService,
-  HostBlogRoutingService,
   NangoConnectionSavedHook,
   NangoConnectionMaterializer,
   NangoConnectionMaterializerInput,
@@ -711,8 +705,6 @@ export type {
   CrmPointerWritePayload,
   CrmPointerWriterProvider,
   DevTunnelStatusProvider,
-  HostBlogProjectSummary,
-  HostBlogProjectStore,
   BlogImageMaterializeInputShape,
   BlogImageMaterializeResultShape,
   WordPressContentConverterInputShape,
@@ -772,15 +764,10 @@ export type {
 } from "./chat-user-context-contract";
 
 // Structured per-connector contribution surfaces (cinatra#151 Stage 4): the
-// packages/agents consumers resolve these capability ids instead of
-// value-importing crm/gmail/google-calendar connector packages by name. The
-// capability-id CONSTANTS are host-only (`@cinatra-ai/sdk-extensions/internal`);
-// only the provider/reader TYPES are public.
-export type { CrmListReader } from "./crm-list-reader-contract";
-export type {
-  EmailSenderIdentity,
-  EmailSenderIdentitiesProvider,
-} from "./email-sender-identities-contract";
+// host resolves these capability ids instead of value-importing a connector
+// package by name. The capability-id CONSTANTS are host-only
+// (`@cinatra-ai/sdk-extensions/internal`); only the provider types and their
+// data types are public.
 export type {
   AppointmentScheduleEntry,
   AppointmentSchedulesProvider,

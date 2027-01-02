@@ -19,6 +19,13 @@ vi.mock("@/lib/auth", () => ({
   ensureInitialAdminBootstrap: async () => undefined,
   ensureDefaultOrganizationMembership: async () => undefined,
 }));
+// Each dashboard request also lists the person's artifacts, through the synchronous
+// reader that starts a thread per read: most of this file's time. The fixture has no
+// artifacts and the runs do not depend on them, so this one read is answered here.
+vi.mock("@/lib/objects-store", async (original) => ({
+  ...(await original<typeof import("@/lib/objects-store")>()),
+  listObjectsByFilter: () => [],
+}));
 
 const base = process.env.SUPABASE_DB_URL ?? "";
 const enabled = process.env.CINATRA_DB_INTEGRATION_TESTS === "1" && base !== "" && !isPlaceholderDbUrl(base);
@@ -66,7 +73,7 @@ function columns(table: Table) {
 }
 
 async function seed(db: Client) {
-  const { agentRuns } = await import("@cinatra-ai/agents/schema");
+  const { agentRuns, agentRunTriggers } = await import("@cinatra-ai/agents/schema");
   const { auditEvents } = await import("@/lib/authz/audit-schema");
   await db.query(`
     CREATE SCHEMA cinatra;
@@ -78,17 +85,10 @@ async function seed(db: Client) {
     CREATE TABLE cinatra.project_access (project_id text, role text, principal_level text,
       principal_id text, principal_user_id text, principal_team_id text, principal_org_id text);
     CREATE TABLE cinatra.project_co_owners (project_id text, user_id text);
-    -- The web route also lists visible artifacts from the object store.
-    CREATE TABLE cinatra.objects (
-      id text, type text, parent_id text, parent_type text, data jsonb,
-      created_at timestamptz, updated_at timestamptz, created_by text, org_id text,
-      source text, run_id text, agent_id text, package_version text, agent_spec_version text,
-      version integer, deleted_at timestamptz, owner_level text, owner_id text,
-      visibility text, project_id text
-    );
     CREATE TABLE cinatra.agent_templates (id text, name text, agent_auth_policy text);
     CREATE TABLE cinatra.agent_runs (${columns(agentRuns)});
     CREATE TABLE cinatra.run_co_owners (run_id text, user_id text);
+    CREATE TABLE cinatra.agent_run_triggers (${columns(agentRunTriggers)});
     CREATE TABLE cinatra.audit_events (${columns(auditEvents)});
     INSERT INTO public.team VALUES ('t', 'Team', 'a');
     INSERT INTO public."teamMember" VALUES ('t', 'team', 'member');
@@ -126,9 +126,9 @@ function wireQuery(query: QuerySpec) {
   };
 }
 
-async function postCube(userId: string, endpoint: "load" | "batch", body: unknown) {
+async function requestCube(userId: string, endpoint: "load" | "batch", body: unknown, orgId = active(userId)) {
   http.userId = userId;
-  http.orgId = active(userId);
+  http.orgId = orgId;
   const { POST } = await import("@/app/api/dashboards/cubejs-api/v1/[...endpoint]/route");
   const request = new NextRequest(`http://localhost/api/dashboards/cubejs-api/v1/${endpoint}`, {
     method: "POST",
@@ -136,8 +136,12 @@ async function postCube(userId: string, endpoint: "load" | "batch", body: unknow
     body: JSON.stringify(body),
   });
   const response = await POST(request, { params: Promise.resolve({ endpoint: [endpoint] }) });
-  const payload = await response.json();
-  expect(response.status, JSON.stringify(payload)).toBe(200);
+  return { status: response.status, payload: await response.json() };
+}
+
+async function postCube(userId: string, endpoint: "load" | "batch", body: unknown, orgId?: string) {
+  const { status, payload } = await requestCube(userId, endpoint, body, orgId);
+  expect(status, JSON.stringify(payload)).toBe(200);
   return payload;
 }
 
@@ -228,8 +232,6 @@ describe.skipIf(!enabled)("dashboard run access", () => {
     await db.connect();
     try {
       await seed(db);
-      // The fixture owns the schema. Keep the object store from bootstrapping the full app.
-      vi.stubGlobal("__cinatraPostgresSchemaInitialized", true);
     } finally {
       await db.end();
     }
@@ -330,6 +332,115 @@ describe.skipIf(!enabled)("dashboard run access", () => {
       expect(ids(await (await web(userId))(detail)), userId).toEqual(readable);
     }
   }, 60000);
+
+  it("gives a former member only their own run through agent_run_list, also when the call still names the organization", async () => {
+    const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server");
+    useOtherBrowserSession("leaver");
+    await mcpRequestContextStorage.run({ userId: "leaver", orgId: "left", userIsCaller: true }, async () => {
+      const result = await tools.get("agent_run_list")!({});
+      expect(result.structuredContent).toMatchObject({ total: 1, items: [{ id: "leftown" }] });
+    });
+  });
+
+  it("gives a platform administrator who is no member the runs that agent_run_list gives", async () => {
+    const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server");
+    useOtherBrowserSession("platform");
+    await mcpRequestContextStorage.run({ userId: "platform", orgId: "b", userIsCaller: true }, async () => {
+      const listed = await listRuns();
+      expect(listed).toEqual(["second"]);
+      const both = [...expected.platform!, ...listed].sort();
+      expect(ids(await loadMcpCube(detail))).toEqual(both);
+      expect(ids((await postCube("platform", "load", wireQuery(detail), "b")).data)).toEqual(both);
+    });
+  });
+
+  it("shows a former member the co-owned run that agent_run_list shows", async () => {
+    const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server");
+    const db = new Client({ connectionString: process.env.SUPABASE_DB_URL });
+    await db.connect();
+    try {
+      await db.query("INSERT INTO cinatra.run_co_owners VALUES ('leftshared', 'leaver')");
+      useOtherBrowserSession("leaver");
+      await mcpRequestContextStorage.run({ userId: "leaver", orgId: "left", userIsCaller: true }, async () => {
+        const listed = (await listRuns()).sort();
+        expect(listed).toEqual(["leftown", "leftshared"]);
+        expect(ids(await loadMcpCube(detail))).toEqual(listed);
+      });
+    } finally {
+      await db.query("DELETE FROM cinatra.run_co_owners WHERE user_id = 'leaver'");
+      await db.end();
+    }
+  });
+
+  it("answers with an error, not with no runs, when the run access cannot be read", async () => {
+    const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server");
+    const db = new Client({ connectionString: process.env.SUPABASE_DB_URL });
+    await db.connect();
+    try {
+      await db.query("ALTER TABLE cinatra.run_co_owners RENAME TO run_co_owners_away");
+      try {
+        const webAnswer = await requestCube("owner", "load", wireQuery(detail));
+        expect(webAnswer).toMatchObject({ status: 500, payload: { error: "Could not determine dashboard access" } });
+        useOtherBrowserSession("owner");
+        const result = await mcpRequestContextStorage.run({ userId: "owner", orgId: "a", userIsCaller: true }, () =>
+          tools.get("dashboards_cube_load")!({ query: wireQuery(detail) }));
+        expect(result.isError, result.content[0]?.text).toBe(true);
+      } finally {
+        await db.query("ALTER TABLE cinatra.run_co_owners_away RENAME TO run_co_owners");
+      }
+    } finally {
+      await db.end();
+    }
+  });
+
+  it("answers the list and the dashboard alike for a run of each of the five scopes", async () => {
+    const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server");
+    const db = new Client({ connectionString: process.env.SUPABASE_DB_URL });
+    await db.connect();
+    const scopes = { workspace: "workspace", organization: "org:left", team: "team:tl", project: "project:pl", personal: "owner" };
+    const added = Object.keys(scopes).map(scope => `scope-${scope}`);
+    try {
+      // Another person started the runs. The former member keeps a team and a project row.
+      await db.query(`
+        INSERT INTO public.team VALUES ('tl', 'Left team', 'left');
+        INSERT INTO public."teamMember" VALUES ('tl', 'stayer', 'member'), ('tl', 'leaver', 'member');
+        INSERT INTO cinatra.projects VALUES ('pl', 'user', 'creator-b', 'left');
+        INSERT INTO cinatra.project_access VALUES
+          ('pl', 'read', 'user', 'stayer', 'stayer', NULL, NULL), ('pl', 'read', 'user', 'leaver', 'leaver', NULL, NULL);
+      `);
+      for (const [scope, token] of Object.entries(scopes)) {
+        await db.query(`INSERT INTO cinatra.agent_runs
+          (id, org_id, template_id, auth_policy, status, run_by, title, created_at, input_params)
+          VALUES ($1, 'left', 'unset', $2, 'completed', 'creator-b', $1, now(), '{}')`, [`scope-${scope}`, policy(token)]);
+      }
+      const wanted = {
+        stayer: ["leftshared", "scope-organization", "scope-project", "scope-team", "scope-workspace"],
+        leaver: ["leftown"],
+        platform: ["former", "leftown", "leftshared", ...added].sort(),
+      };
+      for (const [userId, runIds] of Object.entries(wanted)) {
+        // The browser session is another person's, so the request frame decides.
+        http.userId = "admin";
+        http.orgId = "a";
+        await mcpRequestContextStorage.run({ userId, orgId: "left", userIsCaller: true }, async () => {
+          expect((await listRuns()).sort(), userId).toEqual(runIds);
+          // The administrator is a member of another organization, whose runs the dashboard reads too.
+          const dashboard = userId === "platform" ? [...expected.platform!, ...runIds].sort() : runIds;
+          expect(ids(await loadMcpCube(detail)), userId).toEqual(dashboard);
+          expect(ids((await postCube(userId, "load", wireQuery(detail), "left")).data), userId).toEqual(dashboard);
+        });
+      }
+    } finally {
+      await db.query("DELETE FROM cinatra.agent_runs WHERE id = ANY($1::text[])", [added]);
+      await db.query(`
+        DELETE FROM cinatra.project_access WHERE project_id = 'pl';
+        DELETE FROM cinatra.projects WHERE id = 'pl';
+        DELETE FROM public."teamMember" WHERE "teamId" = 'tl';
+        DELETE FROM public.team WHERE id = 'tl';
+      `);
+      await db.end();
+    }
+  });
 
   it("uses member access for a service account with the platform administrator's user id", async () => {
     const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server");

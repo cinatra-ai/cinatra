@@ -112,9 +112,10 @@ describe("the generated map is the declaration road, not a host roster", () => {
   it("carries the label each shipped artifact pack declares", () => {
     expect(GENERATED_ARTIFACT_KIND_LABELS["@cinatra-ai/zip-artifact"]).toBe("Archive");
     expect(GENERATED_ARTIFACT_KIND_LABELS["@cinatra-ai/json-artifact"]).toBe("JSON");
-    expect(GENERATED_ARTIFACT_KIND_LABELS["@cinatra-ai/cms-snapshot-artifact"]).toBe(
-      "CMS Snapshot",
-    );
+  });
+
+  it("carries no label for the retired page snapshot pack (#9088)", () => {
+    expect(GENERATED_ARTIFACT_KIND_LABELS["@cinatra-ai/cms-snapshot-artifact"]).toBeUndefined();
   });
 
   it("holds only artifact packs — the host keeps no roster of anything else", () => {

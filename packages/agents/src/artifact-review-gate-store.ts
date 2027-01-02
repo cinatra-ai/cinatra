@@ -54,6 +54,7 @@ import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 import { db } from "./db";
 import { createdAtMicrosSql, isHumanDecisionFingerprint } from "./declared-review-pause";
 import type { GuardedRunTx } from "./org-write-run-seam";
+import { readLatestDecisionForRun } from "./publish-decision-store";
 import { dispatchAutoGateResolved } from "./run-wait-notifier";
 // THE PARK'S OWN READING (cinatra#3046), from the module that writes the marker.
 // Re-exported below for the seed route, which reads this module already and must
@@ -710,6 +711,8 @@ export async function readRunReviewSlot(
   runId: string,
 ): Promise<{
   reviewTaskId: string | null;
+  /** The run is completed and its last decision was "Allow", made after this review (cinatra#7954). */
+  endedAfterAllow?: true;
   awaiting: boolean;
   parkedOnProducedReview: boolean;
 }> {
@@ -749,13 +752,22 @@ export async function readRunReviewSlot(
   // the marker, so the reading and the writing cannot drift into two ideas of
   // what a park is.
   const [run] = await db
-    .select({ status: agentRuns.status, stepResults: agentRuns.stepResults })
+    .select({ status: agentRuns.status, stepResults: agentRuns.stepResults, producedReviewPark: agentRuns.producedReviewPark })
     .from(agentRuns)
     .where(eq(agentRuns.id, runId))
     .limit(1);
   const parkedOnProducedReview = run ? isParkedOnProducedReview(run) : false;
   if (!parkedOnProducedReview) {
+    // A decided review is history once the person allowed the change that followed it: the surfaces then draw how the
+    // run ended (cinatra#7954). The gate stays named here, because the rail keeps its row.
+    const latestDecision =
+      run?.status === "completed" && gate?.status === "resolved"
+        ? await readLatestDecisionForRun(runId).catch(() => null)
+        : null;
+    const endedAfterAllow =
+      latestDecision?.status === "released" && gate !== undefined && gate.createdAt < latestDecision.createdAt;
     return {
+      ...(endedAfterAllow ? { endedAfterAllow: true as const } : {}),
       reviewTaskId: gate?.reviewTaskId ?? null,
       awaiting: Boolean(pendingProduced),
       parkedOnProducedReview: false,
@@ -999,7 +1011,7 @@ export async function commitReviewDecision(
     // {disposition:"approve", terminal:false} — a plan that skips the gate CAS
     // entirely and lands an APPROVE audit row on a still-PENDING gate, leaving
     // the gate's decision trail disagreeing with the gate's own state. The pure
-    // decision core never builds such a plan; these two checks make it
+    // decision core never builds such a plan; these checks make it
     // structurally impossible for every other caller too.
     const expectedTerminal = plan.disposition !== "comment";
     if (plan.terminal !== expectedTerminal) {
@@ -1013,6 +1025,11 @@ export async function commitReviewDecision(
       if (row.disposition !== plan.disposition) {
         throw new Error(
           `artifact-review commit: audit row disposition "${row.disposition}" disagrees with the plan disposition "${plan.disposition}"`,
+        );
+      }
+      if (row.tickedRows !== undefined && row.tickedRows !== null && plan.disposition !== "approve") {
+        throw new Error(
+          `artifact-review commit: audit row tickedRows require "approve", got plan disposition "${plan.disposition}"`,
         );
       }
     }
@@ -1106,9 +1123,12 @@ export async function commitReviewDecision(
             artifactId: r.artifactId,
             representationRevisionId: r.representationRevisionId,
             disposition: r.disposition,
+            tickedRows: r.tickedRows ?? null,
             rendererKind: r.rendererProvenance.kind,
             rendererPackage: r.rendererProvenance.packageName,
             rendererDigest: r.rendererProvenance.digest,
+            // A text column cannot store U+0000, and no note may make the decision fail on it.
+            note: plan.comment?.replaceAll("\u0000", "").trim() || null,
           })),
         )
         .onConflictDoNothing({
@@ -1122,9 +1142,8 @@ export async function commitReviewDecision(
     }
 
     // THE NOTE ITSELF (cinatra#3080: "Comment records the note and changes
-    // nothing else"). The audit row records THAT a comment was filed; it has no
-    // body column, so once the Comment→changes_requested overload is gone a note
-    // filed from the floor would land nowhere. It is recorded here, on the gate's
+    // nothing else"). The audit row keeps the words with the decision
+    // (cinatra#7513). A comment is also recorded here, on the gate's
     // own zero-authority advisory seam: gate-bound, provenance-stamped,
     // STRUCTURALLY decision-free (the table carries no disposition), idempotent
     // per (gate, key). The key IS the decision fingerprint, which already covers
@@ -1282,8 +1301,7 @@ export async function commitReviewDecision(
 /**
  * The DERIVED suggestion-ledger row id (cinatra#2571): the same
  * (snapshot, suggestion) always names the same row. Idempotency without relying
- * on a generated id, matching the `gateSuggestionSnapshotRowId` discipline S6a
- * established one table over.
+ * on a generated id.
  */
 export function suggestionLedgerRowId(snapshotId: string, suggestionId: string): string {
   const material = `${snapshotId}\u0000${suggestionId}`;
@@ -1567,6 +1585,55 @@ export async function clearOtherResumeClaimsInRunTx(
     sql`UPDATE ${artifactReviewResumeOutbox} SET run_claimed_at = NULL, updated_at = now()
         WHERE run_id = ${input.runId} AND status = 'delivering' AND run_claimed_at IS NOT NULL${keep}`,
   );
+}
+
+/**
+ * The latest decision of these gates, when the flow never received it: its
+ * intent has no recorded task. The delivery closes an intent when it finds the
+ * run stopped, so a closed intent without a task is one of them (cinatra#7462).
+ */
+export async function readUndeliveredDecision(
+  gateIds: readonly string[],
+  executor: GateStoreExecutor = db,
+): Promise<string | null> {
+  if (gateIds.length === 0) return null;
+  const [latest] = await executor
+    .select({ gateId: artifactReviewResumeOutbox.gateId, result: artifactReviewResumeOutbox.resumeTaskResult })
+    .from(artifactReviewResumeOutbox)
+    .where(inArray(artifactReviewResumeOutbox.gateId, [...gateIds]))
+    .orderBy(desc(artifactReviewResumeOutbox.createdAt), desc(artifactReviewResumeOutbox.gateId))
+    .limit(1);
+  return latest && latest.result === null ? latest.gateId : null;
+}
+
+/**
+ * Hand such a decision to the delivery again, in the transaction that reopens
+ * the run (cinatra#7462). The lease goes, so a delivery that still holds the old
+ * one can neither send nor close it.
+ */
+export async function rearmUndeliveredDecision(executor: GateStoreExecutor, gateId: string): Promise<boolean> {
+  const rearmed = await executor
+    .update(artifactReviewResumeOutbox)
+    .set({
+      status: "pending", attempts: 0, leaseToken: null, leaseExpiresAt: null,
+      runClaimedAt: null, deadLetteredAt: null, updatedAt: sql`now()`,
+    })
+    .where(and(eq(artifactReviewResumeOutbox.gateId, gateId), isNull(artifactReviewResumeOutbox.resumeTaskResult)))
+    .returning({ gateId: artifactReviewResumeOutbox.gateId });
+  return rearmed.length === 1;
+}
+
+/**
+ * Close the leased intent of a run that is still stopped, under the lock on the
+ * run's row that Resume takes before it reads the review (cinatra#7462). So
+ * either Resume sees the closed intent and arms it again, or this sees the
+ * reopened run and closes nothing. Null when the run is no longer stopped.
+ */
+export async function closeIntentOfStoppedRun(runId: string, gateId: string, leaseToken: string): Promise<boolean | null> {
+  return withRunDecisionLock(runId, async (tx) => {
+    const [run] = await tx.select({ status: agentRuns.status }).from(agentRuns).where(eq(agentRuns.id, runId));
+    return run?.status === "stopped" ? markResumeIntentDelivered(gateId, leaseToken, tx) : null;
+  });
 }
 
 /**
@@ -1947,9 +2014,13 @@ export interface ReviewAuditRowRead {
   artifactId: string;
   representationRevisionId: string;
   disposition: string;
+  /** The keys of the rows left ticked in this version; null when no ticks were sent (cinatra#7947). */
+  tickedRows: string[] | null;
   rendererKind: string;
   rendererPackage: string | null;
   rendererDigest: string | null;
+  /** The reviewer's note; null when none was written or the row is older than the column. */
+  note: string | null;
 }
 
 export async function readGateAuditRows(gateId: string): Promise<ReviewAuditRowRead[]> {
@@ -1965,9 +2036,11 @@ export async function readGateAuditRows(gateId: string): Promise<ReviewAuditRowR
     artifactId: r.artifactId,
     representationRevisionId: r.representationRevisionId,
     disposition: r.disposition,
+    tickedRows: r.tickedRows,
     rendererKind: r.rendererKind,
     rendererPackage: r.rendererPackage,
     rendererDigest: r.rendererDigest,
+    note: r.note,
   }));
 }
 

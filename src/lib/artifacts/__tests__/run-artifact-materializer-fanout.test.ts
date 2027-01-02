@@ -12,6 +12,9 @@
 import { createHash } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+/** The scope that is stored with the run: the organization (cinatra#7632). */
+const RUN_SCOPE = '[{"tier":"organization","id":"org-a"}]';
+
 const {
   poolQueryMock,
   getAgentPackageMock,
@@ -150,7 +153,7 @@ const BASE_INPUT = {
 beforeEach(() => {
   vi.clearAllMocks();
   __resetRunPackageBindingsCacheForTests();
-  poolQueryMock.mockResolvedValue({ rows: [{ package_name: "@test/idea-agent" }] });
+  poolQueryMock.mockResolvedValue({ rows: [{ package_name: "@test/idea-agent", obo_ceiling: RUN_SCOPE }] });
   getAgentPackageMock.mockResolvedValue(ideaPackageFixture());
   resolveBoundArtifactTargetMock.mockResolvedValue({
     ok: true,
@@ -295,7 +298,7 @@ describe("materializeRunArtifacts — fan-out over plain-text members", () => {
 // fixture: one JSON object per episode, each filed unchanged.
 // ---------------------------------------------------------------------------
 
-const PODCAST_EXT = "@cinatra-ai/podcast-artifacts";
+const PODCAST_EXT = "@example/radio-show-artifacts";
 
 const EPISODES_BINDING = {
   extension: PODCAST_EXT,
@@ -358,7 +361,7 @@ describe("materializeRunArtifacts — member-field fan-out over object members",
     resolveBoundArtifactTargetMock.mockResolvedValue({
       ok: true,
       target: {
-        objectTypeId: "@cinatra-ai/podcast-artifacts:artifact",
+        objectTypeId: "@example/radio-show-artifacts:artifact",
         acceptedFileMimeTypes: ["application/json"],
       },
     });
@@ -374,12 +377,12 @@ describe("materializeRunArtifacts — member-field fan-out over object members",
     expect(outcomes.map((o) => o.outputId)).toEqual(["episodes[0]", "episodes[1]"]);
     expect(createSemanticArtifactMock).toHaveBeenCalledTimes(2);
     expect(createSemanticArtifactMock.mock.calls[0][0]).toMatchObject({
-      objectType: "@cinatra-ai/podcast-artifacts:artifact",
+      objectType: "@example/radio-show-artifacts:artifact",
       title: "Episode 12: Shipping on a Friday",
       declaredMime: "application/json",
     });
     expect(createSemanticArtifactMock.mock.calls[1][0]).toMatchObject({
-      objectType: "@cinatra-ai/podcast-artifacts:artifact",
+      objectType: "@example/radio-show-artifacts:artifact",
       title: "Episode 13: The quiet release",
       declaredMime: "application/json",
     });

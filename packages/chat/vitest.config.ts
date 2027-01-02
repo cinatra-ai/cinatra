@@ -43,6 +43,10 @@ export default defineConfig({
         root,
         "packages/agent-ui-protocol/src/renderable-views/lifecycle-cards.ts",
       ),
+      "@cinatra-ai/agent-ui-protocol/renderable-views/trigger-schedule-proposal-view": path.join(
+        root,
+        "packages/agent-ui-protocol/src/renderable-views/trigger-schedule-proposal-view.ts",
+      ),
       "@cinatra-ai/agent-ui-protocol/renderable-views": path.join(
         root,
         "packages/agent-ui-protocol/src/renderable-views/index.ts",

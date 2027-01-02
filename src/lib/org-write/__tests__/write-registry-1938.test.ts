@@ -236,6 +236,7 @@ describe("R4 import-ban ratchet (#1939 wave 3, Decision 4)", () => {
   });
 
   it("the exception ledger is EXACTLY the workflows-extension + Stage-D-deferred + edge-family-sweep rows (#1940 P3 flipped the new-run rows out)", () => {
+    // red-first-expect: to deeply equal
     // COMBINED truth after the #2201 merge:
     // - cinatra#1940 P3 (Decision 2): the two new-run creation rows
     //   (createAgentRun / createAgentRunPendingInput) were the #1940-linked
@@ -264,6 +265,7 @@ describe("R4 import-ban ratchet (#1939 wave 3, Decision 4)", () => {
       .sort();
     expect(ledger).toEqual([
       "addTeamMemberAction#1939",
+      "answerWaitingMention#1939",
       "appendAssistantTurn#1939",
       "assertSemanticType#1939",
       // cinatra#2650 — the creation-seam container bind joins the chat-thread
@@ -275,6 +277,8 @@ describe("R4 import-ban ratchet (#1939 wave 3, Decision 4)", () => {
       // exemption as the rows around it; its own authority is the thread's
       // `owner_user_id` (the statement is self-harm-only).
       "buildSupersedeRunBoundTurnsQuery#1939",
+      // cinatra#7877: the same bind as a statement for the save of a chat.
+      "buildThreadHomeQuery#1939",
       "consumeAuthorizationCode#1939",
       "consumeUserWidgetToken#1939",
       "createAssistantThread#1939",
@@ -300,6 +304,7 @@ describe("R4 import-ban ratchet (#1939 wave 3, Decision 4)", () => {
       "recordDisplayedScopesForTransaction#1939",
       "redeemUserAuthCode#1939",
       "removeTeamMemberAction#1939",
+      "renameAssistantThread#1939",
       "repairImplicitDefaultThreadBinding#1939",
       "revokeConnectSiteRow#1939",
       "setAssistantThreadPauseParticipant#1939",
@@ -353,6 +358,8 @@ describe("R4 import-ban ratchet (#1939 wave 3, Decision 4)", () => {
       "keepSenderAlive",
       // the dead-sender sweep's take-over of a dead send (cinatra#5983), banned to the sweep
       "takeOverDeadSend",
+      // the reopening of a stopped run's recorded wait (cinatra#7462), banned to the Resume action
+      "resumeStoppedRun",
     ]) {
       expect(banned.has(w), `${w} must be import-banned`).toBe(true);
     }
@@ -379,8 +386,9 @@ describe("R4 import-ban ratchet (#1939 wave 3, Decision 4)", () => {
     // the keeper of a send's alive time, banned to the publish card's Allow);
     // cinatra#5983 added 1 more (takeOverDeadSend, the dead-sender sweep's
     // take-over of a dead send, banned to the sweep).
-    // 20 + 8 + 2 + 3 + 3 + 3 + 1 + 4 + 1 + 1 + 1 + 1 = 48.
-    expect(banned.size).toBe(48);
+    // cinatra#7462 added 1 (resumeStoppedRun, banned to the Resume action).
+    // 20 + 8 + 2 + 3 + 3 + 3 + 1 + 4 + 1 + 1 + 1 + 1 + 1 = 49.
+    expect(banned.size).toBe(49);
   });
 });
 

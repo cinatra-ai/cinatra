@@ -11,9 +11,8 @@
  * terminal state, the button IS its next action. One module, one concern.
  */
 
-import { useEffect, useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -24,11 +23,13 @@ import {
 } from "@/components/ui/card";
 import { toast } from "@/lib/cinatra-toast";
 import { buildAgentWorkspacePath } from "@/lib/agent-url";
+import { AppRouteLink } from "./lifecycle-card-runtime";
 import { createAndTriggerRun, readRunOutputEvidence } from "./run-actions";
 import {
   resolveRunTerminalOutcome,
   type RunOutputEvidence,
 } from "./run-status";
+import { useLifecycleCardAuth } from "./lifecycle-card-runtime";
 
 export type StartNewRunButtonProps = {
   agentId: string;
@@ -47,13 +48,31 @@ export type StartNewRunButtonProps = {
   launchBase?: string | null;
 };
 
+/** How long a press of "Start new run" counts as the second half of the first. */
+const SECOND_PRESS_MS = 1_000;
+
 export function StartNewRunButton({ agentId, launchBase }: StartNewRunButtonProps) {
   const router = useRouter();
+  // In the embedded conversation (the widget declares a broker credential) the
+  // new run opens in a new tab and the conversation stays where it is
+  // (cinatra#6985). The tab is asked for in the press itself, on the agent's
+  // new-run page, which creates the run: a tab asked for after a server answer
+  // is blocked by the browser, and a blocked tab leaves no run behind.
+  const inNewTab = useLifecycleCardAuth() !== null;
+  // Every tab that opens starts a run, and the button is not disabled while one
+  // opens, so the second press of a double press is left out.
+  const openedAt = useRef(Number.NEGATIVE_INFINITY);
   const [isPending, startTransition] = useTransition();
 
   const handleClick = () => {
-    if (launchBase) {
-      router.push(buildAgentWorkspacePath(agentId, { scopeBase: launchBase }));
+    if (inNewTab || launchBase) {
+      const path = buildAgentWorkspacePath(agentId, { scopeBase: launchBase });
+      if (!inNewTab) {
+        router.push(path);
+      } else if (performance.now() - openedAt.current >= SECOND_PRESS_MS) {
+        openedAt.current = performance.now();
+        window.open(path, "_blank", "noopener,noreferrer");
+      }
       return;
     }
     startTransition(async () => {
@@ -330,13 +349,13 @@ export function RunCompletionCard({
           <ul className="flex flex-col gap-2" data-run-outputs="">
             {linkedOutputs.map((output) => (
               <li key={output.id}>
-                <Link
+                <AppRouteLink
                   href={`/artifacts/${encodeURIComponent(output.id)}`}
                   className="text-sm font-medium text-primary underline-offset-4 hover:underline"
                   data-run-output-link={output.id}
                 >
                   {output.title}
-                </Link>
+                </AppRouteLink>
               </li>
             ))}
           </ul>

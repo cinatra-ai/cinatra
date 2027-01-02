@@ -18,6 +18,7 @@
  * `resolveAgentRunMcpActor` is only called when a run was selected for minting,
  * so its (non-)invocation is the load-bearing assertion.
  */
+import { resourceWithinCeiling } from "@cinatra-ai/mcp-server/obo-ceiling";
 import { describe, it, expect, vi, beforeEach, beforeAll, afterAll } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -560,6 +561,17 @@ describe("bridge run-token selection for MCP OBO minting", () => {
     expect(allowlistArg as string[]).toContain(MADE_UP_EDITOR_TOOL);
   });
 
+  // red-first-pin: a stored run of the removed content-edit dispatch gets the content editors' tools (cinatra#7789)
+  it("a stored run of the removed content-edit dispatch gets the content editors' tools (cinatra#7789)", async () => {
+    readAgentRunByTokenHashMock.mockResolvedValue(PROBE);
+    readAgentRunByIdMock.mockResolvedValue({ ...VICTIM_RUN, sourceType: "content_editor_dispatch" });
+    const res = await POST(makeReqH({ user: "hi" }, { "x-cinatra-run-token": RUN_TOKEN }));
+    expect(res.status).toBe(200);
+    await invokeOverride();
+    const args = buildLlmMcpServerToolForAgentRunMock.mock.calls[0] as unknown[];
+    expect(args[3]).toContain(MADE_UP_EDITOR_TOOL);
+  });
+
   // --- #1193 RETIREMENT: the context-id serving channel is GONE --------------
 
   it("RETIRED: a resolvable x-cinatra-a2a-context-id no longer selects a run, and a claimed run without a token is REFUSED", async () => {
@@ -587,15 +599,16 @@ describe("bridge run-token selection for MCP OBO minting", () => {
     expect(resolveAgentRunMcpActorMock).not.toHaveBeenCalled();
   });
 
-  it("RETIRED: a context-id alone (no run claimed) selects no run but still SERVES", async () => {
+  it("RETIRED: a context-id alone (no run claimed) selects no run and still SERVES, with no Cinatra tool", async () => {
     // Availability carve-out: a request that never claimed a run has no identity
-    // to lose, so it proceeds unattributed rather than being refused.
+    // to lose, so it proceeds unattributed rather than being refused. The Cinatra
+    // tool goes with the credential of the run, so it is not offered (cinatra#8217).
     readAgentRunByContextIdMock.mockResolvedValue(VICTIM_RUN);
     const res = await POST(
       makeReqH({ user: "hi" }, { "x-cinatra-a2a-context-id": "ctx-victim" }),
     );
     expect(res.status).toBe(200);
-    await invokeOverride();
+    expect(await invokeOverride()).toBeNull();
     expect(resolveAgentRunMcpActorMock).not.toHaveBeenCalled();
     expect(issueAgentRunMcpActorTokenMock).not.toHaveBeenCalled();
   });
@@ -724,7 +737,7 @@ describe("bridge run-token selection for MCP OBO minting", () => {
   it("the identity gate precedes every dispatch path in the source", () => {
     const src = readFileSync(join(__dirname, "..", "route.ts"), "utf8");
     const gate = src.indexOf("#1193 RUN-IDENTITY GATE");
-    const dispatchResolve = src.indexOf("resolveCinatraLlmDispatch(body.cinatra_llm");
+    const dispatchResolve = src.indexOf("await resolveStepDispatch(");
     const mediaBranch = src.indexOf("const wantsMediaInput");
     expect(gate).toBeGreaterThan(-1);
     // A regression that moves the gate below either of these reopens the
@@ -851,6 +864,29 @@ describe("bridge run-token selection for MCP OBO minting", () => {
     expect(buildLlmMcpServerToolForAgentRunMock).not.toHaveBeenCalled();
   });
 
+  it("the agent of a team that a personal run started gets the run's own tools (cinatra#7659)", async () => {
+    readAgentRunByTokenHashMock.mockResolvedValue(PROBE);
+    const oboCeiling = [
+      { tier: "user", id: "user-victim", within: [{ tier: "team", id: "team-1" }] },
+      { tier: "organization", id: "org-victim" },
+    ];
+    readAgentRunByIdMock.mockResolvedValue({ ...VICTIM_RUN, oboCeiling });
+    readAgentTemplateByIdMock.mockResolvedValue({ ownerLevel: "team", ownerId: "team-1" });
+    const res = await POST(
+      makeReqH({ user: "hi" }, { "x-cinatra-run-token": RUN_TOKEN }),
+    );
+    expect(res.status).toBe(200);
+    await invokeOverride();
+    expect(buildLlmMcpServerToolForAgentRunMock).toHaveBeenCalledTimes(1);
+    const actorArg = (
+      buildLlmMcpServerToolForAgentRunMock.mock.calls[0] as unknown[]
+    )[1] as { oboCeiling?: Parameters<typeof resourceWithinCeiling>[1] };
+    expect(actorArg.oboCeiling).toEqual(oboCeiling);
+    // The tools are bounded by the stored place: what is the person's, nothing of the team.
+    const reaches = (tier: "user" | "team", id: string) => resourceWithinCeiling({ orgId: "org-victim", owner: { tier, id } }, actorArg.oboCeiling);
+    expect([reaches("user", "user-victim"), reaches("team", "team-1")]).toEqual([true, false]);
+  });
+
   it("W1: mint-time ceiling mismatch (persisted does NOT contain re-derived) → fail closed", async () => {
     readAgentRunByTokenHashMock.mockResolvedValue(PROBE);
     // Persisted chain is org-only ([{organization, org-victim}]).
@@ -901,6 +937,24 @@ describe("bridge run-token-first selection (W3)", () => {
         runBy: VICTIM_RUN.runBy,
       }),
     );
+  });
+
+  // red-first-expect: to deeply equal { userId: 'user-victim', …(3) }
+  it("an outside server that the agent names is used for the person and the organization of the verified run", async () => {
+    const callOf = () => runResolvedSkillAwareDeterministicLlmTaskMock.mock.calls.at(-1)?.[0].connectionCall;
+    readAgentRunByTokenHashMock.mockResolvedValue(PROBE);
+    readAgentRunByIdMock.mockResolvedValue(VICTIM_RUN);
+    await POST(makeReqH({ user: "hi" }, { "x-cinatra-run-token": RUN_TOKEN }));
+    expect(callOf()).toEqual({
+      userId: VICTIM_RUN.runBy, organizationId: VICTIM_RUN.orgId, runId: VICTIM_RUN.id, authSource: "agent",
+    });
+    // A run that nobody started names no person, and a call without a run names nobody.
+    readAgentRunByTokenHashMock.mockResolvedValue({ ...PROBE, runBy: null });
+    readAgentRunByIdMock.mockResolvedValue({ ...VICTIM_RUN, runBy: null });
+    await POST(makeReqH({ user: "hi" }, { "x-cinatra-run-token": RUN_TOKEN }));
+    expect(callOf()).toMatchObject({ userId: null, organizationId: VICTIM_RUN.orgId });
+    await POST(makeReqH({ user: "hi" }, {}));
+    expect(callOf()).toMatchObject({ userId: null, organizationId: null });
   });
 
   it("TOKEN AGREES with body.agent_run_id ⇒ mints for the token-resolved run", async () => {

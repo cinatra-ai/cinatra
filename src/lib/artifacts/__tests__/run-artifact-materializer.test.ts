@@ -5,6 +5,9 @@
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+/** The scope that is stored with the run: the organization (cinatra#7632). */
+const RUN_SCOPE = '[{"tier":"organization","id":"org-a"}]';
+
 const {
   poolQueryMock,
   getAgentPackageMock,
@@ -124,7 +127,7 @@ import {
   __resetRunPackageBindingsCacheForTests,
 } from "../run-artifact-materializer";
 
-const EXT = "@cinatra-ai/blog-post-artifact";
+const EXT = "@example/field-note-artifact";
 
 function packageFixture(opts?: {
   binding?: Record<string, unknown> | null;
@@ -189,7 +192,7 @@ const BASE_INPUT = {
 beforeEach(() => {
   vi.clearAllMocks();
   __resetRunPackageBindingsCacheForTests();
-  poolQueryMock.mockResolvedValue({ rows: [{ package_name: "@test/agent" }] });
+  poolQueryMock.mockResolvedValue({ rows: [{ package_name: "@test/agent", obo_ceiling: RUN_SCOPE }] });
   getAgentPackageMock.mockResolvedValue(packageFixture());
   listArtifactsMock.mockReturnValue([artifactDef()]);
   // Mirror the legacy `${extension}:artifact` lookup off the same fixture: the
@@ -230,20 +233,18 @@ describe("materializeRunArtifacts — scope-derived ownership (#1885 C1 / D10)",
     owner_level: string | null;
     owner_id: string | null;
     project_id?: string | null;
+    obo_ceiling?: string;
   }) {
     poolQueryMock.mockImplementation((sql: string) => {
       if (sql.includes("package_name")) {
-        return Promise.resolve({ rows: [{ package_name: "@test/agent" }] });
+        return Promise.resolve({ rows: [{ package_name: "@test/agent", obo_ceiling: RUN_SCOPE }] });
       }
-      if (sql.includes("owner_level")) {
-        return Promise.resolve({
-          rows: [{ owner_level: anchor.owner_level, owner_id: anchor.owner_id }],
-        });
+      if (sql.includes("obo_ceiling")) {
+        const { owner_level, owner_id, project_id = null, obo_ceiling = RUN_SCOPE } = anchor;
+        return Promise.resolve({ rows: [{ agent_level: owner_level, agent_id: owner_id, project_id, obo_ceiling }] });
       }
-      if (sql.includes("project_id")) {
-        return Promise.resolve({ rows: [{ project_id: anchor.project_id ?? null }] });
-      }
-      return Promise.resolve({ rows: [] });
+      // The team or the project lies in the organization of the run.
+      return Promise.resolve({ rows: [{}] });
     });
   }
 
@@ -274,7 +275,17 @@ describe("materializeRunArtifacts — scope-derived ownership (#1885 C1 / D10)",
       ownerLevel: "organization",
       ownerId: "org-a",
       visibility: "private",
+      runScopeProjectId: "proj-42",
     });
+  });
+
+  it("a stored scope of another organization: one failed outcome, no claim, no write, no throw", async () => {
+    anchorMock({ owner_level: "project", owner_id: "proj-42", obo_ceiling: '[{"tier":"organization","id":"org-b"}]' });
+    expect(await materializeRunArtifacts(BASE_INPUT)).toEqual([
+      expect.objectContaining({ ok: false, outputId: "(result-owner)", error: expect.stringContaining("scope of the run does not hold") }),
+    ]);
+    expect(claimMaterializationMock).not.toHaveBeenCalled();
+    expect(createSemanticArtifactMock).not.toHaveBeenCalled();
   });
 
   it("null anchor (pre-backfill) → organization-owned / org-visible (safe default, no throw)", async () => {
@@ -398,7 +409,7 @@ describe("materializeRunArtifacts", () => {
     poolQueryMock.mockResolvedValue({ rows: [] });
     expect(await materializeRunArtifacts(BASE_INPUT)).toEqual([]);
 
-    poolQueryMock.mockResolvedValue({ rows: [{ package_name: "@test/agent" }] });
+    poolQueryMock.mockResolvedValue({ rows: [{ package_name: "@test/agent", obo_ceiling: RUN_SCOPE }] });
     getAgentPackageMock.mockResolvedValue(packageFixture({ binding: null }));
     expect(await materializeRunArtifacts(BASE_INPUT)).toEqual([]);
     expect(createSemanticArtifactMock).not.toHaveBeenCalled();
@@ -695,7 +706,7 @@ describe("materializeRunArtifacts", () => {
       // still declare a binding this run owes.
       poolQueryMock.mockResolvedValue({
         rows: [
-          { package_name: "@test/agent", package_version: "2.0.0", has_artifact_bindings: false },
+          { package_name: "@test/agent", package_version: "2.0.0", has_artifact_bindings: false, obo_ceiling: RUN_SCOPE },
         ],
       });
       const outcomes = await materializeRunArtifacts(BASE_INPUT);
@@ -734,7 +745,7 @@ describe("materializeRunArtifacts", () => {
           });
         }
         return Promise.resolve({
-          rows: [{ package_name: "@test/agent", package_version: "1.0.0", has_artifact_bindings: false }],
+          rows: [{ package_name: "@test/agent", package_version: "1.0.0", has_artifact_bindings: false, obo_ceiling: RUN_SCOPE }],
         });
       });
     }

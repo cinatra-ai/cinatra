@@ -2,7 +2,6 @@ import "server-only";
 
 import { Queue, Worker, type JobsOptions, type Job } from "bullmq";
 import IORedis from "ioredis";
-import { readMetadataValueFromDatabase, writeMetadataValueToDatabase } from "@/lib/database";
 import type { ActorContext } from "@/lib/authz/actor-context";
 // Side-effect import registers the notifications host adapters before the first
 // @cinatra-ai/notifications/server use on the worker path (the BullMQ worker is
@@ -38,7 +37,7 @@ export {
   GRAPHITI_PROJECTION_REPAIR_LOOP_JOB_ID,
   ARTIFACT_PROVIDER_CACHE_EVICT_LOOP_JOB_ID,
   AUDIT_RETENTION_ENFORCE_LOOP_JOB_ID,
-  LITELLM_PRICING_SYNC_LOOP_JOB_ID,
+  MODEL_PRICE_LIST_SYNC_LOOP_JOB_ID,
   MARKETPLACE_CATALOG_SYNC_LOOP_JOB_ID,
   VENDOR_APPLICATION_STATE_RECONCILE_LOOP_JOB_ID,
   PM_SCHEDULE_RECONCILE_LOOP_JOB_ID, EXTENSION_STORE_GC_REAP_LOOP_JOB_ID, EXTENSION_AUTO_UPDATE_LOOP_JOB_ID, ENVIRONMENT_LAYER_GC_REAP_LOOP_JOB_ID, UNBOUND_OUTPUT_DERIVE_SWEEP_LOOP_JOB_ID, ARTIFACT_REVIEW_RESUME_DELIVERY_LOOP_JOB_ID,
@@ -105,8 +104,6 @@ type BackgroundJobRuntime = {
   worker?: Worker;
   waitUntilReady: Promise<void>;
   workerWaitUntilReady?: Promise<void>;
-  abortControllers: Map<string, AbortController>;
-  abortPollers: Map<string, ReturnType<typeof setInterval>>;
   /**
    * Once-per-runtime guard for the boot-time
    * `registerSkillMatchScheduleAtBoot()` call. Set to true the first time
@@ -133,12 +130,9 @@ const DEFAULT_REDIS_URL = "redis://127.0.0.1:6379";
 // recreate the queue/worker on each module re-evaluation and trigger Redis
 // connection storms during dev hot-reload.
 const RUNTIME_VERSION = `${process.pid}-${process.env.CINATRA_RUNTIME_BOOT_TS ?? "boot"}`;
-const BACKGROUND_JOB_CANCELLATION_METADATA_KEY = "background_job_cancellation_requests";
-const BACKGROUND_JOB_ABORT_POLL_INTERVAL_MS = 750;
 
 declare global {
   var __cinatraBackgroundJobRuntime: BackgroundJobRuntime | undefined;
-  var __cinatraBackgroundJobExecutionDepth: number | undefined;
 }
 
 function getRedisUrl() {
@@ -150,52 +144,6 @@ function createRedisUnavailableError(error: unknown) {
   return new Error(
     `BullMQ requires a reachable Redis server at ${getRedisUrl()}. ${reason}`,
   );
-}
-
-function readCancellationRequests() {
-  return readMetadataValueFromDatabase<Record<string, boolean>>(BACKGROUND_JOB_CANCELLATION_METADATA_KEY, {});
-}
-
-function writeCancellationRequests(value: Record<string, boolean>) {
-  writeMetadataValueToDatabase(BACKGROUND_JOB_CANCELLATION_METADATA_KEY, value);
-}
-
-function markBackgroundJobCancellationRequested(jobId: string) {
-  const normalizedJobId = jobId.trim();
-  if (!normalizedJobId) {
-    return;
-  }
-
-  const current = readCancellationRequests();
-  writeCancellationRequests({
-    ...current,
-    [normalizedJobId]: true,
-  });
-}
-
-function clearBackgroundJobCancellationRequested(jobId: string) {
-  const normalizedJobId = jobId.trim();
-  if (!normalizedJobId) {
-    return;
-  }
-
-  const current = readCancellationRequests();
-  if (!(normalizedJobId in current)) {
-    return;
-  }
-
-  const next = { ...current };
-  delete next[normalizedJobId];
-  writeCancellationRequests(next);
-}
-
-function isBackgroundJobCancellationRequested(jobId: string) {
-  const normalizedJobId = jobId.trim();
-  if (!normalizedJobId) {
-    return false;
-  }
-
-  return readCancellationRequests()[normalizedJobId] === true;
 }
 
 /**
@@ -291,16 +239,13 @@ async function dispatchBackgroundJob(job: Job, token?: string) {
 }
 
 /**
- * Inner dispatch body: bumps the execution-depth counter, validates the
- * payload against the registered handler's schema, and invokes the handler.
- * The name-keyed handler table + per-job payload schemas + the shared
- * recurring-loop helper live in `background-jobs-registry.ts`; this function
- * is the thin runtime seam that wraps the registry dispatch with the
- * execution-depth bookkeeping the old monolithic switch carried.
+ * Inner dispatch body: validates the payload against the registered handler's
+ * schema and invokes the handler. The name-keyed handler table + per-job
+ * payload schemas + the shared recurring-loop helper live in
+ * `background-jobs-registry.ts`; this function is the thin runtime seam around
+ * the registry dispatch.
  */
 async function dispatchBackgroundJobImpl(job: Job, _token?: string) {
-  globalThis.__cinatraBackgroundJobExecutionDepth =
-    (globalThis.__cinatraBackgroundJobExecutionDepth ?? 0) + 1;
   const jobId = String(job.id ?? "");
   try {
     await dispatchRegisteredJob(job, jobId);
@@ -312,11 +257,6 @@ async function dispatchBackgroundJobImpl(job: Job, _token?: string) {
       resolveJobSystemRuntime()?.auditUnclassifiedRefusal(job.name, jobId);
     }
     throw err;
-  } finally {
-    globalThis.__cinatraBackgroundJobExecutionDepth = Math.max(
-      0,
-      (globalThis.__cinatraBackgroundJobExecutionDepth ?? 1) - 1,
-    );
   }
 }
 
@@ -336,10 +276,6 @@ export const __dispatchBackgroundJobForTests = dispatchBackgroundJobImpl;
  * `globalThis.__cinatraJobSystemRuntime` slot directly.
  */
 export const __dispatchBackgroundJobForS2Tests = dispatchBackgroundJob;
-
-export function isBackgroundJobExecutionContext() {
-  return (globalThis.__cinatraBackgroundJobExecutionDepth ?? 0) > 0;
-}
 
 /**
  * Capped exponential backoff for Redis client reconnect — RETRIES FOREVER.
@@ -390,8 +326,6 @@ function createRuntime() {
   const runtime: BackgroundJobRuntime = {
     version: RUNTIME_VERSION,
     queue,
-    abortControllers: new Map(),
-    abortPollers: new Map(),
     waitUntilReady: queue.waitUntilReady().then(() => undefined),
   };
 
@@ -402,12 +336,6 @@ async function closeRuntime(runtime: BackgroundJobRuntime | undefined) {
   if (!runtime) {
     return;
   }
-
-  runtime.abortControllers.clear();
-  for (const poller of runtime.abortPollers.values()) {
-    clearInterval(poller);
-  }
-  runtime.abortPollers.clear();
 
   try {
     await runtime.worker?.close();
@@ -454,15 +382,6 @@ function ensureWorker(runtime: BackgroundJobRuntime) {
   });
 
   worker.on("completed", (job) => {
-    const key = String(job.id ?? "");
-    runtime.abortControllers.delete(key);
-    const poller = runtime.abortPollers.get(key);
-    if (poller) {
-      clearInterval(poller);
-      runtime.abortPollers.delete(key);
-    }
-    clearBackgroundJobCancellationRequested(key);
-
     // Fire-and-forget notification for user-initiated jobs.
     // Per the recipient policy, system jobs return null on success and emit
     // nothing here. The dynamic import keeps the notifications module out of
@@ -472,15 +391,6 @@ function ensureWorker(runtime: BackgroundJobRuntime) {
     });
   });
   worker.on("failed", (job, err) => {
-    const key = String(job?.id ?? "");
-    runtime.abortControllers.delete(key);
-    const poller = runtime.abortPollers.get(key);
-    if (poller) {
-      clearInterval(poller);
-      runtime.abortPollers.delete(key);
-    }
-    clearBackgroundJobCancellationRequested(key);
-
     // Capture worker failures in Sentry. No-op when SENTRY_DSN is unset;
     // helper has its own try/catch and never throws.
     // Kept dynamic to avoid a new top-level import in background-jobs.
@@ -658,7 +568,7 @@ export async function enqueueBackgroundJob(
     skipWorker?: boolean;
     // When true and a completed/failed job with the same jobId exists, removes
     // it before adding the new entry so BullMQ HSETNX doesn't silently no-op.
-    // Use only with skipWorker:true bootstrap calls (crash-restart dedup).
+    // A job that still waits or runs is kept, so a repeated add stays one job.
     overwriteIfStale?: boolean;
     /**
      * When provided, the ActorContext is serialized onto the job payload under
@@ -693,6 +603,12 @@ export async function enqueueBackgroundJob(
       ? await resolveImplicitActorContext()
       : undefined);
   const payload = attachActorContextToJobData(data, ctx);
+  const dropFinishedJob = async (queue: BackgroundJobRuntime["queue"]) => {
+    if (!options?.overwriteIfStale || !options.jobId) return;
+    const existing = await queue.getJob(options.jobId);
+    const state = await existing?.getState();
+    if (state === "completed" || state === "failed") await existing?.remove();
+  };
   if (options?.skipWorker) {
     // Only create the queue connection (no worker) — used by instrumentation to
     // schedule delayed jobs without resuming stale Redis jobs at startup.
@@ -700,29 +616,23 @@ export async function enqueueBackgroundJob(
     await runtime.waitUntilReady;
     const {
       skipWorker: _,
-      overwriteIfStale,
+      overwriteIfStale: _os,
       actorContext: _ac,
       inheritActorContext: _ih,
       ...jobOpts
     } = options;
-    if (overwriteIfStale && jobOpts.jobId) {
-      const existing = await runtime.queue.getJob(jobOpts.jobId);
-      if (existing) {
-        const state = await existing.getState();
-        if (state === "completed" || state === "failed") {
-          await existing.remove();
-        }
-      }
-    }
+    await dropFinishedJob(runtime.queue);
     const job = await runtime.queue.add(name, payload, jobOpts);
     return String(job.id);
   }
   const {
+    overwriteIfStale: _os,
     actorContext: _ac,
     inheritActorContext: _ih,
     ...jobOpts
   } = options ?? {};
   const runtime = await ensureBackgroundJobRuntime();
+  await dropFinishedJob(runtime.queue);
   const job = await runtime.queue.add(name, payload, jobOpts);
   return String(job.id);
 }
@@ -770,48 +680,24 @@ async function resolveImplicitActorContext(): Promise<ActorContext | undefined> 
   }
 }
 
-export async function isBackgroundJobActive(jobId: string): Promise<boolean> {
-  const normalizedJobId = jobId.trim();
-  if (!normalizedJobId) {
-    return false;
-  }
-  try {
-    const runtime = await ensureBackgroundJobRuntime();
-    const job = await runtime.queue.getJob(normalizedJobId);
-    if (!job) {
-      return false;
-    }
-    const state = await job.getState();
-    return state === "active" || state === "waiting" || state === "delayed" || state === "waiting-children";
-  } catch {
-    return false;
-  }
-}
-
+/** Takes a job that has not started out of the queue. A running job goes on: none listens for a stop. */
 export async function cancelBackgroundJob(jobId: string) {
   const normalizedJobId = jobId.trim();
   if (!normalizedJobId) {
     return false;
   }
 
-  markBackgroundJobCancellationRequested(normalizedJobId);
-
   const runtime = await ensureBackgroundJobRuntime();
-  const controller = runtime.abortControllers.get(normalizedJobId);
-  if (controller) {
-    controller.abort();
-  }
-
   const queuedJob = await runtime.queue.getJob(normalizedJobId);
   if (!queuedJob) {
-    return Boolean(controller);
+    return false;
   }
 
   const state = await queuedJob.getState();
   if (state === "waiting-children") {
-    // Parent is parked waiting for children. BullMQ's job.remove() only cascades
-    // to waiting/delayed children — it does NOT terminate active child jobs.
-    // Explicitly cancel each child so active child workers receive the abort signal.
+    // Parent is parked waiting for children. BullMQ's job.remove() takes the
+    // children that have not started with it, and removes nothing while one runs.
+    // A child that is already running goes on: no job can be stopped mid-run.
     // getDependencies() with no opts returns all processed+unprocessed children in one call.
     let processed: Record<string, unknown> = {};
     let unprocessed: string[] = [];
@@ -827,15 +713,12 @@ export async function cancelBackgroundJob(jobId: string) {
       ...unprocessed,
     ];
     for (const childId of allChildIds) {
-      markBackgroundJobCancellationRequested(childId);
       try {
         const childJob = await runtime.queue.getJob(childId);
         const childState = await childJob?.getState();
         if (childJob && childState !== "active") {
           await childJob.remove().catch(() => undefined);
         }
-        // Active children: cancellation flag above ensures the abort-poll
-        // mechanism signals them; we cannot forcibly terminate an active worker.
       } catch {
         // noop — best effort per child
       }
@@ -843,7 +726,7 @@ export async function cancelBackgroundJob(jobId: string) {
     try {
       await queuedJob.remove();
     } catch {
-      // Removal may fail if children are still active; cancellation flag is set.
+      // Removal may fail if children are still active.
     }
   } else if (state !== "active") {
     try {
@@ -855,54 +738,3 @@ export async function cancelBackgroundJob(jobId: string) {
 
   return true;
 }
-
-export function registerBackgroundJobAbortController(jobId: string, controller: AbortController) {
-  const normalizedJobId = jobId.trim();
-  if (!normalizedJobId) {
-    return;
-  }
-  const runtime = getRuntime();
-  runtime.abortControllers.set(normalizedJobId, controller);
-
-  const existingPoller = runtime.abortPollers.get(normalizedJobId);
-  if (existingPoller) {
-    clearInterval(existingPoller);
-  }
-
-  if (isBackgroundJobCancellationRequested(normalizedJobId)) {
-    controller.abort();
-    return;
-  }
-
-  const poller = setInterval(() => {
-    if (controller.signal.aborted) {
-      clearInterval(poller);
-      runtime.abortPollers.delete(normalizedJobId);
-      return;
-    }
-
-    if (isBackgroundJobCancellationRequested(normalizedJobId)) {
-      controller.abort();
-      clearInterval(poller);
-      runtime.abortPollers.delete(normalizedJobId);
-    }
-  }, BACKGROUND_JOB_ABORT_POLL_INTERVAL_MS);
-
-  runtime.abortPollers.set(normalizedJobId, poller);
-}
-
-export function unregisterBackgroundJobAbortController(jobId: string) {
-  const normalizedJobId = jobId.trim();
-  if (!normalizedJobId) {
-    return;
-  }
-  const runtime = getRuntime();
-  runtime.abortControllers.delete(normalizedJobId);
-  const poller = runtime.abortPollers.get(normalizedJobId);
-  if (poller) {
-    clearInterval(poller);
-    runtime.abortPollers.delete(normalizedJobId);
-  }
-  clearBackgroundJobCancellationRequested(normalizedJobId);
-}
-

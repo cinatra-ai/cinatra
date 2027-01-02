@@ -923,7 +923,7 @@ export async function syncInstalledSkillsToDatabase(options?: { catalogWriteGuar
   const current = readSkillCatalogFromDatabase();
   // Keep the DB-persisted rows this disk scanner cannot produce, under TWO keys:
   //  1. `isCustom` — custom rows, incl. the `github:owner/repo` rich rows from
-  //     installSkillPackageFromGitHub (dropping those forced the skills surface
+  //     installSkillPackageFromRepository (dropping those forced the skills surface
   //     onto the minimal `installed:<slug>` scanner row; the scanner honors the
   //     .cinatra-skill-source.json marker so it never duplicates them);
   //  2. EXTENSION PROVENANCE (cinatra#2398) — rows an extension registrar wrote
@@ -1328,7 +1328,7 @@ export async function upsertSkill(input: {
     // Access-configuration preservation on an existing-skill upsert
     // (cinatra#1416, AC1/AC8) - carry the canonical accessPolicy + projected
     // (level, scope) forward so a metadata/markdown edit never narrows grants.
-    ...resolveUpsertAccessConfig(existingSkill, input.type, isPersonal, input.ownerUserId), ...(input.ownerOnly && !existingSkill ? OWNER_ONLY_SKILL_ACCESS : {}),
+    ...resolveUpsertAccessConfig(existingSkill, input.type, isPersonal, input.ownerUserId), ...(input.ownerOnly && existingSkill?.packageId !== packageId ? OWNER_ONLY_SKILL_ACCESS : {}),
     basedOnSkillId: input.basedOnSkillId ?? existingSkill?.basedOnSkillId,
     basedOnSkillIds: input.basedOnSkillIds ?? existingSkill?.basedOnSkillIds,
     prefillText: input.prefillText ?? existingSkill?.prefillText,
@@ -1391,7 +1391,7 @@ export async function createSkillFromTemplate(input: {
   return upsertSkill({ type: "team", ...input });
 }
 
-const DEFAULT_CUSTOM_SKILL_PACKAGE_ID = "custom:personal-skills";
+export const DEFAULT_CUSTOM_SKILL_PACKAGE_ID = "custom:personal-skills";
 const DEFAULT_CUSTOM_SKILL_PACKAGE_NAME = "Custom Skills";
 
 export async function upsertCustomSkill(input: {
@@ -1411,7 +1411,7 @@ export async function upsertCustomSkill(input: {
    */
   ownerType?: "user" | "team" | "project" | "organization" | "workspace";
   ownerId?: string;
-  createdBy?: string | null; guardWrite?: () => Promise<Array<{ text: string; values?: unknown[] }>>;
+  createdBy?: string | null; ownerOnly?: boolean; guardWrite?: () => Promise<Array<{ text: string; values?: unknown[] }>>;
 }): Promise<PersistedSkill> {
   // Drift guard: when the assignment is user-owned and the legacy
   // catalog `ownerUserId` is also set, both must agree. Catches accidental
@@ -1453,7 +1453,7 @@ export async function upsertCustomSkill(input: {
     description: input.description,
     content: input.content,
     basedOnSkillId: input.basedOnSkillId,
-    basedOnSkillIds: input.basedOnSkillIds, guardWrite: input.guardWrite,
+    basedOnSkillIds: input.basedOnSkillIds, ownerOnly: input.ownerOnly, guardWrite: input.guardWrite,
   }));
 
   // Write the ownership-scoped assignment row.
@@ -1883,9 +1883,7 @@ export async function upsertRepositoryBackedSkillPackage(input: {
    *
    * - GitHub backend: omit → defaults to packageId (`github:owner/repo`),
    *   preserving the established `github:owner/repo:slug` consumer ref shape.
-   * - Verdaccio backend: pass the bare `<scope>/<pkg>` (e.g.
-   *   `@anthropics/skills`) so the catalog ID matches the consumer ref
-   *   (e.g. author-agent's SKILL.md references `@anthropics/skills:skill-creator`)
+   * - Verdaccio backend: pass the bare `<scope>/<pkg>` so the catalog ID matches the consumer ref
    *   without leaking the internal `verdaccio:` row-id prefix.
    *
    * The `packageId` itself remains the row identifier in skill_packages so

@@ -40,13 +40,12 @@ import {
   DropzoneTrigger,
   InfiniteProgress,
   useDropzone,
+  type FileStatus,
 } from "@/components/ui/dropzone";
 import { toast } from "@/lib/cinatra-toast";
 
-import {
-  installSuppliedArchiveAction,
-  readSuppliedUploadConsentPromptAction,
-} from "./supplied-install-actions";
+import type { SuppliedInstallResult } from "./supplied-install-actions";
+import { readSuppliedUploadConsentPromptAction } from "./supplied-install-server-actions";
 import {
   UploadConsentBlock,
   UploadInstallScopePanel,
@@ -55,7 +54,13 @@ import {
   type UploadInstallScopeContext,
 } from "./upload-install-scope-panel";
 import { useSuppliedInstall } from "./upload-replace-dialog";
-import { readZipEntries, resolveSuppliedArchive, bytesToBase64 } from "./upload-archive";
+import {
+  MAX_SUPPLIED_PACKED_BYTES,
+  SUPPLIED_PACKED_TOO_LARGE,
+  SUPPLIED_UPLOAD_OPTIONS_HEADER,
+  readZipEntries,
+  resolveSuppliedArchive,
+} from "./upload-archive";
 
 type SuppliedPreview = {
   kind: string;
@@ -63,7 +68,8 @@ type SuppliedPreview = {
   version: string;
   contentDigest: string;
   fileName: string;
-  zipBase64: string;
+  /** The bytes that were read; they are what the install sends. */
+  archive: ArrayBuffer;
 };
 
 const KIND_LABEL: Record<string, string> = {
@@ -79,6 +85,7 @@ const KIND_LABEL: Record<string, string> = {
  * the same sentences the server produces, because it is the same function.
  */
 async function readSuppliedArchiveFile(file: File): Promise<SuppliedPreview> {
+  if (file.size > MAX_SUPPLIED_PACKED_BYTES) throw new Error(SUPPLIED_PACKED_TOO_LARGE);
   const buf = await file.arrayBuffer();
   const entries = await readZipEntries(buf);
   const resolved = await resolveSuppliedArchive(entries);
@@ -88,8 +95,70 @@ async function readSuppliedArchiveFile(file: File): Promise<SuppliedPreview> {
     version: resolved.version,
     contentDigest: resolved.contentDigest,
     fileName: file.name,
-    zipBase64: bytesToBase64(new Uint8Array(buf)),
+    archive: buf,
   };
+}
+
+/**
+ * Send the ZIP, as it is, to the upload route. The route answers an install with
+ * the same result the other roads answer, and a file over the limit with the
+ * sentence that names it. Any other answer throws, as a failed call does.
+ */
+async function uploadSuppliedArchive(
+  archive: ArrayBuffer,
+  choices: Record<string, unknown>,
+): Promise<SuppliedInstallResult> {
+  const response = await fetch("/api/extensions/upload", {
+    method: "POST",
+    headers: {
+      "content-type": "application/zip",
+      [SUPPLIED_UPLOAD_OPTIONS_HEADER]: encodeURIComponent(JSON.stringify(choices)),
+    },
+    body: archive,
+  });
+  if (!response.ok && response.status !== 413) {
+    throw new Error(`The upload was refused (${response.status}).`);
+  }
+  return (await response.json()) as SuppliedInstallResult;
+}
+
+/**
+ * The row of one chosen file. /design-fixtures draws this same component, so
+ * the row is seen there without choosing a file. It needs a `Dropzone` around it.
+ */
+export function ImportFileRow({ file }: { file: FileStatus<unknown, unknown> }) {
+  return (
+    <DropzoneFileListItem
+      file={file}
+      className="gap-0 rounded-none bg-transparent p-0"
+    >
+      <div data-corner="box" className="soft-panel flex flex-col gap-3 rounded-xl p-4">
+        <div className="flex items-center justify-between gap-4">
+          <div className="flex items-center gap-2 min-w-0">
+            <FileIcon className="h-4 w-4 shrink-0 text-muted-foreground" />
+            <p className="truncate text-sm font-medium text-foreground">{file.fileName}</p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <DropzoneRemoveFile
+              type="button"
+              aria-label="Remove file"
+              className="h-7 w-7 inline-flex items-center justify-center rounded-md hover:bg-muted"
+            >
+              <Trash2Icon className="h-3.5 w-3.5" />
+            </DropzoneRemoveFile>
+          </div>
+        </div>
+        <InfiniteProgress status={file.status} aria-label={file.fileName} />
+        {/* NO inline message here, by the design spec's own rule
+            (Extensions §I.1: "Errors are a toast, never inline"). The
+            drop handler has already sent the refusal to the toast
+            surface; a card that repeats it draws the same sentence twice
+            and puts one of the two copies exactly where the drawing says
+            an error never goes. The card carries the file and its
+            progress — what it IS, not why it failed. */}
+      </div>
+    </DropzoneFileListItem>
+  );
 }
 
 export type ImportAgentFormProps = {
@@ -197,8 +266,7 @@ export function ImportAgentForm({ installScope }: ImportAgentFormProps) {
     install: async (accessTarget, replace) => {
       if (!preview) return null;
       const consent = consentPayload(consentPrompt, consentChecked);
-      return installSuppliedArchiveAction({
-        zipBase64: preview.zipBase64,
+      return uploadSuppliedArchive(preview.archive, {
         expectedContentDigest: preview.contentDigest,
         accessTarget,
         ...(consent ? { anthropicUploadConsent: consent } : {}),
@@ -230,35 +298,7 @@ export function ImportAgentForm({ installScope }: ImportAgentFormProps) {
 
         <DropzoneFileList className="flex flex-col gap-3 mt-2">
           {dropzone.fileStatuses.map((file) => (
-            <DropzoneFileListItem
-              key={file.id}
-              file={file}
-              className="soft-panel flex flex-col gap-3 rounded-card p-4"
-            >
-              <div className="flex items-center justify-between gap-4">
-                <div className="flex items-center gap-2 min-w-0">
-                  <FileIcon className="h-4 w-4 shrink-0 text-muted-foreground" />
-                  <p className="truncate text-sm font-medium text-foreground">{file.fileName}</p>
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  <DropzoneRemoveFile
-                    type="button"
-                    aria-label="Remove file"
-                    className="h-7 w-7 inline-flex items-center justify-center rounded-md hover:bg-muted"
-                  >
-                    <Trash2Icon className="h-3.5 w-3.5" />
-                  </DropzoneRemoveFile>
-                </div>
-              </div>
-              <InfiniteProgress status={file.status} />
-              {/* NO inline message here, by the design spec's own rule
-                  (Extensions §I.1: "Errors are a toast, never inline"). The
-                  drop handler has already sent the refusal to the toast
-                  surface; a card that repeats it draws the same sentence twice
-                  and puts one of the two copies exactly where the drawing says
-                  an error never goes. The card carries the file and its
-                  progress — what it IS, not why it failed. */}
-            </DropzoneFileListItem>
+            <ImportFileRow key={file.id} file={file} />
           ))}
         </DropzoneFileList>
       </Dropzone>

@@ -174,7 +174,7 @@ const producer = vi.hoisted(() => {
       hasApprovalGates: false,
       toolAccess: [],
       ownerOrgId: null,
-      produces: [{ extension: "@cinatra-ai/email-artifacts", objectTypeId: "@cinatra-ai/email:body" }],
+      produces: [{ extension: "@example/letter-artifacts", objectTypeId: "@cinatra-ai/email:body" }],
     },
   };
   const reads: Array<{ packageName: string; packageVersion: string | undefined; configOk: boolean }> = [];
@@ -238,11 +238,11 @@ const RUN_SEND = "run-3089-send";
 const RUN_OLD = "run-3089-old";
 
 /** The pack whose claim wins the body type, and the body type it declares. */
-const EMAIL_EXT = "@cinatra-ai/email-artifacts";
+const EMAIL_EXT = "@example/letter-artifacts";
 const BODY_TYPE = "@cinatra-ai/email:body";
 const RECIPIENT_TYPE = "@cinatra-ai/email:recipient";
 /** A base type a matcher associated with the email pack without retyping it. */
-const BASE_TYPE = "@cinatra-ai/text-artifact:document";
+const BASE_TYPE = "@example/plain-text-artifact:document";
 
 /** Before the cutover (the fan-out moved onto the ledger on 2026-09-28). */
 const BEFORE_CUTOVER = "2026-09-20T10:00:00.000Z";
@@ -1027,9 +1027,9 @@ async function seedAssertion(row: {
 
 async function seedRun(runId: string) {
   await sql(
-    `INSERT INTO ${q(S())}."agent_runs" (id, template_id, org_id, run_by, status, input_params, package_version)
-       VALUES ($1, $2, $3, $4, 'running', '{}', $5)`,
-    [runId, TEMPLATE, ORG, USER, producer.packageVersion],
+    `INSERT INTO ${q(S())}."agent_runs" (id, template_id, org_id, run_by, status, input_params, package_version, obo_ceiling)
+       VALUES ($1, $2, $3, $4, 'running', '{}', $5, $6)`,
+    [runId, TEMPLATE, ORG, USER, producer.packageVersion, JSON.stringify([{ tier: "organization", id: ORG }])],
   );
 }
 
@@ -1081,7 +1081,7 @@ async function seedHistory() {
   // The body an earlier run's producer binding filed through the ledger, over
   // the SAME bytes as the send's first draft: the fan-out's own write of those
   // bytes then reaches a content-addressed resource row that already exists.
-  const ownership = await materializer.resolveRunScopeOwnership({ templateId: TEMPLATE, runId: RUN_OLD, orgId: ORG });
+  const ownership = await materializer.resolveRunScopeOwnership({ runId: RUN_OLD, orgId: ORG });
   const bound = await materializer.writeClaimedArtifact({
     runId: RUN_OLD,
     orgId: ORG,

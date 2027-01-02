@@ -9,6 +9,13 @@
  * the same question twice). An input step that asks for a VALUE the work takes (an
  * address, a sender, a text) is fine: the flow may refuse a bad value before the card.
  *
+ * THE ONE EXCEPTION (cinatra#6472): an outward step that files a drafted agent's proposal after a person's answer. It is
+ * a passthrough step that calls `agent_creation_request_propose`, declares `metadata.cinatra.filesAfterAnswer` (read by
+ * the run's own reader `readFilingAnswer`) and no `publishes: true`. The input step whose own form offers the declared
+ * value in the declared field may decide in front of it: no card follows, and the host itself holds the decision. It
+ * stored the digest of the draft when the run paused, and files only that draft, only after a person gave that answer, and once. Every
+ * other input step in front of the same outward step is judged as before, and so is finding 3 below.
+ *
  * WHAT IT READS (the stated scope of this stage).
  *   - The pinned packs, as the outward tool publishing step check reads them
  *     (`forEachPinnedAgentFlow`, outward-tool-publishing-step-gate.mjs): both extension
@@ -49,6 +56,10 @@
  *      step does nothing but hold the outward step until the person goes on.
  *
  * STATED LIMITS (this stage). Each is a note for the next stage.
+ *   - THE EXCEPTION reads the form's field (an `enum` or a `oneOf` of `const` values) and the
+ *     declaration. Which answer the branch lets through is not read: the host refuses a filing
+ *     after any other answer. A filing step inside an embedded flow counts only against the
+ *     input steps of that flow.
  *   - An input step inside an embedded flow in front of an outward step of the flow
  *     around it is not judged against that step.
  *   - An answer that a model or tool step reads on the way counts as that step's input,
@@ -185,6 +196,15 @@ function declaredOptions(node) {
     .map((e) => e.map(String));
 }
 
+/** Whether `step` files after a person's answer that the form of the input step `node` offers (cinatra#6472). */
+function asksForFiling(product, node, step) {
+  const answer = step?.metadata?.cinatra?.publishes === true ? null : product.readFilingAnswer(step);
+  const properties = readInputSchema(node).properties;
+  if (answer === null || !isPlainObject(properties) || !hasOwn(properties, answer.field)) return false;
+  const field = properties[answer.field];
+  return listOf(field?.enum).includes(answer.value) || listOf(field?.oneOf).some((o) => o?.const === answer.value);
+}
+
 /**
  * Judge one flow's own graph. Returns `[{ input, outward, why }]`, one entry per
  * finding, by the node ids of the flow. `label` names the flow in a scanner error.
@@ -233,7 +253,7 @@ export function judgeFlow(product, flow, outerScopes, outwardIds, label) {
       const leads = (id) => reach([id], next, self).has(step);
       const taken = [...taking].some((id) => id === step || (works(nodes.get(id)) && ahead.has(id) && !outward.has(id) && leads(id)));
       const why = (() => {
-        for (const id of ahead) {
+        for (const id of asksForFiling(product, node, nodes.get(step)) ? [] : ahead) {
           const branch = nodes.get(id);
           if (branch?.component_type !== "BranchingNode" || !taking.has(id)) continue;
           const ways = next.get(id) ?? [];

@@ -216,6 +216,7 @@ async function othersOnARun(row: Record<string, unknown>, starter: string): Prom
         { actorType: "human", source: "ui", userId: id, platformRole: "member" },
         op,
         { platformRole: "member", orgRole: "member", actorOrganizationId: p.org, teamIds: p.teams, projectGrants: grants(p) },
+        async (org) => (org === p.org ? "member" : undefined),
       );
       if (id === starter) {
         await expect(asked, `${starter}: ${op}`).resolves.toBeUndefined();
@@ -269,6 +270,19 @@ describe("an installed agent stores no access setting, and its install scope dec
     expect({ level: row.ownerLevel, id: row.ownerId, setting: row.agentAuthPolicy ?? null }).toEqual({ level, id, setting: null });
     expect(startsWith(row)).toEqual(who);
     expect(await othersOnARun(row, who[0]!)).toEqual([]);
+  });
+
+  it("writes the place chosen for an install, on a new agent and on an installed one (cinatra#7661)", async () => {
+    const installedFor = { level: "team", id: TEAM } as const;
+    const input = { packageName: PKG, orgId: ORG, ownerLevel: "team", ownerId: TEAM, creatorId: "installer" } as const;
+    await installAgentFromPackage({ ...input, installedFor } as never);
+    readTemplate.mockResolvedValue({ id: "tpl", status: "published" });
+    await installAgentFromPackage({ ...input, installedFor } as never);
+    await installAgentFromPackage(input as never);
+    readTemplate.mockResolvedValue(null);
+    const written = updateTemplate.mock.calls.map((call) => (call[1] as { installedFor?: unknown }).installedFor);
+    // An install that names no place leaves the stored one.
+    expect(written).toEqual([installedFor, installedFor, undefined]);
   });
 
   it("derives organization scope from the claimant on an authenticated import", async () => {

@@ -174,7 +174,8 @@ async function seedResponse(
   // It also means a slot read that THREW costs the card the two gate facts (which
   // is the fail-soft this route always had) and none of this one.
   const producedReviewPark = isParkedOnProducedReview(run);
-  const reviewGateRef = reviewSlot.reviewTaskId
+  // After "Allow" the end of the run is drawn, not the review decided before it (cinatra#7954).
+  const reviewGateRef = reviewSlot.reviewTaskId && !("endedAfterAllow" in reviewSlot)
     ? encodeLifecycleGateRef({ runId: run.id, reviewTaskId: reviewSlot.reviewTaskId })
     : null;
 

@@ -22,8 +22,11 @@ export type SecurityContext = {
   readonly teamIds: readonly string[];
   readonly ownerLevel: OwnerLevel;
   readonly accessibleOrgIds: readonly string[];
-  /** Runs the caller may read under the run and agent access settings. */
-  readonly readableRunIds?: readonly string[];
+  /**
+   * Runs the caller may read under the run and agent access settings. Null when
+   * they could not be read: the agent runs data set then answers with an error.
+   */
+  readonly readableRunIds?: readonly string[] | null;
   /**
    * Pre-computed visibility-id lists used by the projects / teams /
    * artifacts cubes to filter rows at the SQL predicate layer via
@@ -49,7 +52,7 @@ export type SecurityContext = {
    * transport boundary: the HTTP cubejs route via `isPlatformAdmin(session)`
    * and the MCP cube tools via a DB role lookup keyed on the actor's userId
    * (the MCP identity chain carries only userId/orgId, never a role).
-   * Optional because cubes other than `llm_usage` never read it.
+   * When omitted, the `organizations` cube requires a current membership.
    */
   readonly isPlatformAdmin?: boolean;
 };

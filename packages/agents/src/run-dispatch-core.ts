@@ -3,7 +3,7 @@ import "server-only";
 import { verifySessionAuthority } from "@/lib/org-write/authority";
 import { enqueueAgentRun, enqueueDepsForTemplate } from "@/lib/agent-run-enqueue";
 import { asActionablePreflightError } from "./actionable-preflight-error";
-import { agentStartRefusalSentence } from "./auth-policy";
+import { agentStartRefusalSentence, agentStartUnreadableSentence } from "./auth-policy";
 import {
   readAgentRunById,
   readAgentTemplateById,
@@ -234,6 +234,8 @@ export async function dispatchRunStartForPrincipal(
     } catch (err) {
       const refusal = agentStartRefusalSentence(err);
       if (refusal) return { ok: false, error: refusal, code: "AGENT_TEMPLATE_SCOPE_DENIED" };
+      const unreadable = agentStartUnreadableSentence(err);
+      if (unreadable) return { ok: false, error: unreadable };
       throw err;
     }
   }
@@ -326,6 +328,8 @@ export async function dispatchRunStartForPrincipal(
   // recommendation is a new execution leg: bind its job to the released park
   // so that retained setup completion cannot swallow it, while retries of
   // this SAME decision still deduplicate. Other starts keep their identity.
+  // A finished job of this decision makes room: a run with a stated time ends it
+  // back at its schedule step (cinatra#7454), and a repeat would find the id used.
   const jobId = livePark?.status === "released"
     ? `run-start-${args.runId}-${livePark.id}`
     : args.runId;
@@ -337,7 +341,7 @@ export async function dispatchRunStartForPrincipal(
       { runId: args.runId },
       // cinatra#1056 connector edges + cinatra#1062 LLM-provider package identity,
       // projected so the run-start connector + LLM-provider preflights both fire.
-      { jobId, ...enqueueDepsForTemplate(template) },
+      { jobId, ...(livePark?.status === "released" ? { overwriteIfStale: true } : {}), ...enqueueDepsForTemplate(template) },
     );
   } catch (err) {
     // Compensation: undo the queued transition. We use the conditional

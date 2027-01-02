@@ -1,18 +1,26 @@
+import { FormActions } from "@/components/form-actions";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { loggingFieldName, shownLogsField } from "@/lib/development-logging-field";
+
+/** One row of the form. `id` is the name its checkbox posts under (`<id>LoggingEnabled`). */
+export type DevelopmentLoggingRow = {
+  id: string;
+  label: string;
+  description: string;
+  enabled: boolean;
+  directory: string;
+};
 
 type DevelopmentLoggingSettingsPanelProps = {
-  providers: Array<{
-    id: "openai" | "anthropic" | "apollo" | "gemini" | "wordpress" | "linkedin" | "mcpServer" | "mcpClient";
-    label: string;
-    description: string;
-    enabled: boolean;
-    directory: string;
-  }>;
+  providers: DevelopmentLoggingRow[];
   action: (formData: FormData) => void | Promise<void>;
   clearAction: (formData: FormData) => void | Promise<void>;
 };
+
+const CLEAR_FORM_ID = "clear-log-entries";
 
 export function DevelopmentLoggingSettingsPanel({
   providers,
@@ -33,8 +41,11 @@ export function DevelopmentLoggingSettingsPanel({
       <form action={action} className="mt-6 flex flex-col gap-4">
         {providers.map((provider) => (
           <Label key={provider.id} className="flex items-start gap-3 rounded-control border border-line bg-surface-strong px-4 py-4">
+            <Input type="hidden" name={shownLogsField(provider.enabled)} value={provider.id} />
+            {/* The key: a box takes a new setting, also after somebody changed it. */}
             <Checkbox
-              name={`${provider.id}LoggingEnabled`}
+              key={String(provider.enabled)}
+              name={loggingFieldName(provider.id)}
               defaultChecked={provider.enabled}
               className="mt-1"
             />
@@ -48,17 +59,15 @@ export function DevelopmentLoggingSettingsPanel({
           </Label>
         ))}
 
-        <div className="flex flex-wrap gap-3">
-          <Button type="submit">Save logging administration</Button>
-          <Button
-            variant="destructive"
-            formAction={clearAction}
-            formNoValidate
-          >
+        <FormActions main={<Button type="submit">Save logging administration</Button>}>
+          {/* The button belongs to the form below. In this form it would be the
+              first submit button, which is the default button of the form. */}
+          <Button type="submit" form={CLEAR_FORM_ID} variant="destructive">
             Delete all log entries
           </Button>
-        </div>
+        </FormActions>
       </form>
+      <form id={CLEAR_FORM_ID} action={clearAction} className="hidden" />
     </section>
   );
 }

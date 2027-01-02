@@ -133,7 +133,7 @@ import {
 import { buildProducedEventInsertOp } from "@/lib/lifecycle/lifecycle-emit";
 import { artifactMaterializationLedgerSchemaQueries } from "@/lib/artifact-claim-schema";
 
-const EXT = "@cinatra-ai/email-artifacts";
+const EXT = "@example/letter-artifacts";
 const BODY_TYPE = "@cinatra-ai/email:body";
 const sha256 = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
 type Outcome = Awaited<ReturnType<typeof materializeFanoutMessageRevision>>;
@@ -176,8 +176,7 @@ beforeEach(() => {
   ]);
   poolQueryMock.mockImplementation(async (text: string) => {
     if (text.includes("SELECT template_id")) return { rows: [{ template_id: "tpl-1" }] };
-    if (text.includes("owner_level")) return { rows: [{ owner_level: "organization", owner_id: "org-a" }] };
-    if (text.includes("project_id")) return { rows: [{ project_id: null }] };
+    if (text.includes("obo_ceiling")) return { rows: [{ obo_ceiling: '[{"tier":"organization","id":"org-a"}]' }] };
     return { rows: [] };
   });
   resolveBoundArtifactTargetMock.mockResolvedValue({

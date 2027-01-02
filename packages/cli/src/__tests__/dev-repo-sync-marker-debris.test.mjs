@@ -64,7 +64,7 @@ const writeStrayMarker = (dest) =>
   writeFileSync(markerPath(dest), `{"oasSha256":"deadbeef"}\n`);
 
 const base = (origin, dest) => ({
-  pkgName: "@cinatra-ai/apollo-prospecting-agent",
+  pkgName: "@example/prospect-search-agent",
   url: origin,
   branch: "main",
   dest,

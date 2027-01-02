@@ -25,10 +25,10 @@ import "server-only";
 // about whether they may still act on it; that is re-resolved on every call and
 // again at Confirm.
 //
-// ABSENT SWALLOWS EVERYTHING, exactly as S1's resolver does. A malformed ref, a
-// proposal minted for someone else, a template that has since vanished, a store
-// that threw — all answer `absent`, and an `absent` card draws no DOM at all,
-// so the surface cannot be used to probe what exists.
+// A malformed ref, a proposal minted for someone else, a template that has since
+// vanished — all answer `absent`, and an `absent` card draws no DOM at all, so
+// the surface cannot be used to probe what exists. A store that threw is no
+// answer: it reaches the route, so an open card stays (cinatra#6981).
 // ---------------------------------------------------------------------------
 
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
@@ -174,7 +174,7 @@ export const ABSENT_PROPOSAL_CARD: TriggerScheduleProposalCard = {
 };
 
 /**
- * Resolve one proposal card for one reader. NEVER throws.
+ * Resolve one proposal card for one reader. Throws only when a read fails.
  *
  * The reader's identity comes from the CALLER's live session, never from the
  * ref: the token is bound to a (user, org) pair, and this call answers `absent`
@@ -233,8 +233,8 @@ export async function resolveTriggerScheduleProposalCard(params: {
     // — the scheduler form with its rows editable and Confirm".
     //
     // THE ROWS ARE THE SCHEDULE MOMENT'S DEFAULT, APPLIED, through the ONE
-    // decision the run page's scheduling step opens on. Nothing was stated in
-    // this conversation — the run reached the moment on its own — so the answer
+    // decision the run page's scheduling step opens on. The time the person stated
+    // at the start is the chosen row (cinatra#7454); without one the answer
     // is the default row, and a refusal ("nobody is present for this run") draws
     // no card rather than an invented selection.
     //
@@ -243,7 +243,7 @@ export async function resolveTriggerScheduleProposalCard(params: {
     // every reader the run's own access control refuses, so a drawn body always
     // has a reader in front of it who may see this run.
     if (resolved.phase === "run_pending") {
-      const waitingRows = scheduleScreenSelection({ humanPresent: true });
+      const waitingRows = scheduleScreenSelection({ humanPresent: true, statedSchedule: resolved.statedSchedule });
       if (waitingRows === null) return ABSENT_PROPOSAL_CARD;
       const state: LifecycleCardState = resolved.canConfirm
         ? { state: "pending", canDecide: true, canComment: false }
@@ -493,9 +493,10 @@ export async function resolveTriggerScheduleProposalCard(params: {
       firedOnce: resolved.firedOnce,
       durationCopy: resolved.durationCopy,
     };
-  } catch {
-    // A store/transport failure must not become an existence signal either.
-    return ABSENT_PROPOSAL_CARD;
+  } catch (err) {
+    // The route answers 503 with one text for every reader.
+    console.warn("[schedule-card] could not read a schedule card:", err);
+    throw err;
   }
 }
 
@@ -843,7 +844,7 @@ async function confirmScheduleForWaitingRun(params: {
   }
   const rows =
     params.schedule === undefined
-      ? scheduleScreenSelection({ humanPresent: true })
+      ? scheduleScreenSelection({ humanPresent: true, statedSchedule: resolved.statedSchedule })
       : (() => {
           const parsed = proposedScheduleSchema.safeParse(params.schedule);
           return parsed.success ? parsed.data : null;

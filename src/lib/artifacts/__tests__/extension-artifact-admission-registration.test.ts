@@ -8,7 +8,7 @@
  * type comes from the type's registration, never from its name."
  *
  * Five shipped artifact packages register types whose id namespace is not their
- * package name (`@cinatra-ai/linkedin-artifacts` registers
+ * package name (`@example/social-note-artifacts` registers
  * `@cinatra-ai/linkedin:post-draft`, the email artifacts register four
  * `@cinatra-ai/email:*` types, and so on), so a split of the id at its last colon
  * names a package that does not exist and refuses the declaring caller.
@@ -25,13 +25,13 @@ import {
 } from "@/lib/artifacts/extension-artifact-admission";
 
 const ORG = "org-3597";
-const CALLER = "@cinatra-ai/blog-linkedin-publish-agent";
+const CALLER = "@example/note-publish-agent";
 
-const LINKEDIN_PKG = "@cinatra-ai/linkedin-artifacts";
+const LINKEDIN_PKG = "@example/social-note-artifacts";
 const LINKEDIN_TYPE = "@cinatra-ai/linkedin:post-draft";
-const EMAIL_PKG = "@cinatra-ai/email-artifacts";
+const EMAIL_PKG = "@example/letter-artifacts";
 const EMAIL_TYPE = "@cinatra-ai/email:body";
-const OTHER_PKG = "@cinatra-ai/brand-voice-artifact";
+const OTHER_PKG = "@example/house-style-artifact";
 /** A live competitor for EMAIL_TYPE at the weaker (platform) precedence rank. */
 const PLATFORM_RANK_PKG = "@cinatra-ai/platform-email-artifacts";
 /** A live claimant for EMAIL_TYPE in an organisation outside this run's chain. */

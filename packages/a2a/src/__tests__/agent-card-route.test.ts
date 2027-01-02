@@ -184,7 +184,7 @@ describe("agent-card-route (GET /.well-known/agent.json)", () => {
 
   it("Test 5 (hitlScreens passthrough): template hitlScreens flow into skill.hitlScreens verbatim", () => {
     const template = makeTemplate({
-      hitlScreens: ["@cinatra-ai/email-delivery-agent:send-confirmation"],
+      hitlScreens: ["@example/letter-delivery-agent:send-confirmation"],
     });
 
     const card = buildAgentCard({
@@ -194,7 +194,7 @@ describe("agent-card-route (GET /.well-known/agent.json)", () => {
     });
 
     expect(card.skills[0].hitlScreens).toEqual([
-      { id: "@cinatra-ai/email-delivery-agent:send-confirmation", schema: {} },
+      { id: "@example/letter-delivery-agent:send-confirmation", schema: {} },
     ]);
   });
 

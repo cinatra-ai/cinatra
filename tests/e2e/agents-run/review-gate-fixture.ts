@@ -142,9 +142,17 @@ export async function seedMarkedReviewGateRun(input: {
     c.query(
       `INSERT INTO ${SCHEMA}.agent_runs
          (id, template_id, run_by, status, input_params, source_type,
-          package_version, ag_ui_enabled, org_id)
-       VALUES ($1, $2, $3, 'queued', $4, 'agent_builder', $5, true, $6)`,
-      [runId, templateId, input.userId, JSON.stringify(inputParams), packageVersion, input.orgId],
+          package_version, ag_ui_enabled, org_id, obo_ceiling)
+       VALUES ($1, $2, $3, 'queued', $4, 'agent_builder', $5, true, $6, $7)`,
+      [
+        runId,
+        templateId,
+        input.userId,
+        JSON.stringify(inputParams),
+        packageVersion,
+        input.orgId,
+        JSON.stringify([{ tier: "organization", id: input.orgId }]),
+      ],
     ),
   );
 

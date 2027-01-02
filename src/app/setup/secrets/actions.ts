@@ -13,6 +13,14 @@ import { redirect } from "next/navigation";
 import { requireActorContext } from "@/lib/auth-session";
 import { isOrgAdmin } from "@/lib/connector-policy";
 import { getConnectionServiceSetupProvider } from "@/lib/connection-service-setup";
+import type { SetupErrorCode } from "../setup-flash";
+
+/** Why a provider stored nothing: the `code` of the error its save throws, and what the step then says. */
+const REFUSALS = new Map<unknown, SetupErrorCode>([
+  ["secret-key-rejected", "connection-service-key-refused"],
+  ["unreachable", "connection-service-unreachable"],
+  ["service-unavailable", "connection-service-failed"],
+]);
 
 export async function saveConnectionServiceSetupAction(formData: FormData): Promise<void> {
   const actor = await requireActorContext();
@@ -23,6 +31,13 @@ export async function saveConnectionServiceSetupAction(formData: FormData): Prom
   if (!provider) {
     throw new Error("No installed connector provides the connection service setup.");
   }
-  await provider.save(formData);
+  try {
+    await provider.save(formData);
+  } catch (error) {
+    const refusal = REFUSALS.get((error as { code?: unknown } | null)?.code);
+    if (!refusal) throw error;
+    // `stay`: with an earlier key still saved, the step would otherwise lead on to the next one.
+    redirect(`/setup/secrets?stay=1&error=${refusal}`);
+  }
   redirect("/setup");
 }

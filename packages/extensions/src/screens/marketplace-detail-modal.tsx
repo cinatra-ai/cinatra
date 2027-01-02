@@ -28,7 +28,7 @@
 // affordances live on the browse card and the Installed-extensions page only.
 // ---------------------------------------------------------------------------
 
-import { useCallback, useEffect, useRef, useState, type ReactElement } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
 import Link from "next/link";
 import { formatDistanceToNow } from "date-fns";
 import { XIcon, Star, Check, FileX, Loader2 } from "lucide-react";
@@ -68,8 +68,11 @@ import {
 } from "@/lib/marketplace-detail-view";
 import { getPublicMarketplaceDetailAction } from "@/lib/marketplace-detail-actions";
 import { isRedirectError } from "./is-redirect-error";
+import { licenseLinkParts } from "../../check/src/license-entry.mjs";
+import { VendorTextLink } from "./vendor-text-link";
 import { MarketplaceModalByline } from "./marketplace-modal-byline";
-import type { MarketplaceCardData } from "./marketplace-card-model";
+import { safeManifestLogoSrc, type MarketplaceCardData } from "./marketplace-card-model";
+import { ExtensionNameLetter } from "@cinatra-ai/sdk-ui/icons";
 
 type LoadStatus = "idle" | "loading" | "loaded" | "notfound" | "error";
 
@@ -102,6 +105,8 @@ export interface MarketplaceDetailModalProps {
    * production callers never pass it.
    */
   loadDetail?: (packageName: string) => Promise<MarketplaceDetailLoadResult>;
+  /** The tab that the window opens on. Only a sample page sets it; production callers never pass it. */
+  defaultTab?: "details" | "reviews" | "changelog";
   /**
    * Entry-point trigger override (cinatra#948): the Installed extensions page
    * renders the §VI link-style "More details"; the browse card keeps the
@@ -140,6 +145,7 @@ export function MarketplaceDetailModal({
   card,
   defaultOpen = false,
   loadDetail = getPublicMarketplaceDetailAction,
+  defaultTab = "details",
   trigger,
   initialLoad,
   linkTrigger,
@@ -316,7 +322,7 @@ export function MarketplaceDetailModal({
               onRetry={pinned ? undefined : () => void load()}
             />
           ) : detail ? (
-            <ModalBody card={card} detail={detail} />
+            <ModalBody card={card} detail={detail} defaultTab={defaultTab} />
           ) : null}
         </div>
         {/* cinatra#2406 (owner ruling): no footer renders here — the modal is
@@ -361,11 +367,25 @@ function ModalMessage({
   );
 }
 
-function ModalBody({ card, detail }: { card: MarketplaceCardData; detail: MarketplaceDetailView }) {
+function ModalBody({
+  card,
+  detail,
+  defaultTab,
+}: {
+  card: MarketplaceCardData;
+  detail: MarketplaceDetailView;
+  defaultTab: NonNullable<MarketplaceDetailModalProps["defaultTab"]>;
+}) {
   // detail.iconUrl is scheme-guarded at the projection, but the card fallbacks
   // (iconUrl / vendorLogoUrl) come from the browse card model and are NOT
-  // scheme-checked — guard the resolved URL so only an http(s) src reaches <img>.
-  const iconUrl = safeHttpUrl(detail.iconUrl ?? card.iconUrl ?? card.vendorLogoUrl);
+  // scheme-checked — guard each one, so only an http(s) src reaches <img> and a bad
+  // address gives way to the next picture.
+  // The logo the extension declares comes first, as on its card.
+  const iconUrl =
+    safeManifestLogoSrc(card.manifestLogoUrl) ??
+    safeHttpUrl(detail.iconUrl) ??
+    safeHttpUrl(card.iconUrl) ??
+    safeHttpUrl(card.vendorLogoUrl);
   // §V: the tab count is the extension's TOTAL review count (the drawing
   // shows "Reviews (128)" over a sample of rows) — the same source as the
   // "{n} reviews for {name}" heading, never the fetched-row count.
@@ -376,7 +396,7 @@ function ModalBody({ card, detail }: { card: MarketplaceCardData; detail: Market
     <div className="flex flex-col gap-5">
       <ModalHero card={card} detail={detail} iconUrl={iconUrl} />
 
-      <Tabs defaultValue="details" className="gap-5.5">
+      <Tabs defaultValue={defaultTab} className="gap-5.5">
         {/* §V tab row: the three tabs beside the etched paired-line rule that
             fills the remaining width (grid auto/1fr, rule at the baseline). */}
         <div className="grid grid-cols-[auto_1fr] items-end gap-4.5">
@@ -457,9 +477,11 @@ function ModalHero({
   return (
     // 0.5.0 §II hero row: 18px gap, the name + byline block CENTRED vertically
     // against the square logo; the price stays pinned to the top (self-start).
-    <div data-slot="marketplace-modal-hero" className="flex items-center gap-4.5">
+    <div data-slot="marketplace-modal-hero" className="flex flex-wrap items-center gap-4.5 sm:flex-nowrap">
       {/* §V logo tile: 64×64, radius 15, white surface, hairline + soft
-          shadow, the 34px kind emblem in the extension's stable accent. */}
+          shadow. A logo of any shape is drawn whole and centred at 34px; without
+          one the tile shows the first letter of the name in the extension's
+          stable accent (cinatra#4517, §I.2). */}
       <div
         data-slot="marketplace-modal-tile"
         className="flex size-16 shrink-0 items-center justify-center overflow-hidden rounded-[15px] border border-line bg-surface-strong shadow-sm"
@@ -467,9 +489,13 @@ function ModalHero({
       >
         {iconUrl ? (
           // eslint-disable-next-line @next/next/no-img-element -- sanitized hosted raster URL from the marketplace card model.
-          <img src={iconUrl} alt="" className="size-full object-cover" />
+          <img src={iconUrl} alt="" className="size-8.5 object-contain" />
         ) : (
-          extensionKindEmblem(card.kindSlug, "size-8.5")
+          <ExtensionNameLetter
+            name={card.displayName || detail.displayName}
+            tile="detail"
+            fallback={extensionKindEmblem(card.kindSlug, "size-8.5")}
+          />
         )}
       </div>
       <div className="flex min-w-0 flex-1 flex-col gap-2">
@@ -500,10 +526,16 @@ function ModalHero({
           packageName={detail.packageName}
         />
       </div>
-      {/* 0.5.0 §II price: pinned to the TOP of the centred header (self-start +
-          4px top pad) even though the name/byline block centres against the logo. */}
+      {/* Price line, extensions page section II.1: top right, 16px, weight 500.
+          Pinned to the TOP of the centred header (self-start + 4px top pad)
+          even though the name/byline block centres against the logo. The retro
+          pack keeps 14px bold (retro.css). Below sm the header wraps and the
+          price takes a line of its own, so it never squeezes the name. */}
       {detail.cost && (
-        <div className="shrink-0 self-start pt-1 text-sm font-bold text-foreground">
+        <div
+          data-slot="marketplace-modal-price"
+          className="w-full shrink-0 self-start pt-1 text-base font-medium text-foreground sm:w-auto"
+        >
           {detail.cost}
         </div>
       )}
@@ -547,6 +579,21 @@ function DetailsTab({ detail }: { detail: MarketplaceDetailView }) {
           value={detail.compatibleUpTo ? `Cinatra v${detail.compatibleUpTo}` : "—"}
           divider
         />
+        {detail.license && <SpecRow label="License" value={<LicenseValue license={detail.license} url={detail.licenseUrl} />} divider />}
+        {detail.termsUrl && (
+          <SpecRow
+            label="Terms of service"
+            value={<VendorTextLink href={detail.termsUrl} label="View terms of service">View</VendorTextLink>}
+            divider
+          />
+        )}
+        {detail.privacyUrl && (
+          <SpecRow
+            label="Privacy policy"
+            value={<VendorTextLink href={detail.privacyUrl} label="View privacy policy">View</VendorTextLink>}
+            divider
+          />
+        )}
         <SpecRow label="Installations" value={installs ?? "—"} />
         {detail.dependencies.length > 0 && (
           <DependenciesSection dependencies={detail.dependencies} />
@@ -689,13 +736,32 @@ function ChangelogEntryRow({
  * vertical padding, a hairline divider between rows (`divider`) — the last
  * row before Dependencies drops it.
  */
-function SpecRow({ label, value, divider }: { label: string; value: string; divider?: boolean }) {
+function SpecRow({ label, value, divider }: { label: string; value: ReactNode; divider?: boolean }) {
   return (
     <div className={cn("py-2.75", divider && "border-b border-line")}>
       <dt className="text-sm font-bold text-foreground">{label}</dt>
       {/* §V: 3px between label and value. */}
-      <dd className="mt-0.75 font-mono text-xs text-muted-foreground">{value}</dd>
+      <dd className="mt-0.75 font-mono text-xs wrap-anywhere text-muted-foreground">{value}</dd>
     </div>
+  );
+}
+
+/**
+ * The declared license; a listed SPDX identifier links to its text. A license
+ * without such a link is linked as a whole to the vendor's own text, if the
+ * marketplace gives its address.
+ */
+function LicenseValue({ license, url }: { license: string; url?: string | null }) {
+  const parts = licenseLinkParts(license);
+  if (url && !parts.some((part) => part.href)) return <VendorTextLink href={url}>{license}</VendorTextLink>;
+  return parts.map(({ text, href }, index) =>
+    href ? (
+      <VendorTextLink key={index} href={href}>
+        {text}
+      </VendorTextLink>
+    ) : (
+      text
+    ),
   );
 }
 
@@ -723,13 +789,16 @@ function ReviewsTab({ detail }: { detail: MarketplaceDetailView }) {
         )}
       </div>
       {/* §V rating summary: italic-800 average beside the star row, then the
-          5→1 histogram (amber fills on the muted track). */}
+          5→1 histogram (grey fills on the muted track). */}
       <div className="w-full shrink-0 md:w-[210px]">
         <h3 className="mb-3.5 text-base font-bold text-foreground">Rating summary</h3>
         <div className="flex items-center gap-4">
           {/* §V average numeral: Archivo italic 800 40px ink at line-height 1
               — the named `text-rating-average` token (globals.css @theme). */}
-          <span className="font-display text-rating-average font-extrabold italic text-foreground">
+          <span
+            data-slot="marketplace-rating-average"
+            className="font-display text-rating-average font-extrabold italic text-muted-foreground"
+          >
             {ratingSummary.average.toFixed(1)}
           </span>
           <span>
@@ -801,7 +870,7 @@ function ReviewItem({ review, isLast }: { review: MarketplaceDetailReview; isLas
 }
 
 /**
- * §V rating-summary average stars — a fractional amber fill over the muted
+ * §V rating-summary average stars — a fractional grey fill over the muted
  * base row (the drawing overlays the filled stars clipped to `average/5`,
  * e.g. a 4.7 average fills 94%), never a rounded whole-star count.
  */
@@ -833,7 +902,7 @@ function AverageStarRow({ average }: { average: number }) {
   );
 }
 
-/** §V star row — amber filled stars on the warm-grey empty tone. */
+/** §V star row — grey filled stars on the paler empty tone. */
 function StarRow({
   filled,
   className,

@@ -4,49 +4,27 @@
  */
 import type { McpToolMarkings } from "@cinatra-ai/mcp-server";
 import { z } from "zod";
-import { AGENT_RUN_GET_MAX_WAIT_MS, AGENT_RUN_GET_MIN_WAIT_MS, RUN_START_REPLY_RULE } from "../run-status";
+import { AGENT_RUN_GET_MAX_WAIT_MS, AGENT_RUN_GET_MIN_WAIT_MS, RUN_START_REPLY_RULE, STATED_SCHEDULE_RULE } from "../run-status";
 import { AGENT_RUN_TIMEOUT_MAX_SECONDS } from "../wayflow-url";
 import { AGENT_RUN_START_KEY_GRAMMAR, AGENT_RUN_START_KEY_RE } from "../run-status";
+import { proposedScheduleSchema } from "@cinatra-ai/agent-ui-protocol/renderable-views/trigger-schedule-proposal-view";
 import { AgentApprovalAccessTargetSchema } from "../auth-policy-types";
 
 /**
  * One tool's registration data. `outward: {}` states that the tool acts outward
  * on a person's behalf (it publishes, or answers a person's pending gate): on an
  * agent run's frame it is served only with the person's recorded decision
- * (src/lib/authz/mcp-boundary.ts). The registry hands it to the registration.
+ * (src/lib/authz/mcp-boundary.ts); `outward: "none"` states that it does not
+ * (cinatra#6423). The registry hands either to the registration.
  * `annotations`: the five markings by what the handler does (scripts/audit/tool-markings-gate.md).
  */
-export type ToolMeta = { description: string; inputSchema: z.ZodTypeAny; outward?: Record<string, never>; annotations?: McpToolMarkings };
+export type ToolMeta = { description: string; inputSchema: z.ZodTypeAny; outward?: Record<string, never> | "none"; annotations?: McpToolMarkings };
 
 export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
-  "agent_compile": {
-    description: "Compile a natural language workflow description into a structured agent definition using available MCP tools.",
-    inputSchema: z.object({
-      sourceNl: z.string().describe("Natural language description of the workflow to compile."),
-      executionProvider: z.enum(["wayflow"]).optional().describe("Execution backend. Only 'wayflow' is accepted because LangGraph is retired. Defaults to 'wayflow'."),
-    }),
-    // Saves nothing: the model's usage record and the audit entry of a server
-    // connection are records of the call itself.
-    annotations: { title: "Compile an agent definition", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
-  },
-  "agent_save": {
-    description: "Save a compiled agent definition as a reusable template with a version snapshot.",
-    inputSchema: z.object({
-      name: z.string().describe("Human-readable name for the agent template."),
-      description: z.string().optional().describe("Optional description of what this agent does."),
-      sourceNl: z.string().describe("Original natural language description."),
-      compiledPlan: z.string().optional().describe("JSON string of the compiled CompiledStep[] array. Omit or pass '[]' when not applicable."),
-      inputSchema: z.string().describe("JSON string of the JSON Schema for workflow inputs."),
-      outputSchema: z.string().optional().describe("JSON string of the JSON Schema for workflow outputs."),
-      approvalPolicy: z.string().optional().describe("JSON string of the approval policy for steps."),
-      taskSpec: z.string().optional().describe("Free-form task specification string returned by agent_compile."),
-      type: z.enum(["leaf", "proxy", "orchestrator", "parallel", "supervisor", "iterative", "flow", "node"]).optional().describe("Agent type classification. 'leaf' = executes steps directly (default); 'proxy' = installed external agent package; 'orchestrator' = multi-agent coordinator composed of sub-agents. 'parallel' = fan-out/map-reduce; 'supervisor' = LLM supervisor loop; 'iterative' = refinement loop. 'flow' = WayFlow multi-step orchestrator (OAS 26.1.0+). 'node' = WayFlow single-step node. Defaults to 'leaf'."),
-    }),
-    annotations: { title: "Save an agent template", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-  },
   "agent_run": {
     description:
       "Run an installed Cinatra agent. **Use this as the FIRST ACTION when the user explicitly asks to use, run, invoke, call, or dispatch an agent, or when the user names an agent package (the canonical scoped form looks like '@cinatra-ai/<slug>-agent').** Prefer `packageName`; do NOT call `agent_list` first when the packageName is already present in the prompt. Use `templateId` only when a prior tool result returned a UUID. Exactly one of `packageName` or `templateId` is required; passing both returns `Pass exactly one of templateId or packageName to agent_run.`. When passing `packageName` with a vendor scope that EXACTLY matches this instance's operator-vendor namespace (e.g. `@<your-instance-namespace>/<slug>`), the resolver auto-aliases to the canonical `@cinatra-ai/<slug>` so in-repo agents are reachable regardless of which scope a chat assistant scraped from Verdaccio. Arbitrary third-party scopes are NOT collapsed — `@somevendor/foo` returns `Template not found`. In the source-authoring pipeline this is also the final step: after `agent_source_write` → `agent_source_validate` → `agent_source_compile` → `agent_source_publish`, call `agent_run` to execute the published agent. Returns `{ runId, status, message }` on success — the run is async (BullMQ) — or a structured rejection like `{ code: 'WAYFLOW_AGENT_NOT_REGISTERED' | 'WAYFLOW_NOT_CONFIGURED', error, ... }` when a preflight check rejects dispatch. " +
+      "In a conversation with a person: " + STATED_SCHEDULE_RULE +
       RUN_START_REPLY_RULE,
     inputSchema: z.object({
       templateId: z.string().optional().describe("UUID of the agent template to run. Use only when a prior tool result returned it. Otherwise prefer `packageName`."),
@@ -55,7 +33,8 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
       contextItems: z.array(z.object({ slotId: z.string().min(1), artifactId: z.string().min(1) })).max(50).optional().describe("Stored items to use in the agent's context slots (agent_get lists contextSlots with what each takes). The context card opens with them ticked; the person can change them. Use it for an attached or library item the person points to. When the agent has no slot that takes it, say so and name what the agent takes, and do not put the item's text into another input. When it is unclear which slot is meant, ask."),
       timeoutSeconds: z.number().int().min(1).max(AGENT_RUN_TIMEOUT_MAX_SECONDS).optional().describe(`Optional server-side timeout in seconds. The run self-terminates with a 'timed_out' error state if execution exceeds this limit. Max ${AGENT_RUN_TIMEOUT_MAX_SECONDS}s (24h) — aligned with the WayFlow ApiNode + A2A batch-LLM SLA. Omit for no timeout (default behavior).`),
       idempotencyKey: z.string().regex(AGENT_RUN_START_KEY_RE).optional().describe(`Optional key that makes this start happen at most once: a later agent_run with the same key from the same caller in the same organization starts nothing and returns the first run (with alreadyStarted: true). A first run still queued is put in the queue again; when that is not possible now, the answer says so with requeued: false and the reason. That holds when the first run failed or had other inputs too; pass a new key to start again. Use a stable key per piece of work, for example a task id. ${AGENT_RUN_START_KEY_GRAMMAR}. Omit to start a new run every time.`),
-      startAt: z.string().optional().describe("Optional later start: one exact instant, ISO with offset, for example 2027-03-01T09:00:00Z. At most three digits for the fraction of a second. The run waits and starts at that time; a time that is over or less than a second away is refused. With an idempotencyKey that already names a run, nothing is started or changed: the answer states what is stored for that run, and is an error unless that run waits for the same time with the same inputs and timeout. A run of another project or scope is not described. Omit to start now."),
+      schedule: proposedScheduleSchema.optional().describe("The later or repeating time a person stated in this conversation. It sets nothing until they confirm the schedule card. With an idempotencyKey that already names a run it is not taken: that run stays as it is. Refused when no person is present: use startAt there."),
+      startAt: z.string().optional().describe("Only without a person present; in a conversation use schedule. Optional later start: one exact instant, ISO with offset, for example 2027-03-01T09:00:00Z. At most three digits for the fraction of a second. The run waits and starts at that time; a time that is over or less than a second away is refused. With an idempotencyKey that already names a run, nothing is started or changed: the answer states what is stored for that run, and is an error unless that run waits for the same time with the same inputs and timeout. A run of another project or scope is not described. Omit to start now."),
     }),
     annotations: { title: "Run an agent", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   },
@@ -210,14 +189,6 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
     }),
     annotations: { title: "Delete an agent template", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   },
-  "agent_template_duplicate": {
-    description: "Duplicate an existing agent template. Creates a new draft copy with the same taskSpec, compiledPlan, and schemas. Optionally provide a new name; defaults to 'Copy of <original name>'.",
-    inputSchema: z.object({
-      templateId: z.string().describe("ID of the template to duplicate."),
-      name: z.string().optional().describe("Name for the new copy. Defaults to 'Copy of <original name>'."),
-    }),
-    annotations: { title: "Duplicate an agent template", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-  },
   "agent_update": {
     description: "Update fields of a saved agent template in place (name, description, taskSpec, sourceNl, status, inputSchema, approvalPolicy, type, executionProvider, agentDependencies). executionProvider only accepts 'wayflow'.",
     inputSchema: z.object({
@@ -250,7 +221,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
     annotations: { title: "Export an agent package", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   "agent_import": {
-    description: "Import an agent template from a ZIP archive created by agent_export. When the archive carries a package.json whose name matches an existing template's packageName, that template is updated in place (upsert); otherwise a new template is created with a fresh ID (the original OAS Flow id is preserved inside cinatra/oas.json for provenance). Newly created templates start in 'draft' status.",
+    description: "Import an agent template from a ZIP archive created by agent_export. The archive must carry a package.json with a scoped package name of the form @vendor/slug (an agent is always a package); an archive without one is refused and nothing is written. When the package.json name matches an existing template's packageName, that template is updated in place (upsert); otherwise a new template is created with a fresh ID (the original OAS Flow id is preserved inside cinatra/oas.json for provenance). Newly created templates start in 'draft' status. An archive whose package is installed is refused and nothing changes. The answer's check lists what the common extension check finds in the archive, the required dependencies that are not installed and whether the package's SDK version statement admits this host; none of these refuses the import. state 'incomplete' means that the check ended before the rules about the package, and 'could-not-run' that the archive was not checked; neither means that it is clean.",
     inputSchema: z.object({
       zipBase64: z.string().describe("Base64-encoded ZIP archive produced by agent_export."),
       name: z.string().optional().describe("Override the agent name on import. If omitted, the original name from the archive is used."),
@@ -259,11 +230,19 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
   },
   "agent_registry_publish": {
     outward: {},
-    description: "Publish an agent template to Verdaccio as an installable Cinatra agent package. Requires a user-supplied semver and returns packageName, packageVersion, registryUrl, published/alreadyPublished flags, plus detailPath — the canonical workspace URL (e.g. `/agents/<vendor>/<slug>/new`) callers should use verbatim when linking the published agent. Never compose the URL from packageName yourself.",
+    description: "Publish an agent template to Verdaccio as an installable Cinatra agent package. Requires a user-supplied semver and returns packageName, packageVersion, registryUrl, published/alreadyPublished flags, plus detailPath — the canonical workspace URL (e.g. `/agents/<vendor>/<slug>/new`) callers should use verbatim when linking the published agent. Never compose the URL from packageName yourself. Every package needs a license: the one of its source folder, or else the `license` input. Without one the publish is refused; ask the person which license they want and never choose one for them.",
     inputSchema: z.object({
       templateId: z.string().describe("ID of the agent template to publish."),
       semver: z.string().describe("Semantic version string used as the Verdaccio package version (for example '1.0.0')."),
       changelog: z.string().optional().describe("What changed in this release. Defaults to 'Initial release'."),
+      license: z
+        .string()
+        .optional()
+        .describe("The license the person publishes this agent under: an SPDX name, or 'SEE LICENSE IN <file>' for a text in a file at the top level of the package's source folder. Needed when that folder's package.json states none; when it states one, leave this out or state the same."),
+      licenseAcknowledged: z
+        .boolean()
+        .optional()
+        .describe("Set to true after the user acknowledges a copyleft license. Required when the package has a copyleft license (GPL/AGPL/LGPL/MPL-2.0)."),
     }),
     annotations: { title: "Publish an agent to the registry", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
   },
@@ -308,7 +287,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
     annotations: { title: "List an agent's versions", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   "agent_version_rollback": {
-    description: "Restore an agent template to a previous version snapshot. Applies the target snapshot to the live template and moves the 'current' version pointer to the target — no new version row is created. The target snapshot row is never mutated. Admin-only.",
+    description: "Restore an agent template to a previous version snapshot. Applies the target snapshot to the live template and moves the 'current' version pointer to the target — no new version row is created. The target snapshot row is never mutated. Follows the setting for changing the agent.",
     inputSchema: z.object({
       templateId: z.string().min(1).describe("ID of the agent template to roll back."),
       targetVersionId: z.string().min(1).describe("ID of the version to roll back to. Must belong to the given templateId."),
@@ -323,7 +302,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
   },
   "agent_source_read": {
     description:
-      "Exploration tool — use before agent_source_write to inspect the current definition. Reads the OAS Flow file <vendor>/<packageSlug>/cinatra/oas.json from the extension source directory, in the operator's own vendor directory first, then in cinatra-ai. Only cinatra/oas.json is read: when the first directory that holds a definition file for the slug has only an old-layout file (cinatra/agent.json or agent.json), the call returns an error that names that file and the exact place to move it. Returns the parsed content and file path.",
+      "Exploration tool — use before agent_source_write to inspect the current definition. Reads the OAS Flow file <vendor>/<packageSlug>/cinatra/oas.json from the extension source directory, in the operator's own vendor directory first, then in cinatra-ai. Only cinatra/oas.json is read: when the first directory that holds a definition file for the slug has only an old-layout file (cinatra/agent.json or agent.json), the call returns an error that names that file and the exact place to move it. Returns the parsed content and file path. For platform administrators; for anyone else no file is found.",
     inputSchema: z.object({
       packageSlug: z
         .string()
@@ -419,7 +398,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
         .string()
         .optional()
         .describe(
-          "Package directory name under `extensions/<instance namespace>/` (e.g. 'email-test-delivery-agent'). When provided without `content`, validate auto-loads the on-disk oas.json. Must not contain path separators.",
+          "Package directory name under `extensions/<instance namespace>/` (e.g. 'email-test-delivery-agent'). When provided without `content`, validate auto-loads the on-disk oas.json, for platform administrators; for anyone else no file is found. Must not contain path separators.",
         ),
     }),
     annotations: { title: "Validate an agent definition", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -714,11 +693,13 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
       scheduledAt: z
         .string()
         .datetime()
+        .nullable()
         .optional()
         .describe(
           "ISO datetime when scheduled triggers fire. Required for triggerType='scheduled'.",
         ),
       cronExpression: z.string().max(256)
+        .nullable()
         .optional()
         .describe(
           "Cron expression (5-field). Required for triggerType='recurring'. Max 256 chars.",
@@ -739,11 +720,22 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
     annotations: { title: "Set an agent run's trigger", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   },
   "agent_run_trigger_get": {
-    description: "Get the trigger configuration for a run.",
+    description:
+      "Get the trigger configuration of a run you may read, or null when the run has none. The error 'run not found' means that the run no longer exists, 'forbidden' that you may not read it.",
     inputSchema: z.object({
       runId: z.string().describe("ID of the run."),
     }),
     annotations: { title: "Read an agent run's trigger", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  "agent_run_trigger_list": {
+    description:
+      "List the schedules of the agent runs you may read, newest run first: one-time starts and repeated ones. runId is the id of the run that holds the schedule; it never changes, so use it as the key of the schedule. scheduledAt is the time of a one-time start (null for a repetition), cronExpression the repetition (five fields, read in timezone; null for a one-time start), nextRunAt the next start of an active schedule. state is 'active' (it will start a run), 'paused' (switched off, it can be switched on again) or 'ended' (cancelled, or a one-time start that was made or whose run ended before it). A one-time start whose time has passed but that was not made yet is overdue, not ended: its state stays 'active' and its nextRunAt is null. An ended schedule stays in the list as long as its run exists; a schedule that was removed from its run is not listed. If nextCursor is present, call again with cursor=<nextCursor> to retrieve the next page. `total` counts all schedules you may read.",
+    inputSchema: z.object({
+      limit: z.number().int().min(1).max(200).optional().describe("Max results per page (default 50, max 200)."),
+      cursor: z.string().optional().describe("Opaque cursor token from a previous response's nextCursor field. Omit to start from the first page."),
+    }),
+    outward: "none",
+    annotations: { title: "List the schedules of agent runs", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   "agent_run_trigger_delete": {
     description:
@@ -762,14 +754,15 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
       "model step, and refused when that place is not unambiguous) " +
       "and runs the existing agent_creation_review to populate review_report. When that review's fixed " +
       "rule check finds a blocker, nothing is saved and nothing is published: the answer has code " +
-      "'review_blocked' and names the blockers (the review run still counts toward the author's review " +
-      "limit); correct them and propose again. For a NON-ADMIN author " +
+      "'review_blocked' and names the blockers; correct them and propose again. When the review does not " +
+      "finish, nothing is saved either: the answer has code 'review_report_missing'; propose again. Either " +
+      "run counts toward the person's limit of automatic checks in 24 hours. For a NON-ADMIN author " +
       "the proposal NEVER calls live agent_source_* tools or touches agent_templates and queues at " +
       "'proposed'; an admin then reviews + approves at /configuration/agents/approvals, where the gated " +
       "publish runs (private-scoped, under the admin's actor frame). A platform_admin author outside " +
       "the chat who gives accessTarget publishes at once through that same gated pipeline: the target is " +
       "checked as an approval checks it before anything is saved, the approval is refused and the request " +
-      "stays 'proposed' while its review report holds a blocker or has no report, and that access is " +
+      "stays 'proposed' while its review report holds a blocker, and that access is " +
       "written to the published agent. Without accessTarget nothing is published: the request stays " +
       "'proposed' (accessScopeRequired in the answer) for the approval screen, where the access is chosen. " +
       "From the chat a proposal always waits at 'proposed'. " +
@@ -814,7 +807,8 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
       "transitions the row back to 'proposed' with a fresh snapshot_hash (the CAS guard is reset). " +
       "When the review's fixed rule check finds a blocker, the edit is not saved: the request stays " +
       "'rejected', nothing is published, and the answer has code 'review_blocked' and names the " +
-      "blockers (the review run still counts toward the author's review limit).",
+      "blockers. When the review does not finish, the edit is not saved either: the answer has code " +
+      "'review_report_missing'. Either run counts toward the person's limit of automatic checks in 24 hours.",
     inputSchema: z
       .object({
         id: z.string().describe("agent_creation_request id."),

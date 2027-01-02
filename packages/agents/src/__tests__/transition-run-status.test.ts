@@ -41,7 +41,12 @@ const shared = vi.hoisted(() => ({
   // 1-indexed update-call ordinal whose write should REJECT (meta-write-failure sim).
   failOnUpdateCall: null as number | null,
   expireRunStream: vi.fn(async () => undefined),
+  keepRunStream: vi.fn(async () => undefined),
   dispatchRunWaitTransition: vi.fn(async () => undefined),
+  /** The status a later read of the run finds. */
+  committedStatus: undefined as string | undefined,
+  /** The run was stopped at a question and keeps its conversation. */
+  keptConversation: false,
 }));
 
 vi.mock("../db", async () => {
@@ -89,17 +94,21 @@ vi.mock("../db", async () => {
       },
     }),
   });
+  // The run is not parked on a produced review, and no sender holds it.
+  const none = () => Object.assign(Promise.resolve([]), { limit: () => none(), for: () => none() });
   const tx = wrapTxWithOrgWriteKernel(
-    { update, insert, execute: async () => ({ rows: [] }) },
+    { update, insert, select: () => ({ from: () => ({ where: none }) }), execute: async () => ({ rows: [] }) },
     shared.kernelAnswers,
   );
   // cinatra#2485 C: the `→queued` dispatch edge now asserts the run's install
   // scope before the org-write guard runs, so the fake answers the guard's two
   // reads — the run row and its org-scoped template.
-  const { agentRuns, agentTemplates } = await import("../schema");
+  const { agentRuns, agentRunWaitingConversations, agentTemplates } = await import("../schema");
   const select = () => ({
     from: (table: unknown) => ({
-      where: () => ({
+      where: () => Object.assign(Promise.resolve(
+        table === agentRunWaitingConversations ? (shared.keptConversation ? [{ runId: "run-1" }] : [])
+          : shared.committedStatus ? [{ status: shared.committedStatus }] : []), {
         limit: async () =>
           table === agentRuns
             ? [{ id: "run-1", templateId: "tmpl-1", orgId: "org-1", runBy: "user-1" }]
@@ -154,7 +163,7 @@ vi.mock("@/lib/authz/build-actor-context-from-run", () => ({
 
 vi.mock("@cinatra-ai/a2a", async (orig) => {
   const actual = await orig<typeof import("@cinatra-ai/a2a")>();
-  return { ...actual, expireRunStream: shared.expireRunStream };
+  return { ...actual, expireRunStream: shared.expireRunStream, keepRunStream: shared.keepRunStream };
 });
 vi.mock("../run-wait-notifier", async (orig) => {
   const actual = await orig<typeof import("../run-wait-notifier")>();
@@ -162,6 +171,7 @@ vi.mock("../run-wait-notifier", async (orig) => {
 });
 
 import { transitionRunStatus, type AgentRunStatus } from "../store";
+import { LEGAL_TRANSITIONS, TERMINAL_RUN_STATUSES } from "../run-status";
 // Error identity is asserted by the deterministic `.name` (+ `.reason`/`.code`)
 // via toMatchObject — the same shape the seam suite pins — so the error classes
 // need not be imported here.
@@ -203,6 +213,121 @@ beforeEach(() => {
   shared.failOnUpdateCall = null;
   shared.kernelAnswers.organization = { archivedAt: null, archiveEpoch: 0 };
   shared.kernelAnswers.leaseHeld = false;
+  shared.committedStatus = undefined;
+  shared.keptConversation = false;
+});
+
+describe("transitionRunStatus — an ended run that goes on keeps its log (cinatra#7854)", () => {
+  it.each([
+    ["Retry", "failed", "pending_input", { resetGeneration: 0 }],
+    ["Resume", "stopped", "queued", undefined],
+  ] as const)("keepRunStream fires once for %s", async (_name, from, to, meta) => {
+    shared.committedStatus = to;
+    await transitionRunStatus(RUN, from, to, meta, SESSION);
+    await new Promise((done) => setTimeout(done, 20));
+    expect(shared.keepRunStream.mock.calls).toEqual([[RUN]]);
+    expect(expireRunStream).not.toHaveBeenCalled();
+  });
+
+  // Two processes: the first one's change of the expiry reaches the store after the second one's.
+  it.each([
+    ["a run that ended again expires", ["stopped", "queued"], ["queued", "stopped"], true],
+    ["a run that goes on again is kept", ["queued", "stopped"], ["stopped", "queued"], false],
+  ] as const)("%s, also when the change of the writer before comes last", async (_name, first, second, expires) => {
+    const stored: boolean[] = [];
+    let late: (() => void) | undefined;
+    const store = (value: boolean) => async () => {
+      if (value !== expires) await new Promise<void>((go) => (late = go));
+      stored.push(value);
+      return undefined;
+    };
+    expireRunStream.mockImplementation(store(true));
+    shared.keepRunStream.mockImplementation(store(false));
+    try {
+      shared.committedStatus = first[1];
+      await transitionRunStatus(RUN, first[0], first[1], undefined, SESSION);
+      shared.committedStatus = second[1];
+      await transitionRunStatus(RUN, second[0], second[1], undefined, SESSION);
+      await vi.waitFor(() => expect(stored).toEqual([expires]));
+      late!();
+      // The late change is stored, and the right one is stored after it.
+      await vi.waitFor(() => expect(stored).toEqual([expires, !expires, expires]));
+    } finally {
+      expireRunStream.mockImplementation(async () => undefined);
+      shared.keepRunStream.mockImplementation(async () => undefined);
+    }
+  });
+
+  it.each([
+    ["stopped", true, [[RUN], [RUN, 30 * 86400]]],
+    ["stopped", false, [[RUN]]],
+    ["failed", true, [[RUN]]],
+  ] as const)("a run that ends as %s, its conversation kept: %s, gets the expiry that fits", async (to, kept, set) => {
+    shared.committedStatus = to;
+    shared.keptConversation = kept;
+    await transitionRunStatus(RUN, "pending_approval", to, undefined, SESSION);
+    await new Promise((done) => setTimeout(done, 20));
+    expect(expireRunStream.mock.calls).toEqual(set);
+    expect(shared.keepRunStream).not.toHaveBeenCalled();
+  });
+
+  it("a look follows the change that corrects too", async () => {
+    const stored: string[] = [];
+    shared.keepRunStream.mockImplementation(async () => void stored.push("keep"));
+    expireRunStream.mockImplementation(async () => {
+      stored.push("expire");
+      // The run goes on again while the expiry is set anew.
+      shared.committedStatus = "queued";
+      return undefined;
+    });
+    try {
+      // The first look finds the run ended again.
+      shared.committedStatus = "stopped";
+      await transitionRunStatus(RUN, "stopped", "queued", undefined, SESSION);
+      await vi.waitFor(() => expect(stored).toEqual(["keep", "expire", "keep"]));
+    } finally {
+      expireRunStream.mockImplementation(async () => undefined);
+      shared.keepRunStream.mockImplementation(async () => undefined);
+    }
+  });
+
+  // Read from the transition table, so an edge or a way on added later is held too.
+  const edges = [...LEGAL_TRANSITIONS].map((edge) => edge.split("->") as [AgentRunStatus, AgentRunStatus]);
+  const waysOn = edges.filter(([from, to]) => TERMINAL_RUN_STATUSES.has(from) && !TERMINAL_RUN_STATUSES.has(to));
+  const otherEdges = edges.filter((edge) => !waysOn.includes(edge));
+
+  it("leaves Retry and Resume to the tests of the ways on", () => {
+    expect(waysOn).toEqual(expect.arrayContaining([["failed", "pending_input"], ["stopped", "queued"]]));
+  });
+
+  it.each(otherEdges)("%s -> %s clears no expiry", async (from, to) => {
+    shared.committedStatus = to;
+    const meta = to !== "running" ? undefined
+      : from === "queued" ? { dispatch: { attemptId: "att-1" } }
+      : from === "pending_approval" ? { pauseFence: { token: "tok", generation: 1 } } : undefined;
+    await transitionRunStatus(RUN, from, to, meta, SESSION);
+    await new Promise((done) => setTimeout(done, 20));
+    // The step was taken, and only an end sets an expiry.
+    expect(shared.setPayloads[0]).toMatchObject({ status: to });
+    expect(expireRunStream).toHaveBeenCalledTimes(TERMINAL_RUN_STATUSES.has(to) ? 1 : 0);
+    expect(shared.keepRunStream).not.toHaveBeenCalled();
+  });
+
+  it("a store that cannot clear the expiry is told in the server log and does not refuse the Retry", async () => {
+    const told = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const fault = new Error("store down");
+    shared.keepRunStream.mockRejectedValueOnce(fault);
+    await transitionRunStatus(RUN, "failed", "pending_input", { resetGeneration: 0 }, SESSION);
+    await vi.waitFor(() => expect(told).toHaveBeenCalledWith(expect.stringContaining("expiry of the log"), RUN, fault));
+    told.mockRestore();
+  });
+
+  it("a Retry that lost to another writer clears nothing", async () => {
+    shared.returningRows = [[]];
+    await expect(transitionRunStatus(RUN, "failed", "pending_input", { resetGeneration: 0 }, SESSION))
+      .rejects.toMatchObject({ code: "stale_from_status" });
+    expect(shared.keepRunStream).not.toHaveBeenCalled();
+  });
 });
 
 describe("transitionRunStatus — required authority + pre-guard (§1b)", () => {
@@ -415,14 +540,12 @@ describe("mid-attempt wait marker stamping (#1938)", () => {
 });
 
 describe("working time across human waits (#7240)", () => {
-  // red-first-expect: executionSecondsLeft
   it("saves seconds in SQL and keeps the deadline while waiting", async () => {
     await transitionRunStatus(RUN, "running", "pending_approval", undefined, SESSION);
     expect(shared.setPayloads[0]).toHaveProperty("executionSecondsLeft", expect.any(SQL));
     expect(shared.setPayloads[0]).not.toHaveProperty("executionDeadlineAt");
   });
 
-  // red-first-expect: executionSecondsLeft
   it.each([
     ["queued", "pending_approval"],
     ["queued", "running"],

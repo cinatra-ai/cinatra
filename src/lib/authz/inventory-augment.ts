@@ -22,6 +22,8 @@ export type PrimitiveClassification = {
   action: Action;
   /** Every entry starts "unenforced" and flips to "enforced" when dispatch enforcement lands. */
   status: EnforcementStatus;
+  /** The tool writes nothing but records of the run that calls it, so a test run keeps it (cinatra#6310). */
+  onlyOwnRun?: true;
 };
 
 // ---------------------------------------------------------------------------
@@ -37,7 +39,6 @@ export const PRIMITIVE_CLASSIFICATIONS: Record<string, PrimitiveClassification> 
   accounts_update: { resourceType: "entity_account", action: "update", status: "enforced" },
 
   // ───── agent / agents ─────
-  agent_compile:                { resourceType: "agent", action: "update",  status: "enforced" },
   agent_delete:                 { resourceType: "agent", action: "delete",  status: "enforced" },
   agent_export:                 { resourceType: "agent", action: "read",    status: "enforced" },
   agent_get:                    { resourceType: "agent", action: "read",    status: "enforced" },
@@ -45,7 +46,6 @@ export const PRIMITIVE_CLASSIFICATIONS: Record<string, PrimitiveClassification> 
   agent_list:                   { resourceType: "agent", action: "list",    status: "enforced" },
   agent_registry_list:          { resourceType: "agent", action: "list",    status: "enforced" },
   agent_registry_publish:       { resourceType: "agent", action: "share",   status: "enforced" },
-  agent_save:                   { resourceType: "agent", action: "update",  status: "enforced" },
   agent_source_compile:         { resourceType: "agent", action: "update",  status: "enforced" },
   agent_source_list:            { resourceType: "agent", action: "list",    status: "enforced" },
   agent_source_publish:         { resourceType: "agent", action: "share",   status: "enforced" },
@@ -54,7 +54,6 @@ export const PRIMITIVE_CLASSIFICATIONS: Record<string, PrimitiveClassification> 
   agent_source_validate:        { resourceType: "agent", action: "read",    status: "enforced" },
   agent_source_write:           { resourceType: "agent", action: "update",  status: "enforced" },
   agent_source_write_files:     { resourceType: "agent", action: "update",  status: "enforced" },
-  agent_template_duplicate:     { resourceType: "agent", action: "create",  status: "enforced" },
   agent_update:                 { resourceType: "agent", action: "update",  status: "enforced" },
   agent_version_diff:           { resourceType: "agent", action: "read",    status: "enforced" },
   agent_version_get:            { resourceType: "agent", action: "read",    status: "enforced" },
@@ -77,7 +76,7 @@ export const PRIMITIVE_CLASSIFICATIONS: Record<string, PrimitiveClassification> 
   // primitive hard-enforces agent_run.read at the boundary; the exclude
   // primitive is a WRITE (membership-gated boundary), with the real
   // respondToHitl + run-ownership check owned by the handler.
-  agent_run_hitl_prompts_exclude:  { resourceType: "agent_run", action: "update",  status: "enforced" },
+  agent_run_hitl_prompts_exclude:  { resourceType: "agent_run", action: "update",  status: "enforced", onlyOwnRun: true },
   agent_run_hitl_prompts_list:     { resourceType: "agent_run", action: "read",    status: "enforced" },
   agent_run_list:                  { resourceType: "agent_run", action: "list",    status: "enforced" },
   agent_run_messages_list:         { resourceType: "agent_run", action: "read",    status: "enforced" },
@@ -86,6 +85,7 @@ export const PRIMITIVE_CLASSIFICATIONS: Record<string, PrimitiveClassification> 
   agent_run_stop:                  { resourceType: "agent_run", action: "cancel",  status: "enforced" },
   agent_run_trigger_delete:        { resourceType: "trigger",   action: "delete",  status: "enforced" },
   agent_run_trigger_get:           { resourceType: "trigger",   action: "read",    status: "enforced" },
+  agent_run_trigger_list:          { resourceType: "trigger",   action: "list",    status: "enforced" },
   agent_run_trigger_set:           { resourceType: "trigger",   action: "create",  status: "enforced" },
   agent_run_update:                { resourceType: "agent_run", action: "update",  status: "enforced" },
   agent_runs_stop:                 { resourceType: "agent_run", action: "cancel",  status: "enforced" },
@@ -178,6 +178,15 @@ export const PRIMITIVE_CLASSIFICATIONS: Record<string, PrimitiveClassification> 
   // launches anything. status enforced.
   agent_named_start:                { resourceType: "agent_run", action: "create", status: "enforced" },
   lifecycle_bound_screen_fill:      { resourceType: "agent_run", action: "update", status: "enforced" },
+  // cinatra#6304 — the proposal tools of artifact types and skill packages, the
+  // counterpart of agent_creation_request_* (propose = create, edit = update,
+  // list, get = read, on the kind's base resource). A proposal is a row of the
+  // isolated extension_creation_request store; the handler binds it to its
+  // author and organization.
+  artifact_creation_request_edit:    { resourceType: "artifact", action: "update", status: "enforced" },
+  artifact_creation_request_get:     { resourceType: "artifact", action: "read",   status: "enforced" },
+  artifact_creation_request_list:    { resourceType: "artifact", action: "list",   status: "enforced" },
+  artifact_creation_request_propose: { resourceType: "artifact", action: "create", status: "enforced" },
   // artifact_source_* — admin-only ARTIFACT EXTENSION PACKAGE authoring (SDK-P5).
   // DISTINCT from artifact_authoring_emit (an artifact INSTANCE emit,
   // artifact::create). There is no dedicated artifact_extension resourceType (cf.
@@ -207,7 +216,6 @@ export const PRIMITIVE_CLASSIFICATIONS: Record<string, PrimitiveClassification> 
 
   // ───── blog (artifact + connector_instance + agent_run) ─────
   blog_connector_list:                       { resourceType: "connector_instance", action: "list",    status: "enforced" },
-  blog_post_update:                          { resourceType: "artifact",           action: "update",  status: "enforced" },
 
   // ───── chat ─────
   // cinatra#1037 P5.6 PR2 CUTOVER final teardown (owner ruling 2026-07-21): the
@@ -289,7 +297,6 @@ export const PRIMITIVE_CLASSIFICATIONS: Record<string, PrimitiveClassification> 
   crm_list_search:           { resourceType: "connector_instance", action: "list",    status: "enforced" },
 
   // ───── drupal (connector_instance) ─────
-  drupal_content_editor_run:          { resourceType: "connector_instance", action: "execute", status: "enforced" },
   drupal_instances_list:              { resourceType: "connector_instance", action: "list",    status: "enforced" },
   drupal_node_create_draft_revision:  { resourceType: "connector_instance", action: "execute", status: "enforced" },
   drupal_node_get:                    { resourceType: "connector_instance", action: "execute", status: "enforced" },
@@ -317,8 +324,6 @@ export const PRIMITIVE_CLASSIFICATIONS: Record<string, PrimitiveClassification> 
   // ───── gmail (connector_instance) ─────
   gmail_aliases_list:    { resourceType: "connector_instance", action: "list",    status: "enforced" },
   gmail_aliases_refresh: { resourceType: "connector_instance", action: "execute", status: "enforced" },
-  gmail_email_find_reply:{ resourceType: "connector_instance", action: "execute", status: "enforced" },
-  gmail_email_send:      { resourceType: "connector_instance", action: "execute", status: "enforced" },
   gmail_status:          { resourceType: "connector_instance", action: "read",    status: "enforced" },
 
   // ───── appointment schedules (connector_instance) ─────
@@ -365,7 +370,8 @@ export const PRIMITIVE_CLASSIFICATIONS: Record<string, PrimitiveClassification> 
   objects_delete:        { resourceType: "object", action: "delete", status: "enforced" },
   objects_get:           { resourceType: "object", action: "read",   status: "enforced" },
   objects_list:          { resourceType: "object", action: "list",   status: "enforced" },
-  objects_save:          { resourceType: "object", action: "create", status: "enforced" },
+  // A save onto another run's object is refused in a test run (objects handler).
+  objects_save:          { resourceType: "object", action: "create", status: "enforced", onlyOwnRun: true },
   objects_types_list:    { resourceType: "object", action: "list",   status: "enforced" },
   objects_update:        { resourceType: "object", action: "update", status: "enforced" },
   // cinatra#1380 (epic #1373) — `memory_recall` is an object LIST read, pinned
@@ -427,15 +433,6 @@ export const PRIMITIVE_CLASSIFICATIONS: Record<string, PrimitiveClassification> 
   project_agent_template_bindings_delete:     { resourceType: "project", action: "update", status: "enforced" },
   project_agent_template_bindings_list:       { resourceType: "project", action: "read",   status: "enforced" },
   project_agent_template_bindings_update:     { resourceType: "project", action: "update", status: "enforced" },
-  // Project-manager pilot host tool seam (cinatra#1033 W3). COARSE Posture-B
-  // class only — the real authorization (run-token identity + OBO scope-ceiling
-  // containment + PM-seat/lease/provider gates) lives in the seam handlers
-  // (src/lib/project-seam-mcp.ts) and the composed W2 primitives. instantiate
-  // creates the project instance; dispatch advances project execution; tick is
-  // a read.
-  project_dispatch_worker:                    { resourceType: "project", action: "update", status: "enforced" },
-  project_instantiate:                        { resourceType: "project", action: "create", status: "enforced" },
-  project_tick_context:                       { resourceType: "project", action: "read",   status: "enforced" },
   projects_archive:                           { resourceType: "project", action: "update", status: "enforced" },
   projects_create:                            { resourceType: "project", action: "create", status: "enforced" },
   projects_get:                               { resourceType: "project", action: "read",   status: "enforced" },
@@ -473,6 +470,11 @@ export const PRIMITIVE_CLASSIFICATIONS: Record<string, PrimitiveClassification> 
   // handler gate is the TRUE boundary); publish = create (no skill publish/share
   // action exists). Interim/least-privilege; promote to skill_extension::publish
   // if non-admin release_manager publish is later wanted. status enforced.
+  // cinatra#6304 — skill package proposals, as artifact_creation_request_* above.
+  skill_creation_request_edit:                { resourceType: "skill", action: "update",  status: "enforced" },
+  skill_creation_request_get:                 { resourceType: "skill", action: "read",    status: "enforced" },
+  skill_creation_request_list:                { resourceType: "skill", action: "list",    status: "enforced" },
+  skill_creation_request_propose:             { resourceType: "skill", action: "create",  status: "enforced" },
   skill_source_compile:                       { resourceType: "skill", action: "update",  status: "enforced" },
   skill_source_publish:                       { resourceType: "skill", action: "create",  status: "enforced" },
   skill_source_validate:                      { resourceType: "skill", action: "read",    status: "enforced" },
@@ -581,6 +583,8 @@ export type PassthroughToolClassification = {
   action: Action;
   /** Where the tool is enforced on this road (see above); never the MCP boundary. */
   status: "passthrough_route" | "host_handler_via_passthrough";
+  /** As on `PrimitiveClassification`. */
+  onlyOwnRun?: true;
 };
 
 /**
@@ -594,6 +598,7 @@ export function viaHostHandler(name: string): PassthroughToolClassification {
     resourceType: host?.resourceType as ResourceType,
     action: host?.action as Action,
     status: "host_handler_via_passthrough",
+    ...(host?.onlyOwnRun ? { onlyOwnRun: true } : {}),
   };
 }
 
@@ -603,9 +608,13 @@ export const PASSTHROUGH_TOOL_CLASSIFICATIONS: Record<string, PassthroughToolCla
   agent_creation_request_propose: viaHostHandler("agent_creation_request_propose"),
   agent_run_hitl_prompts_exclude: viaHostHandler("agent_run_hitl_prompts_exclude"),
   agent_run_hitl_prompts_list: viaHostHandler("agent_run_hitl_prompts_list"),
+  // The route's own branch (start-later-runs.ts) calls the host agent_run handler once per start of the list
+  // (cinatra#6834), so the same resource and action; no host tool has this name.
+  agent_runs_start_later:  { resourceType: "agent_run", action: "create",  status: "passthrough_route" },
   artifact_content_read:   { resourceType: "artifact",  action: "read",    status: "passthrough_route" },
   artifact_image_generate: { resourceType: "artifact",  action: "create",  status: "passthrough_route" },
-  artifact_materialize:    { resourceType: "artifact",  action: "create",  status: "passthrough_route" },
+  // An append reaches only an artifact of the run itself in a test run (the route asks).
+  artifact_materialize:    { resourceType: "artifact",  action: "create",  status: "passthrough_route", onlyOwnRun: true },
   artifact_page_capture:   { resourceType: "artifact",  action: "create",  status: "passthrough_route" },
   // The route's own scoped reads (extension-scoped-tools.ts → extension-artifact-reads.ts),
   // limited to the artifact types the calling extension declares.
@@ -626,16 +635,27 @@ export const PASSTHROUGH_TOOL_CLASSIFICATIONS: Record<string, PassthroughToolCla
   // The route's own scoped save of many records (extension-scoped-tools.ts →
   // extension-objects-port.ts): records of a declared type bound to the proven
   // run, each created as objects_save creates one, so the same resource and action.
-  objects_save_many:       { resourceType: "object",    action: "create",  status: "passthrough_route" },
+  objects_save_many:       { resourceType: "object",    action: "create",  status: "passthrough_route", onlyOwnRun: true },
   objects_update: viaHostHandler("objects_update"),
   // Which items of the bound run's released decision were used (extension-scoped-tools.ts):
   // a read of the run's own decision and consumption rows; it writes nothing.
   run_decision_items_used: { resourceType: "agent_run", action: "read",    status: "passthrough_route" },
   run_folder_list:         { resourceType: "agent_run", action: "read",    status: "passthrough_route" },
   run_folder_read:         { resourceType: "agent_run", action: "read",    status: "passthrough_route" },
-  run_folder_write:        { resourceType: "agent_run", action: "update",  status: "passthrough_route" },
+  run_folder_write:        { resourceType: "agent_run", action: "update",  status: "passthrough_route", onlyOwnRun: true },
   // A flow step's stated refusal (extension-scoped-tools.ts): it reads and writes
   // nothing and acts only inside the bound run's execution, as extension_tool does.
-  run_refuse:              { resourceType: "agent_run", action: "execute", status: "passthrough_route" },
+  run_refuse:              { resourceType: "agent_run", action: "execute", status: "passthrough_route", onlyOwnRun: true },
   trigger_config_set: viaHostHandler("trigger_config_set"),
 };
+
+/**
+ * Whether a test run may call a tool without a person's release, read off the tool's inventory row alone: it reads
+ * (`read` or `list`; an extension's tool has that class only when its registration is marked read-only), or it touches
+ * nothing but the calling run (`onlyOwnRun`). A tool without a row is not served.
+ */
+export function allowedInTestAgentRun(
+  tool: PrimitiveClassification | PassthroughToolClassification | undefined,
+): boolean {
+  return tool !== undefined && (tool.action === "read" || tool.action === "list" || tool.onlyOwnRun === true);
+}

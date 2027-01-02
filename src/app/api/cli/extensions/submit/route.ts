@@ -5,15 +5,18 @@
 // The CLI reads the tarball, derives the namespace / name / version and the
 // digest, and posts the same arguments the marketplace ability
 // `extension_submit_for_review` takes. This route sends them to the marketplace
-// with the instance's OWN marketplace login (the approvals' instance token, the
-// same credential as My extension submissions and withdraw):
+// with the instance's OWN marketplace login, the same as the list of My
+// extension submissions: the key of its connection when it is connected, else
 // `MARKETPLACE_INSTANCE_TOKEN` when set, else the stored login of an attached
-// instance — never the legacy registry slot. So an attached instance submits
+// instance — never the legacy registry slot. So such an instance submits
 // without a marketplace token in the operator's shell.
 //
 // The login never leaves the instance: the response carries only the
 // documented fields of the marketplace's answer, and a failure uses local
-// wording with checked dependency names. The body is read with a byte
+// wording with checked dependency names. State, date and link of a received or
+// refused submission are each checked and passed on. A failed call of the
+// marketplace names a code only when the marketplace could not be reached or
+// answered it with HTTP 413. The body is read with a byte
 // limit enforced while reading. The marketplace client
 // comes from the one shared factory, so this route adds no import of the
 // vendored client.
@@ -29,6 +32,8 @@ import { authorizeCliRequest } from "@/lib/cli-api/route-guard";
 import {
   MARKETPLACE_LOGIN_MISSING_CODE,
   MAX_SUBMIT_BODY_BYTES,
+  MAX_SUBMIT_PACKAGE_BYTES,
+  NOTHING_ARRIVED_CODES,
   describeSubmitFailure,
   parseSubmitBody,
   projectSubmitResult,
@@ -36,11 +41,18 @@ import {
 } from "@/lib/cli-api/extension-submit";
 import {
   createMarketplaceClient,
-  resolveInstanceToken,
+  marketplaceBaseUrl,
+  resolveSubmissionsToken,
+  whyNothingArrived,
 } from "@/lib/approvals/sources/marketplace-shared";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+
+function packageTooLarge(): Response {
+  const limit = MAX_SUBMIT_PACKAGE_BYTES / (1024 * 1024);
+  return NextResponse.json({ error: `The package is larger than the ${limit} MB limit.` }, { status: 413 });
+}
 
 export async function POST(request: Request): Promise<Response> {
   const guard = await authorizeCliRequest(request, {
@@ -54,9 +66,7 @@ export async function POST(request: Request): Promise<Response> {
   let parsed: unknown;
   try {
     const bytes = await readBodyWithinLimit(request, MAX_SUBMIT_BODY_BYTES);
-    if (bytes === null) {
-      return NextResponse.json({ error: "Upload too large." }, { status: 413 });
-    }
+    if (bytes === null) return packageTooLarge();
     parsed = JSON.parse(new TextDecoder().decode(bytes));
   } catch {
     return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
@@ -65,9 +75,22 @@ export async function POST(request: Request): Promise<Response> {
   if (!body.ok) {
     return NextResponse.json({ error: body.error }, { status: 400 });
   }
+  // The body limit leaves room above the package limit, so the package is
+  // measured itself. Decoding skips the line breaks of wrapped base64.
+  if (Buffer.from(body.input.tarball_base64, "base64").byteLength > MAX_SUBMIT_PACKAGE_BYTES) {
+    return packageTooLarge();
+  }
 
-  // Never throws: an absent, corrupted or unreadable login reads as none.
-  const token = resolveInstanceToken();
+  // An absent, corrupted or unreadable login reads as none. A connection that
+  // cannot be used throws: the submit fails and takes no other login.
+  let token: string | undefined;
+  try {
+    token = resolveSubmissionsToken();
+  } catch (error) {
+    const failure = describeSubmitFailure(error, marketplaceBaseUrl());
+    console.error(`[cli-api/extensions/submit] marketplace submit failed: ${failure.label}`);
+    return NextResponse.json({ error: failure.message }, { status: 502 });
+  }
   if (!token) {
     return NextResponse.json(
       {
@@ -83,12 +106,17 @@ export async function POST(request: Request): Promise<Response> {
   try {
     raw = await createMarketplaceClient(token).extensionSubmitForReview(body.input);
   } catch (error) {
-    const failure = describeSubmitFailure(error);
+    const failure = describeSubmitFailure(error, marketplaceBaseUrl());
     console.error(`[cli-api/extensions/submit] marketplace submit failed: ${failure.label}`);
-    return NextResponse.json({ error: failure.message }, { status: 502 });
+    const why = whyNothingArrived(error);
+    // 413 is what this route answers for its own size limit, and what the command line reads as "too large".
+    return NextResponse.json(
+      { error: failure.message, ...(why ? { code: NOTHING_ARRIVED_CODES[why] } : {}), ...failure.listing },
+      { status: why === "too-large" ? 413 : 502 },
+    );
   }
 
-  const result = projectSubmitResult(raw);
+  const result = projectSubmitResult(raw, marketplaceBaseUrl());
   if (!result) {
     console.error("[cli-api/extensions/submit] the marketplace answer was malformed");
     return NextResponse.json({ error: "The marketplace answer was malformed." }, { status: 502 });

@@ -31,8 +31,8 @@ import {
 } from "../../../scripts/extensions/acquire-dev-fleet.mjs";
 import { buildRequiredOasSeed } from "../../../scripts/extensions/build-required-oas-seed.mjs";
 
-const DEV_ONLY_PACK = "@cinatra-ai/blog-idea-generator-agent";
-const DEV_ONLY_SLUG = "blog-idea-generator-agent";
+const DEV_ONLY_PACK = "@cinatra-ai/topic-finder-agent";
+const DEV_ONLY_SLUG = "topic-finder-agent";
 const SHA = "d".repeat(40);
 
 let root: string;

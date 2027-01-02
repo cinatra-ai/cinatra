@@ -57,7 +57,7 @@ import {
 // changes verdict and every other case keeps its old outcome.
 // ---------------------------------------------------------------------------
 
-const PKG = "@cinatra-ai/google-appointment-schedules-connector";
+const PKG = "@example/booking-slots-connector";
 
 function row(
   id: string,

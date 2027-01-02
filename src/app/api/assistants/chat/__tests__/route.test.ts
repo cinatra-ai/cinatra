@@ -28,6 +28,8 @@ const appendAssistantTurn = vi.fn();
 const updateAssistantTurn = vi.fn();
 const touchAssistantThread = vi.fn();
 const xaddRunEvent = vi.fn();
+/** The runs whose log was read, in their order. */
+const logReadOf = vi.fn();
 const expireRunStream = vi.fn();
 const resolveAssistantHandles = vi.fn();
 const resolveAssistantRuntimeConfigByPrincipal = vi.fn();
@@ -36,7 +38,7 @@ const isSelectedAssistantVisible = vi.fn();
 // cinatra#2815 S3: the set-once scope freeze the stream harness runs for a row
 // this request did not create.
 const freezeAssistantThreadAssignmentScopeIfAbsent = vi.fn();
-const bindThreadContainerIfUnbound = vi.fn();
+const bindThreadContainerIfUnbound = vi.fn((..._a: unknown[]) => ({ kind: "already-in-container" }));
 
 vi.mock("@/lib/auth-session", () => ({
   getAuthSession: () => getAuthSession(),
@@ -83,9 +85,18 @@ vi.mock("@/lib/chat-thread-store", () => ({
   readChatThreadOwnershipById: (id: string) => readChatThreadOwnershipById(id),
   isActorTeamMemberForChat: (t: string, u: string) => isActorTeamMemberForChat(t, u),
 }));
-vi.mock("@/lib/assistant-thread-store", () => ({
+vi.mock("@/lib/assistant-thread-store", async (importOriginal) => ({
+  // The real rule of which assistant a chat belongs to.
+  CINATRA_SELECTOR: ((await importOriginal()) as typeof import("@/lib/assistant-thread-store")).CINATRA_SELECTOR,
+  ownAssistantPackageOfChat: ((await importOriginal()) as typeof import("@/lib/assistant-thread-store")).ownAssistantPackageOfChat,
   createAssistantThread: (...a: unknown[]) => createAssistantThread(...a),
   getAssistantThread: (id: string) => getAssistantThread(id),
+  // The route of the log finds a run only by the turn that POST stored, and whose chat it is by the row of the chat.
+  readRunChatAccess: (runId: string) => {
+    const turn = appendAssistantTurn.mock.calls.map(([stored]) => stored).find((stored) => stored.runId === runId);
+    const chat = turn && getAssistantThread(turn.threadId);
+    return chat ? { ownerUserId: chat.ownerUserId, teamId: null, isActorTeamMember: false } : null;
+  },
   appendAssistantTurn: (...a: unknown[]) => appendAssistantTurn(...a),
   updateAssistantTurn: (...a: unknown[]) => updateAssistantTurn(...a),
   touchAssistantThread: (id: string) => touchAssistantThread(id),
@@ -101,6 +112,7 @@ vi.mock("@cinatra-ai/a2a", () => ({
 // mocked xaddRunEvent captured, with synthetic monotonic entry ids.
 vi.mock("@cinatra-ai/agent-ui-protocol/server", () => ({
   subscribeToAgUiEventsWithId: async function* (runId: string) {
+    logReadOf(runId);
     // Wait until a terminal event has been appended, then replay everything —
     // an adequate model of the durable log for a completed-turn test.
     for (let i = 0; i < 200; i++) {
@@ -122,6 +134,8 @@ vi.mock("@cinatra-ai/agent-ui-protocol/server", () => ({
   },
 }));
 
+import { streamAssistantTurn } from "@cinatra-ai/chat/ag-ui-chat-client";
+import { GET as readLog } from "@/app/api/assistants/runs/[runId]/stream/route";
 import { POST } from "../route";
 
 function sessionFor(userId: string, orgId: string | null) {
@@ -178,6 +192,7 @@ beforeEach(() => {
 // its OWN persisted config resolved through assistant_user_id — under the SAME
 // authorization policy as @cinatra.
 describe("POST /api/assistants/chat — the assistant selector (cinatra#1823)", () => {
+  // red-first-pin: ABSENT selector keeps the @cinatra binding
   it("ABSENT selector keeps the @cinatra binding (runChatTurn), never the resolver", async () => {
     const res = await POST(chatReq({ threadId: "th1", messages: [{ role: "user", content: "hi" }] }));
     expect(res.status).toBe(200);
@@ -284,6 +299,47 @@ describe("POST /api/assistants/chat — authorization", () => {
     expect(runChatTurn).not.toHaveBeenCalled();
   });
 
+  describe("a platform administrator and another person's chat", () => {
+    const theirs = { id: "th1", ownerUserId: "someone-else", teamId: null, orgId: "org-1" };
+    beforeEach(() => void isPlatformAdmin.mockReturnValue(true));
+
+    it("403s the chat", async () => {
+      readChatThreadOwnershipById.mockReturnValue(theirs);
+      const res = await POST(chatReq({ threadId: "th1", messages: [] }));
+      expect(res.status).toBe(403);
+      expect(createAssistantThread).not.toHaveBeenCalled();
+      expect(appendAssistantTurn).not.toHaveBeenCalled();
+    });
+
+    it("403s a chat that appears between the two reads", async () => {
+      getAssistantThread.mockReturnValue(theirs);
+      const res = await POST(chatReq({ threadId: "th1", messages: [] }));
+      expect(res.status).toBe(403);
+      expect(createAssistantThread).not.toHaveBeenCalled();
+      expect(appendAssistantTurn).not.toHaveBeenCalled();
+    });
+
+    it("403s a chat that takes the id before the new one is written", async () => {
+      createAssistantThread.mockImplementation(() => {
+        getAssistantThread.mockReturnValue(theirs);
+        throw new Error("duplicate key");
+      });
+      const res = await POST(chatReq({ threadId: "th1", messages: [] }));
+      expect(res.status).toBe(403);
+      expect(appendAssistantTurn).not.toHaveBeenCalled();
+    });
+
+    it("still starts a turn in a chat of a team", async () => {
+      readChatThreadOwnershipById.mockReturnValue({ ownerUserId: null, teamId: "team-9" });
+      getAssistantThread.mockReturnValue({ id: "th1", ownerUserId: null, teamId: "team-9", orgId: null });
+      const res = await POST(chatReq({ threadId: "th1", messages: [] }));
+      expect(res.status).toBe(200);
+      await readSse(res);
+      expect(createAssistantThread).not.toHaveBeenCalled();
+      expect(appendAssistantTurn).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it("403s a team thread for a non-member", async () => {
     readChatThreadOwnershipById.mockReturnValue({ ownerUserId: null, teamId: "team-9" });
     isActorTeamMemberForChat.mockReturnValue(false);
@@ -311,6 +367,13 @@ describe("POST /api/assistants/chat — authorization", () => {
     expect(createAssistantThread).toHaveBeenCalledWith(
       expect.objectContaining({ id: "th-new", ownerUserId: "user-1", orgId: "org-1" }),
     );
+  });
+
+  it("rejects a blank thread id before starting a turn", async () => {
+    const res = await POST(chatReq({ threadId: " \t ", messages: [{ role: "user", content: "hi" }] }));
+    expect(res.status).toBe(400);
+    expect(createAssistantThread).not.toHaveBeenCalled();
+    expect(runChatTurn).not.toHaveBeenCalled();
   });
 
   it("rejects a malformed body (strict schema)", async () => {
@@ -408,6 +471,26 @@ describe("POST /api/assistants/chat — the SSE turn lifecycle", () => {
       content: expect.objectContaining({ format: "assistant-turn-v1", role: "assistant", content: "Hi there" }),
     });
     expect(expireRunStream).toHaveBeenCalledTimes(1);
+  });
+
+  it("names its run in a header, and the page reads the log of that run when no event reached it", async () => {
+    getAssistantThread.mockReturnValue({ id: "th1", ownerUserId: "user-1" });
+    const asks: string[] = [];
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      asks.push(url);
+      const [, runId] = /^\/api\/assistants\/runs\/(.+)\/stream$/.exec(url) ?? [];
+      if (runId) return await readLog(new Request(`https://app.test${url}`, init), { params: Promise.resolve({ runId }) });
+      const res = await POST(chatReq({ threadId: "th1", messages: [{ role: "user", content: "hi" }] }));
+      await readSse(res);
+      return new Response("", { status: res.status, headers: res.headers }); // Its body is lost on the way.
+    });
+    const { message, status } = await streamAssistantTurn({
+      threadId: "th1", messages: [], signal: new AbortController().signal, onState: () => {},
+    }).finally(() => vi.unstubAllGlobals());
+    const { runId } = appendAssistantTurn.mock.calls[0][0];
+    expect(asks).toEqual(["/api/assistants/chat", `/api/assistants/runs/${runId}/stream`]);
+    expect(logReadOf.mock.calls).toEqual([[runId], [runId]]); // The response of POST, and then the page.
+    expect([message.content, status]).toEqual(["Hi there", "finished"]);
   });
 
   it("a done-less runtime return still terminates with exactly one RUN_FINISHED", async () => {

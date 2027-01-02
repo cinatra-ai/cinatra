@@ -2,8 +2,8 @@ import type { AgentCreationPreflightResult } from "./preflight-agent-creation";
 import { preflightAgentCreation } from "./preflight-agent-creation";
 import { resolveRequiredCreationSkillIds } from "./resolve-required-creation-skill-ids";
 import { createHash } from "node:crypto";
-import type { OboCeilingChain } from "@cinatra-ai/mcp-server/obo-ceiling";
-import { AGENT_RUN_START_KEY_GRAMMAR, AGENT_RUN_START_KEY_RE } from "./run-status";
+import { oboCeilingAsSet, type OboCeilingChain } from "@cinatra-ai/mcp-server/obo-ceiling";
+import { AGENT_RUN_START_KEY_GRAMMAR, AGENT_RUN_START_KEY_RE, START_REFUSAL } from "./run-status";
 
 void (null as unknown as AgentCreationPreflightResult);
 
@@ -162,7 +162,8 @@ export function agentRunStartKeyScope(input: {
 
 /**
  * The stored key: a digest over (organization, scope, scope ceiling, key), never
- * the key itself. The ceiling is a SET, so its order and repeats do not count.
+ * the key itself. The ceiling is a SET, so its order and repeats do not count; the
+ * wider owners it was narrowed from do.
  */
 export function deriveAgentRunStartKey(
   orgId: string,
@@ -170,7 +171,7 @@ export function deriveAgentRunStartKey(
   key: string,
   oboCeiling: OboCeilingChain | null | undefined,
 ): string {
-  const ceiling = [...new Set((oboCeiling ?? []).map(({ tier, id }) => JSON.stringify([tier, id])))].sort();
+  const ceiling = oboCeilingAsSet(oboCeiling);
   const digest = createHash("sha256").update(JSON.stringify([orgId, scope, ceiling, key])).digest("hex");
   return `${AGENT_RUN_START_KEY_PREFIX}${digest}`;
 }
@@ -228,7 +229,7 @@ export function firstRunAnswer(input: {
   readonly requeue?: FirstRunRequeue;
 }) {
   const { first } = input;
-  if (first?.templateId !== input.templateId) return { error: AGENT_RUN_START_KEY_OTHER_AGENT };
+  if (first?.templateId !== input.templateId) return { error: AGENT_RUN_START_KEY_OTHER_AGENT, code: START_REFUSAL.otherAgent };
   const said = first.status === "queued" ? input.requeue : undefined;
   return {
     runId: first.id,

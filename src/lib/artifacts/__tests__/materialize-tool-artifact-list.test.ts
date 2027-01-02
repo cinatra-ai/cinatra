@@ -10,6 +10,9 @@
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+/** The scope that is stored with the run: the organization (cinatra#7632). */
+const RUN_SCOPE = '[{"tier":"organization","id":"org-a"}]';
+
 const {
   poolQueryMock,
   getAgentPackageMock,
@@ -152,7 +155,7 @@ beforeEach(() => {
   ledger.claims = [];
   ledger.next = 0;
   refuseTitle = null;
-  poolQueryMock.mockResolvedValue({ rows: [{ package_name: "@example-co/note-agent" }] });
+  poolQueryMock.mockResolvedValue({ rows: [{ package_name: "@example-co/note-agent", obo_ceiling: RUN_SCOPE }] });
   getAgentPackageMock.mockResolvedValue({
     manifest: { name: "@example-co/note-agent", cinatra: { produces: [{ extension: EXT }] } },
     payload: null,
@@ -177,6 +180,17 @@ beforeEach(() => {
 });
 
 describe("materializeToolArtifactList (cinatra#5276)", () => {
+  it("claims each member with its key and leaves the echo out of the ledger", async () => {
+    const list = await loadListFiling();
+    const members = THREE.map((item, i) => ({ ...item, memberKey: `key of ${item.title}`, echo: { label: item.title } }));
+    expect((await list({ ...BASE, members })).ok).toBe(true);
+    for (const [i, [claim]] of claimMaterializationMock.mock.calls.entries()) {
+      expect(claim).toMatchObject({ outputId: `file_items[${i}]`, memberKey: `key of ${THREE[i]!.title}` });
+      expect(claim).not.toHaveProperty("echo");
+    }
+    expect(claimMaterializationMock).toHaveBeenCalledTimes(3);
+  });
+
   it("files three members in order, each under its own ledger id, and returns three targets", async () => {
     const list = await loadListFiling();
     const outcome = await list({ ...BASE, members: THREE });
@@ -209,6 +223,7 @@ describe("materializeToolArtifactList (cinatra#5276)", () => {
     if (failed.ok) return;
     expect(failed.error).toContain("member 2 of the list was not filed");
     expect(failed.error).toContain('the type refuses "Third"');
+    expect(failed.error).toContain("Members 0 to 1 stay filed as unreviewed drafts; a repeat of the step files only the rest.");
     // Members 0 and 1 stay filed.
     expect(createSemanticArtifactMock).toHaveBeenCalledTimes(3);
 
@@ -226,6 +241,21 @@ describe("materializeToolArtifactList (cinatra#5276)", () => {
     // Only the member that was not filed is created again: no duplicate.
     expect(createSemanticArtifactMock).toHaveBeenCalledTimes(1);
     expect((createSemanticArtifactMock.mock.calls[0][0] as { title: string }).title).toBe("Third");
+  });
+
+  it("a key conflict does not promise that a repeat files the rest", async () => {
+    const list = await loadListFiling();
+    claimMaterializationMock
+      .mockImplementationOnce(claimMaterializationMock.getMockImplementation()!)
+      .mockImplementationOnce(async () => {
+        throw new Error("artifact_materializations claim has a different member key");
+      });
+    const failed = await list({ ...BASE, members: THREE });
+    expect(failed).toMatchObject({ ok: false, reason: "member_refused", memberIndex: 1 });
+    if (failed.ok) return;
+    expect(failed.error).toContain("different member key");
+    expect(failed.error).toContain("Members 0 to 0 stay filed as unreviewed drafts.");
+    expect(failed.error).not.toContain("a repeat of the step");
   });
 
   it("a refusal of the single filing's own checks stops the call at that member", async () => {

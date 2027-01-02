@@ -525,11 +525,7 @@ async function deriveClaimedRow(
     };
   }
 
-  const ownership = await resolveRunScopeOwnership({
-    templateId: row.templateId,
-    runId: row.runId,
-    orgId: row.orgId,
-  });
+  const ownership = await resolveRunScopeOwnership({ runId: row.runId, orgId: row.orgId });
   const { name } = await readTemplateNameAndPackage(row.templateId);
   const title = `${name ?? "Agent"} output`;
 

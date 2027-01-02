@@ -189,7 +189,7 @@ async function compile(oas: Record<string, unknown>) {
 describe("a flow with a list-form filing step (cinatra#5276)", () => {
   it("is in the list form by the one grammar the compiler and the runtime shaper share", async () => {
     // Loaded where the test runs, so a missing module is an assertion failure.
-    const grammar = (await import("../artifact-materialize-list-form").catch(() => ({}))) as {
+    const grammar = (await import("../../../extensions/check/src/artifact-materialize.mjs").catch(() => ({}))) as {
       readArtifactMaterializeForm?: (input: Record<string, unknown>) => { form: string; errors: unknown[] };
     };
     expect(typeof grammar.readArtifactMaterializeForm).toBe("function");
@@ -217,6 +217,21 @@ describe("a flow with a list-form filing step (cinatra#5276)", () => {
       if (result.ok) continue;
       expect(result.error).toContain(`input.${Object.keys(extra)[0]}`);
     }
+  });
+});
+
+describe("list member keys", () => {
+  it("compiles a literal member key field", async () => {
+    const oas = buildOas(fileStepInput({ memberKeyField: "code" }));
+    const result = await compile(oas);
+    expect(result.ok ? "ok" : result.error).toBe("ok");
+    expect(scanOasForRuntimeInvariantFindings(oas).filter((f) => f.severity === "blocker")).toEqual([]);
+  });
+
+  it.each(["", " code", "{{ code }}", "nested.code", "__proto__"])("refuses %s as a key field", async (memberKeyField) => {
+    const result = await compile(buildOas(fileStepInput({ memberKeyField })));
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error).toContain("input.memberKeyField");
   });
 });
 

@@ -44,6 +44,8 @@ const authSessionMock = vi.hoisted(() => ({
   // module. "member" keeps the allowed-actor paths this suite pins flowing
   // (the authority semantics themselves are covered by the org-write suites).
   resolveOrgRoleForUser: vi.fn(async () => "member"),
+  // The start check reads the memberships: a read that works and finds none.
+  resolveActorGrantsForUserInOrg: vi.fn(async () => ({ teamIds: [], projectGrants: [] })),
 }));
 vi.mock("@/lib/auth-session", () => authSessionMock);
 
@@ -100,6 +102,7 @@ const storeMock = vi.hoisted(() => ({
     type: "leaf",
   })),
   readAgentRunById: vi.fn(),
+  readAgentRunLaunchScopeAnchor: vi.fn(async (): Promise<unknown> => null),
   readAgentRuns: vi.fn(),
   readAgentRunsByTemplate: vi.fn(),
   readAgentRunMessages: vi.fn(),
@@ -221,10 +224,16 @@ vi.mock("@/lib/mcp-pagination", () => ({
   decodeCursor: vi.fn(() => 0),
   buildListPage: vi.fn(() => ({ items: [], nextCursor: null })),
 }));
+// The start check reads the installer and the co-owners: this agent has none.
+vi.mock("@cinatra-ai/extensions/permissions-store", () => ({
+  readExtensionInstalledBy: vi.fn(async () => null),
+  readExtensionCoOwners: vi.fn(async () => []),
+}));
 vi.mock("@/lib/better-auth-db", () => ({
   readTeamsForUser: vi.fn(async () => []),
   readProjectsForUser: vi.fn(async () => []),
   readUserById: vi.fn(async () => null),
+  readUserIsPlatformAdminStrict: vi.fn(async () => false),
 }));
 
 // ---------------------------------------------------------------------------
@@ -328,6 +337,49 @@ describe("agent_run optional idempotencyKey (cinatra#6285 step 4)", () => {
     installRunTable();
   });
 
+  const TIMED = { kind: "scheduled", runAt: "2099-01-01T10:00", timezone: "UTC" };
+
+  it("refuses a time stated the wrong way for its caller, before a run exists -7454", async () => {
+    expect((await run({ startAt: "2099-01-01T10:00:00Z" }, { chat: true })).error).toMatch(/person is present/);
+    expect((await run({ schedule: TIMED })).error).toMatch(/none is present/);
+    expect((await run({ schedule: { ...TIMED, runAt: "2001-01-01T10:00" } }, { chat: true })).error).toMatch(/over or does not exist/);
+    expect((await run({ schedule: { ...TIMED, runAt: "2099-02-30T10:00" } }, { chat: true })).error).toMatch(/over or does not exist/);
+    const selection = {
+      frequency: "weekly", interval: 1, weekdays: [1], dayOfMonth: 1, monthlyMode: "date", nthWeek: 1,
+      monthlyWeekday: 1, quarterAnchor: "start", yearlyMonth: 1, hour: 9, minute: 0,
+    };
+    const weekly = { kind: "recurring", timezone: "Nowhere/None", selection };
+    expect((await run({ schedule: weekly }, { chat: true })).error).toMatch(/over or does not exist/);
+    expect((await run({ schedule: { kind: "scheduled" } }, { chat: true })).error).toMatch(/cannot|not a schedule/);
+    expect(inserts).toBe(0);
+    const { START_AT_INVALID } = await import("../later-start");
+    expect((await run({ startAt: "invalid" })).error).toBe(START_AT_INVALID);
+  });
+
+  it("keeps the stated time on the run and says that it is not confirmed -7454", async () => {
+    const answer = await run({ schedule: TIMED }, { chat: true });
+    expect(storeMock.createAgentRun.mock.calls[0]?.[0]).toMatchObject({ statedSchedule: TIMED, humanPresent: true });
+    expect(answer).toMatchObject({ scheduleConfirmed: false });
+    expect(await run({}, { chat: true })).not.toHaveProperty("scheduleConfirmed");
+  });
+
+  it("the same key after the stated time has passed still answers the first run, and a new start is refused -7454", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date("2098-12-31T10:00:00Z"));
+      const first = await run({ idempotencyKey: "stated", schedule: TIMED }, { chat: true });
+      rows[0]!.status = "pending_trigger";
+      vi.setSystemTime(new Date("2099-01-01T10:00:01Z"));
+      expect(await run({ idempotencyKey: "stated", schedule: TIMED }, { chat: true })).toMatchObject({
+        runId: first.runId, status: "pending_trigger", alreadyStarted: true,
+      });
+      expect((await run({ idempotencyKey: "another", schedule: TIMED }, { chat: true })).error).toMatch(/over or does not exist/);
+      expect(inserts).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("the same key twice yields one run; the second answer is the first run", async () => {
     const first = await run({ idempotencyKey: "project-7/task-3" });
     rows[0]!.status = "running";
@@ -409,8 +461,8 @@ describe("agent_run optional idempotencyKey (cinatra#6285 step 4)", () => {
       const first = await run({ idempotencyKey: "task-archived" });
       gateMock.assertAgentPackageRunnable.mockResolvedValue({ error: "The package is archived." });
       expectFirstRunNamed(await run({ idempotencyKey: "task-archived" }), first.runId, "is archived");
-      expect(await run({ idempotencyKey: "task-new" })).toEqual({ error: "The package is archived." });
-      expect(await run({})).toEqual({ error: "The package is archived." });
+      expect(await run({ idempotencyKey: "task-new" })).toEqual({ code: "AGENT_NOT_INSTALLED", error: "The package is archived." });
+      expect(await run({})).toEqual({ code: "AGENT_NOT_INSTALLED", error: "The package is archived." });
       expect(inserts).toBe(1);
       // A first run that already left the queue is answered without a second fact.
       rows[0]!.status = "completed";
@@ -433,7 +485,7 @@ describe("agent_run optional idempotencyKey (cinatra#6285 step 4)", () => {
       new authzMock.AuthzError({ statusCode: 403, reason: "forbidden", message: "Run access denied." }),
     );
     const refused = await run({ idempotencyKey: "task-unreadable" });
-    expect(refused).toEqual({ error: "Run access denied." });
+    expect(refused).toEqual({ code: "AGENT_RUN_START_KEY_UNREADABLE", error: "Run access denied." });
     expect(JSON.stringify(refused)).not.toContain(String(first.runId));
     expect(inserts).toBe(1);
     expect(enqueueMock).toHaveBeenCalledTimes(1);
@@ -507,7 +559,7 @@ describe("agent_run optional idempotencyKey (cinatra#6285 step 4)", () => {
       id: "tpl-2", name: "Other", agentAuthPolicy: null, status: "published", sourceType: "internal", packageName: null, type: "leaf",
     } as never);
     const other = await run({ templateId: "tpl-2", idempotencyKey: "task-1" });
-    expect(other).toEqual({ error: "This idempotencyKey already started a different agent. Nothing was started." });
+    expect(other).toEqual({ code: "AGENT_RUN_START_KEY_OTHER_AGENT", error: "This idempotencyKey already started a different agent. Nothing was started." });
     expect(inserts).toBe(1);
   });
 
@@ -577,6 +629,14 @@ describe("a run started by another run is never wider than that run", () => {
     }) as never);
     // The starting run: a team-anchored agent run, live in the same organization.
     rows.push({ id: STARTER, templateId: "tpl-parent", orgId: "org-1", runBy: "owner-1", status: "running", idempotencyKey: null, oboCeiling: JSON.stringify(TEAM_A) } as never);
+  });
+
+  it("copies the starting run's stored launch scope to the child", async () => {
+    const anchor = { v: 1, kind: "team", id: "team-a" };
+    storeMock.readAgentRunLaunchScopeAnchor.mockResolvedValueOnce(anchor);
+    await run({ idempotencyKey: "child-scope" }, { frame: signedFrame() });
+    expect(storeMock.readAgentRunLaunchScopeAnchor).toHaveBeenCalledWith(STARTER, "org-1");
+    expect(storeMock.createAgentRun.mock.calls[0]?.[0]).toMatchObject({ launchScopeAnchor: anchor });
   });
 
   it("the child is narrowed by the starting run's persisted ceiling, not by the frame's", async () => {
@@ -709,6 +769,10 @@ describe("the start key helpers", () => {
     expect(key([org, team("a"), org])).toBe(base);
     for (const other of [[team("b"), org], [org], null]) expect(key(other)).not.toBe(base);
     expect(key(undefined)).toBe(key(null));
+    // The runs above count too: one person, started under two teams, has two keys.
+    const person = (...within: Array<ReturnType<typeof team>>) => [{ tier: "user", id: "u", within } as const, org];
+    expect(key(person(team("a"), team("b")))).toBe(key(person(team("b"), team("a"))));
+    expect(new Set([person(), person(team("a")), person(team("b")), person(team("a"), team("b"))].map(key)).size).toBe(4);
   });
 });
 

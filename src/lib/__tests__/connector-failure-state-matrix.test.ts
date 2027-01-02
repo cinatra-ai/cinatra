@@ -63,7 +63,7 @@ import {
 } from "@/lib/connection-credential-resolver";
 
 const ACTOR = { principalId: "u1", organizationId: "org1" } as never;
-const PKG = "@cinatra-ai/apollo-connector";
+const PKG = "@example/contact-source-connector";
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -76,13 +76,14 @@ describe.each([
   { state: "S1", label: "connector not installed / not configured", reason: "unknown_connector" },
   { state: "S3", label: "policy-denied (no_actor)", reason: "no_actor" },
 ])("$state ($label) — enqueue-layer routing", ({ reason }) => {
+  // red-first-expect: expected ConnectorNotConfiguredError
   it("REQUIRED ⇒ fail-closed at enqueue with actionable copy (settingsHref)", async () => {
     requireConnectorAuthority.mockResolvedValue({ allowed: false, reason, skipped: false });
     await expect(
       runConnectorPreflight({ [PKG]: { range: "*", requirement: "required" } }, ACTOR, "use"),
     ).rejects.toMatchObject({
       code: "CONNECTOR_NOT_CONFIGURED",
-      settingsHref: "/connectors/cinatra-ai/apollo-connector/setup",
+      settingsHref: "/connectors",
       reason,
     });
   });

@@ -51,6 +51,13 @@ describe("stripChatMessagesForClassifier", () => {
     expect(out[0]?.content).toHaveLength(50);
   });
 
+  // An emoji takes two places in a string. Half of one is no text that jsonb takes.
+  it("leaves out an emoji that the cap would cut in half", () => {
+    const cut = (content: string) => stripChatMessagesForClassifier([{ role: "user", content }])[0]?.content;
+    expect(cut("x".repeat(999) + "\u{1F600}")).toBe("x".repeat(999));
+    expect(cut("x".repeat(998) + "\u{1F600}y")).toBe("x".repeat(998) + "\u{1F600}");
+  });
+
   it("ignores empty-content and non-user/assistant roles", () => {
     const out = stripChatMessagesForClassifier([
       { role: "system", content: "x" },
@@ -258,6 +265,17 @@ describe("composeAndValidateClassifierSignals", () => {
     expect(out.upload.filename).toHaveLength(
       CLASSIFIER_SIGNALS_CAPS.maxIdentifierChars,
     );
+  });
+
+  it("an emoji that a cap would cut in half is left out", () => {
+    const before = "x".repeat(CLASSIFIER_SIGNALS_CAPS.maxIdentifierChars - 1);
+    const said = "x".repeat(CLASSIFIER_SIGNALS_CAPS.maxChatMessageContentChars - 1);
+    const signals = composeAndValidateClassifierSignals({
+      chatContext: { threadId: "t", messages: [{ role: "user", content: said + "\u{1F600}" }] },
+      upload: { ...minimalUpload, filename: before + "\u{1F600}" },
+    });
+    expect(signals.upload.filename).toBe(before);
+    expect(signals.chatContext?.messages[0]?.content).toBe(said);
   });
 
   it("long parentId / parentType / declaredMime are truncated, not rejected", () => {

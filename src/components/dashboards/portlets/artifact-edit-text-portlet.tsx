@@ -4,7 +4,7 @@
 // ref-swap: the action authors a NEW artifact then swaps the parent object's
 // pointer (refSwapPrimitive). The new content is the ONLY trusted client input;
 // projectId/postId/extension/MIME are derived server-side from the gated parent
-// object. Only `blog_post_update` is a live refSwapPrimitive this phase.
+// object. The primitive is `objects_update` or one a package declares.
 import { useState, useTransition } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";

@@ -191,7 +191,7 @@ const SITE_ROW = {
 };
 
 
-const ROW = { runId: "run-1", decisionId: "dec-1", input: "reviewTargets" };
+const ROW = { runId: "run-1", decisionId: "dec-1", input: "reviewTargets", versions: "shown-revisions" };
 const GATE = { runId: "run-1", reviewTaskId: "task-1" };
 
 function mintPublish(row: typeof ROW = ROW, ref = encodePublishDecisionIslandRef(row)!) {
@@ -229,7 +229,7 @@ describe("the publish-decision credential", () => {
     const reader = await resolveIslandCredentialReader({ credential, ref });
     expect(reader).not.toBeNull();
     expect(reader!.runId).toBe(ROW.runId);
-    expect(reader!.publishDecision).toEqual({ decisionId: ROW.decisionId, input: ROW.input });
+    expect(reader!.publishDecision).toEqual({ decisionId: ROW.decisionId, input: ROW.input, versions: ROW.versions });
     expect(ledger.size).toBe(0);
     expect(await resolveIslandCredentialReader({ credential, ref })).toBeNull();
   });

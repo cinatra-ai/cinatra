@@ -27,6 +27,8 @@ import {
 } from "@cinatra-ai/objects/registry";
 import { registerAllObjectTypes } from "@/lib/register-all-object-types";
 
+import previewClassCapsMb from "./preview-transport-class-caps-mb.json";
+
 // The artifact type set, the canonical `object.*` row gate and the authorised
 // row read of `getArtifact` (`./artifact-service`) live here, in a module that
 // reaches no artifact creation code, so a read that needs only the row can
@@ -186,6 +188,8 @@ export type ServeResolution = {
   sizeBytes: number;
   /** The recorded sha256 of the bytes, for a reader that checks them (cinatra#4893). Never an address or a permission. */
   sha256?: string;
+  /** The bytes are the captured record of a typed row, title included, and not a file of its own (cinatra#7745). */
+  contentSnapshot?: boolean;
   originKind: string;
 };
 
@@ -230,7 +234,12 @@ export function resolveArtifactVersionForServe(input: {
         // resource. The OR-clause below mirrors the invariant:
         // `o.deleted_at IS NULL` OR a pinning artifact_refs row exists on
         // (artifact, representation).
-        text: `SELECT b.storage_key, b.sha256, r.mime, r.size_bytes
+        text: `SELECT b.storage_key, b.sha256, r.mime, r.size_bytes,
+  EXISTS (
+    SELECT 1 FROM "${schema}"."object_content_snapshots" own
+    WHERE own.org_id = rep.org_id AND own.object_id = rep.artifact_id
+      AND own.representation_revision_id = rep.id
+  ) AS content_snapshot
 FROM "${schema}"."representation" rep
 JOIN "${schema}"."resource" r
   ON r.id = rep.resource_id AND r.org_id = rep.org_id
@@ -349,6 +358,7 @@ LIMIT 1`,
         sha256?: string | null;
         mime: string;
         size_bytes: string | number;
+        content_snapshot?: boolean;
       }
     | undefined;
   if (!row || !row.storage_key) return null;
@@ -360,6 +370,7 @@ LIMIT 1`,
       typeof row.size_bytes === "number"
         ? row.size_bytes
         : Number(row.size_bytes),
+    ...(row.content_snapshot === true ? { contentSnapshot: true } : {}),
     // `originKind` is decorative in the serve resolver and is not validated
     // downstream by attachment-resolver ports. Use a static value; semantic
     // identity lives in `semantic_assertion`, and per-row originKind is on
@@ -542,8 +553,10 @@ LIMIT 1`,
   };
 }
 
-// The host SAFE-TRANSPORT FORMAT SET — the concrete MIMEs the four build-bundled
-// SYSTEM `-artifact` bases (image/pdf/audio/video) are permitted to inline-serve.
+// The host SAFE-TRANSPORT FORMAT SET — the text forms a build-bundled SYSTEM base
+// may inline-serve WITHOUT naming them itself. It only shrinks (cinatra#4847): a
+// system base that names a form exactly on its own `preview` renderer is bound to
+// it from that declaration, so such a form needs no line here.
 //
 // ROLE (cinatra#1630 AC-2, the preview-serving decoupling): this set is NO LONGER
 // the preview route's eligibility gate. Preview eligibility now resolves through
@@ -551,13 +564,13 @@ LIMIT 1`,
 // `src/app/artifacts/[id]/renderer-resolution.ts`) — so an admitted marketplace
 // preview provider can add a previewable type WITHOUT a host edit, and an
 // archived/retired provider fails closed. What this set still does is BOUND the
-// system bases' WILDCARD providers: the boot registrar
-// (`system-artifact-renderer-registrar.ts`) expands each base's declared
-// `image/*`/`audio/*`/`video/*` to exactly these concrete MIMEs, so a raw wildcard
-// can never claim a row the byte transport cannot safely render (e.g. `image/bmp`,
-// `audio/midi`, `video/quicktime`). Concrete provider declarations (the pdf base's
-// exact `application/pdf`, or a moderated marketplace provider) are trusted as
-// declared + admitted; the wildcard bound applies only to the system bases.
+// system bases together with their own declarations: the boot registrar
+// (`system-artifact-renderer-registrar.ts`) binds a base only to a form that stands
+// here or that the base names exactly on its `preview` renderer, and never to one
+// that can run script or whose transport class the preview route does not serve. So
+// a raw wildcard can never claim a row the byte transport cannot safely render
+// (e.g. `image/bmp`, `audio/midi`, `video/quicktime`). A moderated marketplace
+// provider's exact forms are trusted as declared + admitted.
 //
 // The download route NEVER consults this set — it always serves
 // `Content-Disposition: attachment`. `downloadDispositionFor` + `previewDispositionFor`
@@ -565,48 +578,60 @@ LIMIT 1`,
 // they are unit-paired in `__tests__/dispositions.test.ts`.
 //
 // HTML is absent because it would execute scripts even under the preview sandbox
-// (metadata-card fallback, not an inline render). Video/audio entries are passive
-// media (no script surface under the sandbox CSP), range-served by the preview
-// route. The set stays exact-string (NO wildcard matching); `video/quicktime` /
-// `video/x-msvideo` stay out (codec support too inconsistent for an inline player).
+// (metadata-card fallback, not an inline render). The set stays exact-string (NO
+// wildcard matching).
 const PREVIEW_INLINE_MIME_ALLOWLIST: ReadonlySet<string> = new Set([
   "text/markdown",
   "text/x-markdown",
   "text/plain",
   // Required text/JSON bases (epic #1883 A1): non-executable text formats that
   // render safely under the same preview sandbox CSP + `nosniff` as text/plain
-  // (no script surface). This is what bounds text-artifact's `text/csv` and
-  // json-artifact's `application/json` to inline byte-serving; their system-base
+  // (no script surface). text-artifact's `text/csv` is served inline by this line
+  // alone; json-artifact also names `application/json` on its own `preview`. Their
   // detail renderers (a sandboxed text frame / the collapsible JSON tree) fetch
-  // `urls.preview`, which 415s any type absent from this set.
+  // `urls.preview`, which 415s a form that neither this set nor a package names.
   "text/csv",
   "application/json",
-  "application/pdf",
-  "image/png",
-  "image/jpeg",
-  "image/gif",
-  "image/webp",
-  "image/svg+xml",
-  "video/mp4",
-  "video/webm",
-  "video/ogg",
-  "audio/mpeg",
-  "audio/mp4",
-  "audio/x-m4a",
-  "audio/ogg",
-  "audio/wav",
-  "audio/x-wav",
-  "audio/webm",
-  "audio/flac",
-  "audio/aac",
 ]);
 
 /** Test-only export so unit tests + the boot registrar can reason about the
  * host safe-transport format set without importing the production constant
- * directly (keeps the production set private-by-convention). This is the
- * system-base wildcard bound (see the constant's doc) — NOT the preview route's
+ * directly (keeps the production set private-by-convention). These are the forms
+ * a system base need not name itself (see the constant's doc) — NOT the preview route's
  * eligibility gate, which resolves through the representation-provider capability. */
 export const PREVIEW_INLINE_MIME_ALLOWLIST_FOR_TESTS = PREVIEW_INLINE_MIME_ALLOWLIST;
+
+// Byte caps by TRANSPORT CLASS (the MIME's top-level type) — host safe-transport
+// policy applied WITHOUT naming concrete MIMEs (cinatra#1630 AC-2). These values
+// reproduce the prior per-MIME caps exactly (every image was 25MB, every audio
+// 100MB, every video 500MB, text 10MB, pdf/application 100MB) — a same-class
+// format now deliberately inherits the class cap. The preview path is for inline
+// rendering, not unbounded transport; the download route is uncapped (and always
+// `attachment`) so a user can still grab large artifacts wholesale. Media
+// (audio/video) is range-served (never buffered wholesale), so the cap bounds
+// which artifacts are previewable — not per-request transfer size.
+//
+// THE ONE LIST of the classes the preview route serves (cinatra#4847) is
+// `preview-transport-class-caps-mb.json` (class to MB): the route reads it for the
+// cap, the system registrar binds no form outside it, and the two display audits
+// under scripts/audit/ load the same file.
+const ONE_MB = 1024 * 1024;
+const PREVIEW_CLASS_CAPS_MB: Readonly<Record<string, number>> = previewClassCapsMb;
+
+/** The transport class (top-level MIME type) a byte cap is keyed by. */
+function transportClassOf(mime: string): string {
+  const slash = mime.indexOf("/");
+  return slash > 0 ? mime.slice(0, slash) : mime;
+}
+
+/** The preview route's byte cap for `mime`, or undefined when its transport
+ * class is not served (the route then answers 415). */
+export function previewByteCapFor(mime: string): number | undefined {
+  const transportClass = transportClassOf(mime);
+  return Object.hasOwn(PREVIEW_CLASS_CAPS_MB, transportClass)
+    ? PREVIEW_CLASS_CAPS_MB[transportClass] * ONE_MB
+    : undefined;
+}
 
 function sanitizeFilename(filename: string): string {
   return filename.replace(/[^\w.\- ]+/g, "_").slice(0, 120) || "artifact";

@@ -202,12 +202,8 @@
     "src/app/api/agents/[agentSlug]/stream/__tests__/widget-stream-require-user-token-policy.test.ts": "cinatra#4853",
     "src/app/artifacts/[id]/__tests__/review-target-display-parity-3033.test.ts": "cinatra#4853",
     "src/app/artifacts/[id]/__tests__/w3-display-reachability.test.ts": "cinatra#4853",
-    "src/app/campaigns/__tests__/a2a-actions-extension-gate.test.ts": "cinatra#4853",
-    "src/app/campaigns/__tests__/apollo-actions-extension-gate.test.ts": "cinatra#4853",
     "src/app/campaigns/__tests__/github-actions-extension-gate.test.ts": "cinatra#4853",
     "src/app/campaigns/__tests__/gmail-gcal-actions-extension-gate.test.ts": "cinatra#4853",
-    "src/app/campaigns/__tests__/google-oauth-action-extension-gate.test.ts": "cinatra#4853",
-    "src/app/campaigns/__tests__/linkedin-actions-extension-gate.test.ts": "cinatra#4853",
     "src/app/campaigns/__tests__/wordpress-delete-action-extension-gate.test.ts": "cinatra#4853",
     "src/lib/__tests__/agent-run-connector-instance-pin-4220.test.ts": "cinatra#4853",
     "src/lib/__tests__/assistant-widget-handles.test.ts": "cinatra#4853",
@@ -230,7 +226,6 @@
     "src/lib/__tests__/static-extension-manifest-required-closure.test.ts": "cinatra#4853",
     "src/lib/__tests__/widget-auth-provider.test.ts": "cinatra#4853",
     "src/lib/__tests__/widget-stream-runtime-slug-snapshot.test.ts": "cinatra#4853",
-    "src/lib/artifacts/__tests__/activated-artifact-renderer-binding.test.ts": "cinatra#4853",
     "src/lib/artifacts/__tests__/artifact-kind-label.test.ts": "cinatra#4853",
     "src/lib/artifacts/__tests__/artifact-pack-label-surfaces-3527.test.tsx": "cinatra#4853",
     "src/lib/artifacts/__tests__/artifact-review-preparation.test.ts": "cinatra#4853",
@@ -238,7 +233,6 @@
     "src/lib/artifacts/__tests__/lifecycle-d-w5-dataset-decision.test.ts": "cinatra#4853",
     "src/lib/artifacts/__tests__/seed-pack-content-matcher.test.ts": "cinatra#4853",
     "src/lib/artifacts/__tests__/seed-pack-gtm-matcher.test.ts": "cinatra#4853",
-    "src/lib/artifacts/__tests__/w3-byte-road-contract.test.ts": "cinatra#4853",
     "src/lib/assistant-runtime/__tests__/hosted-mcp-wire-gate.test.ts": "cinatra#4853"
   }
 }

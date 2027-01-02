@@ -14,8 +14,9 @@ import "server-only";
 // the recurrence-to-cron translation on all five, and the route-graph ratchet
 // measured it: +7 modules per route.
 //
-// None of that is reachable from a proposal. Proposing needs three things — a
-// template read, a wall-clock check, and a token mint — so those three live
+// None of that is reachable from a proposal. Proposing needs a template read, the
+// template's open inputs, the two checks of who may start the agent, a wall-clock
+// check, and a token mint (cinatra#7454 added the second and third) — so those live
 // here and the confirm/drain half stays where only a server action reaches it.
 // This is the same discipline S1 applied when it mirrored the lifecycle view
 // constants rather than importing the zod registry into the producer graph.
@@ -27,6 +28,7 @@ import {
   verifyTriggerScheduleProposalTokenDetailed,
   type ProposalSchedule,
 } from "@/lib/trigger-schedule-proposal-token";
+import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
 import { readAgentTemplateById, readAgentTemplateByPackageName } from "./store";
 // THE SAME NARROW ALIAS `agent_run` applies to a package name, imported rather
 // than re-implemented so a proposal and a run resolve one name the same way.
@@ -84,6 +86,10 @@ export type ProposeRefusalReason =
 
 export type ProposeScheduleResult =
   | { ok: true; token: string; expiresAt: number }
+  /** The assistant of the turn cannot start this agent; `sentence` says so. */
+  | { ok: false; reason: "assistant_refused"; sentence: string }
+  /** The agent asks for fields, so its form comes before any schedule (cinatra#7454). */
+  | { ok: false; reason: "needs_inputs"; agent: { packageName: string } | { templateId: string }; open: string[] }
   | { ok: false; reason: ProposeRefusalReason };
 
 /**
@@ -131,15 +137,27 @@ async function mintProposal(
   if (template.orgId && template.orgId !== input.orgId) {
     return { ok: false, reason: "cross_org" };
   }
+  // An offer made in a chat asks for the assistant of the turn too, as a start
+  // does (cinatra#7915). A press on the card carries no turn and is not asked.
+  const { refuseAssistantAgentStart } = await import("@/lib/assistant-runtime/assistant-agent-start");
+  const refused = await refuseAssistantAgentStart(mcpRequestContextStorage.getStore(), template);
+  if (refused) return { ok: false, reason: "assistant_refused", sentence: refused.error };
+
+  // AN AGENT THAT STILL ASKS FOR SOMETHING HAS NO SCHEDULE WITHOUT A FORM
+  // (cinatra#7454): its run would stop at the form when the time comes, and nobody
+  // is there then. The fields are named only to a person who may start the agent;
+  // anyone else gets the card as before, and Confirm decides about them.
+  const { resolveTemplateInputSchema, inputsWithoutAForm } = await import("./input-schema-resolver");
+  const { open } = inputsWithoutAForm(await resolveTemplateInputSchema(template));
+  if (open.length > 0 && (await mayStart(template, input))) {
+    return { ok: false, reason: "needs_inputs", agent: template.packageName ? { packageName: template.packageName } : { templateId: template.id }, open };
+  }
 
   // A schedule with a past `runAt` would be refused at Confirm by the trigger
   // service's own future check; refusing it HERE instead means the assistant
   // re-reads the user's intent rather than drawing a card that cannot be
   // pressed.
-  if (input.schedule.kind === "scheduled") {
-    const ms = naiveDatetimeToUtcMs(input.schedule.runAt, input.schedule.timezone);
-    if (Number.isNaN(ms) || ms <= Date.now()) return { ok: false, reason: "past_time" };
-  }
+  if (!statedTimeIsAhead(input.schedule)) return { ok: false, reason: "past_time" };
 
   const minted = mintTriggerScheduleProposalToken(
     {
@@ -155,6 +173,32 @@ async function mintProposal(
   );
   if (!minted) return { ok: false, reason: "mint_failed" };
   return { ok: true, token: minted.token, expiresAt: minted.expiresAt };
+}
+
+/** Can a schedule still be set for the stated time? Not for a one-off that has passed, nor for a day, an hour or a timezone that does not exist. */
+export function statedTimeIsAhead(schedule: ProposalSchedule): boolean {
+  if (schedule.kind === "immediate") return true;
+  if (schedule.kind === "recurring") return !Number.isNaN(naiveDatetimeToUtcMs("2000-01-01T00:00", schedule.timezone));
+  const { runAt, timezone } = schedule;
+  const ms = naiveDatetimeToUtcMs(runAt, timezone);
+  return !Number.isNaN(ms) && !runAt.endsWith("Z") && ms > Date.now();
+}
+
+/** May this person start the agent? The two checks the launch itself makes. One that cannot answer says no. */
+async function mayStart(
+  template: NonNullable<Awaited<ReturnType<typeof readAgentTemplateById>>>,
+  person: { userId: string; orgId: string },
+): Promise<boolean> {
+  const { assertAgentStartAllowed } = await import("./agent-start-access");
+  const { assertAgentRunScopeAuthorized } = await import("./agent-run-serde");
+  const { userId, orgId } = person;
+  try {
+    await assertAgentStartAllowed({ template, templateId: template.id, userId, orgId });
+    await assertAgentRunScopeAuthorized({ stage: "create", templateId: template.id, runBy: userId, orgId });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -328,32 +372,35 @@ export async function reproposeExpiredSchedule(
   );
 }
 
+/** A day with its time. A day alone is no time. */
+const ONE_OFF_TIME = /^(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(Z?)$/;
+
 /**
- * Interpret a timezone-naive "YYYY-MM-DDTHH:MM" wall clock in an IANA zone.
+ * The instant of a one-off time. A text that ends in Z names it; any other is
+ * the wall clock "YYYY-MM-DDTHH:MM" in the given IANA zone.
  *
- * The same derivation `trigger-service.ts` uses, and it has to be: a proposal
- * validated here and armed there must agree on what "09:00 in Europe/Berlin"
- * is. `new Date(naive)` would read the string in the SERVER's zone (UTC), which
- * is the bug this exists to avoid.
+ * `trigger-service.ts` uses this function too: a proposal validated here and
+ * armed there must agree on what "09:00 in Europe/Berlin" is. `new Date(naive)`
+ * would read the string in the SERVER's zone (UTC), which is the bug this
+ * exists to avoid.
  *
- * KNOWN LIMIT, INHERITED DELIBERATELY (codex round-2 finding). The offset is
- * inferred at a single reference instant and not round-tripped, so the two DST
- * edge cases are imprecise: a wall clock inside a spring-forward GAP (a time
- * that does not exist) maps to a nearby real instant rather than being refused,
- * and a fall-back AMBIGUOUS time resolves to one of its two instants without an
- * explicit policy. This is the SHIPPED behaviour of the scheduling form, and
- * making the conversational path stricter would be worse, not better: the
- * proposal and the form would then disagree about what a confirmed schedule
- * means, which is the one thing §VI's "confirm what you see" cannot survive.
- * Closing it is a change to BOTH, on its own issue.
+ * A wall clock that a clock change leaves out names no instant: NaN, as for a day
+ * that is not in the calendar.
+ *
+ * KNOWN LIMIT. A wall clock that a clock change repeats is read with the offset in
+ * force at that clock time in UTC, and nobody is asked.
  */
-export function naiveDatetimeToUtcMs(naive: string, timezone: string): number {
-  const padded = naive.length === 16 ? `${naive}:00` : naive;
-  const asUtcMs = new Date(`${padded}Z`).getTime();
-  if (Number.isNaN(asUtcMs)) return NaN;
-  let parts: Intl.DateTimeFormatPart[];
+export function naiveDatetimeToUtcMs(naive: unknown, timezone: string): number {
+  // A server action passes on whatever the request holds.
+  const read = typeof naive === "string" ? ONE_OFF_TIME.exec(naive) : null;
+  if (!read) return NaN;
+  const [text, day, zone] = read;
+  const asUtcMs = Date.parse(zone ? text : `${text}Z`);
+  // `Date` turns February 30 into March 1. A day that is not in the calendar is refused.
+  if (Number.isNaN(asUtcMs) || new Date(asUtcMs).toISOString().slice(0, 10) !== day) return NaN;
+  let format: Intl.DateTimeFormat;
   try {
-    parts = new Intl.DateTimeFormat("en-US", {
+    format = new Intl.DateTimeFormat("en-US", {
       timeZone: timezone,
       year: "numeric",
       month: "2-digit",
@@ -362,19 +409,27 @@ export function naiveDatetimeToUtcMs(naive: string, timezone: string): number {
       minute: "2-digit",
       second: "2-digit",
       hour12: false,
-    }).formatToParts(new Date(asUtcMs));
+    });
   } catch {
     // An unknown IANA zone. NaN, so both the propose check and the install
     // translation refuse rather than silently scheduling in UTC.
     return NaN;
   }
-  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
-  const rawHour = get("hour");
-  const tzHour = rawHour === "24" ? "00" : rawHour;
-  const inTzMs = new Date(
-    `${get("year")}-${get("month")}-${get("day")}T${tzHour}:${get("minute")}:${get("second")}Z`,
-  ).getTime();
-  if (Number.isNaN(inTzMs)) return NaN;
-  return asUtcMs + (asUtcMs - inTzMs);
+  if (zone) return asUtcMs;
+  const offsetAt = (ms: number) => {
+    const second = Math.floor(ms / 1000) * 1000;
+    const parts = format.formatToParts(second);
+    const get = (type: string) => Number(parts.find((p) => p.type === type)?.value);
+    return Date.UTC(get("year"), get("month") - 1, get("day"), get("hour") % 24, get("minute"), get("second")) - second;
+  };
+  // Near a clock change the offset at the first guess is another one. The
+  // instant whose own offset gives this wall clock is the one that is meant.
+  const guessed = offsetAt(asUtcMs);
+  const first = asUtcMs - guessed;
+  const found = offsetAt(first);
+  const second = asUtcMs - found;
+  const instant = found !== guessed && offsetAt(second) === found ? second : first;
+  // A clock time that the change leaves out has no instant that reads back as it.
+  return instant + offsetAt(instant) === asUtcMs ? instant : NaN;
 }
 

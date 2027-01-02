@@ -18,8 +18,8 @@
  */
 import "server-only";
 
-import { can, AuthzError, POLICY_VERSION, logAuditEvent } from "@/lib/authz";
-import type { ActorContext, Permission, ResourceRef, AuditEventInput } from "@/lib/authz";
+import { can, AuthzError, POLICY_VERSION } from "@/lib/authz";
+import type { ActorContext, Permission, ResourceRef } from "@/lib/authz";
 import {
   enforceResourceAccess,
   type ResourceForAccessCheck,
@@ -27,12 +27,12 @@ import {
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 import {
   readTeamsForUser,
-  readProjectGrantsForUser,
+  readProjectGrantsForUserInOrg,
   type ProjectGrant,
 } from "@/lib/better-auth-db";
-import { isPlatformAdmin, resolveOrgRoleForUser } from "@/lib/auth-session";
+import { isPlatformAdmin, resolveActorGrantsForUserInOrg, resolveOrgRoleForUser } from "@/lib/auth-session";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
-import { resolveCallerPlatformRole } from "./frame-role-hints";
+import { carriedOrgRole, ownRolesCountIn, resolveCallerPlatformRole } from "./frame-role-hints";
 // OBO scope-ceiling helpers (pure zero-dep subpath — never the heavy facade).
 //  - `resourceWithinCeiling` + `CeilingResource`: facet form used by the skills
 //    gate (`requireResourceAccess`, #1052) AND the agent-template rows
@@ -494,12 +494,15 @@ function matchSkillAccessToken(
  * (system/team/organization/workspace/project/personal/agent) collapses onto the
  * ceiling's owner axis (user/team/organization/workspace) + project refinement:
  *
- *   - system                 → no tenant/owner/project ⇒ outside EVERY org-floored
+ *   - system                 → unless the policy names the actor's organization:
+ *                              no tenant/owner/project ⇒ outside EVERY org-floored
  *                              ceiling (a platform-global skill is never within an
  *                              agent's org/user/team/project anchor → denied).
  *   - organization           → owner {organization, org}, orgId = the skill's REAL
  *                              owning org (`resource.organizationId`), so a
  *                              cross-org org-skill fails the ceiling's org floor.
+ *   - policy names the
+ *     actor's organization   → orgId = that organization, whatever the label says.
  *   - team | workspace       → owner {tier, ownerId}.
  *   - project                → projectId = ownerId (the project id); no owner element.
  *   - personal | agent | ⊥   → owner {user, ownerId} (personal clamps to user tier).
@@ -516,10 +519,14 @@ function skillResourceToCeilingFacets(
   actor: ActorContext,
 ): CeilingResource {
   const level = resource.level;
-  if (level === "system") {
+  // A policy that names the run's organization shares the skill there. The
+  // label holds no organization id for such a skill, and it can still read
+  // "system", so the policy in effect decides before the label (cinatra#8305).
+  const namesOwn = Boolean(actor.organizationId) && resource.policy?.includes(`org:${actor.organizationId}`);
+  if (level === "system" && !namesOwn) {
     return { orgId: null, owner: null, projectId: null };
   }
-  const orgId = resource.organizationId ?? actor.organizationId ?? null;
+  const orgId = (namesOwn ? actor.organizationId : resource.organizationId) ?? actor.organizationId ?? null;
   if (level === "project") {
     return { orgId, owner: null, projectId: resource.ownerId ?? null };
   }
@@ -528,7 +535,7 @@ function skillResourceToCeilingFacets(
       ? { orgId, owner: { tier: level, id: resource.ownerId }, projectId: null }
       : { orgId, owner: null, projectId: null };
   }
-  if (level === "organization") {
+  if (level === "organization" || level === "system") {
     return {
       orgId,
       owner: orgId ? { tier: "organization", id: orgId } : null,
@@ -543,8 +550,16 @@ function skillResourceToCeilingFacets(
 }
 
 /**
- * Async adapter: resolves teamIds and projectIds from the DB, then delegates
- * to buildActorContextFromPrimitive.
+ * Async adapter: resolves the caller's teams, team roles, project grants and
+ * organization role from the DB, then delegates to buildActorContextFromPrimitive.
+ *
+ * A person's own call takes them from the one place the pages use
+ * (`resolveActorGrantsForUserInOrg`), for the organization `orgId` names. A call
+ * from a run, from another agent or with a bounded token gets the memberships
+ * without team roles, and the organization role its request carries
+ * (`carriedOrgRole`). Both have the project grants of `orgId`, and of projects
+ * that belong to no organization. A failed read of the memberships is never read
+ * as "none": it stops the call.
  *
  * PRECONDITION: actor.userId and orgId must both be non-null for DB queries
  * to run. If either is falsy, teamIds/projectIds remain undefined and any
@@ -558,59 +573,35 @@ export async function actorContextFromMcpRequest(
   orgId?: string | null,
 ): Promise<ActorContext> {
   let teamIds: string[] | undefined;
+  let teamRoles: ActorContext["teamRoles"];
   let projectGrants: ProjectGrant[] | undefined;
+  let orgRole: ActorContext["orgRole"];
 
   if (actor.userId && orgId) {
-    const teams = await readTeamsForUser(actor.userId, orgId);
-    teamIds = teams.map((t) => t.id);
-    // Route through the canonical resolver
-    // (owned ∪ accessed, role-by-authority, active-org-anchored). teamRoles
-    // is unavailable from public."teamMember" (no role column; verified
-    // better-auth-db.ts:93) — missing teamRoles degrades a team-owned
-    // implicit grant to {read, team} which is safe (never over-grants) and
-    // preserves the binary projectIds back-compat.
-    projectGrants = await readProjectGrantsForUser(actor.userId, orgId, {
-      teamIds,
-    });
+    if (ownRolesCountIn(orgId, actor)) {
+      ({ teamIds, teamRoles, projectGrants, orgRole } = await resolveActorGrantsForUserInOrg(actor.userId, orgId, undefined, readProjectGrantsForUserInOrg));
+    } else {
+      teamIds = (await readTeamsForUser(actor.userId, orgId)).map((team) => team.id);
+      projectGrants = await readProjectGrantsForUserInOrg(actor.userId, orgId, { teamIds });
+      orgRole = carriedOrgRole(orgId, actor);
+    }
   }
 
   // The caller's own platform role: without it the kernel's `platform_admin`
   // check inside requireResourceAccess never passes for an administrator.
   const platformRole = await resolveCallerPlatformRole(actor);
 
-  // Use the orgRole carried natively on the MCP request context (resolved
-  // once at transport context-build time) instead of re-resolving the
-  // membership row per gate. ORG-MATCH GUARD (fail closed): the carried role
-  // is only meaningful for the transport's own (userId, orgId) identity
-  // pair, but this adapter's `orgId` param is sometimes the RESOURCE's org
-  // (e.g. template.orgId at handlers.ts agent_template delete) — attaching a
-  // role resolved for a different org would mis-scope authority across
-  // orgs. Additionally require the store userId to match the envelope's
-  // actor.userId so a forwarded envelope for another principal never
-  // inherits the transport caller's role. On any mismatch the hint stays
-  // undefined and the kernel/gates keep their existing on-demand
-  // `resolveOrgRoleForUser` fallback behavior (never widens).
-  let orgRole: "org_owner" | "org_admin" | "member" | undefined;
-  const requestCtx = mcpRequestContextStorage.getStore();
-  if (
-    requestCtx?.orgRole &&
-    orgId != null &&
-    requestCtx.orgId === orgId &&
-    actor.userId != null &&
-    requestCtx.userId === actor.userId
-  ) {
-    orgRole = requestCtx.orgRole;
-  }
-
   // Pass projectGrants (canonical axis); projectIds is derived inside
   // buildActorContextFromPrimitive (single derivation).
   const built = buildActorContextFromPrimitive(actor, orgId, {
     teamIds,
+    ...(teamRoles ? { teamRoles } : {}),
     projectGrants,
     platformRole,
     orgRole,
   });
 
+  const requestCtx = mcpRequestContextStorage.getStore();
   // Thread the agent-run OBO scope-ceiling from the transport request frame onto
   // the kernel actor so `requireResourceAccess` can confine delegated skill reads
   // to the agent's anchored scope. Present ONLY for agent-run OBO delegations
@@ -1007,6 +998,21 @@ function matchRunVisibilityToken(
   return true;
 }
 
+type MembershipReader = typeof resolveOrgRoleForUser;
+
+/** One reader per list and caller, including the second pass over the page. */
+export function runListMembershipReader(): MembershipReader {
+  const reads = new Map<string, ReturnType<MembershipReader>>();
+  return (orgId, userId) => {
+    let read = reads.get(orgId);
+    if (!read) {
+      read = resolveOrgRoleForUser(orgId, userId);
+      reads.set(orgId, read);
+    }
+    return read;
+  };
+}
+
 /**
  * Enforce run-level access. Resolves silently on allow, throws AuthzError on deny.
  *
@@ -1024,6 +1030,7 @@ export async function enforceRunAccess(
   actor: PrimitiveActorContext | null | undefined,
   op: RunAccessOperation,
   roles?: ActorRoleHints,
+  readMembership: MembershipReader = (orgId, userId) => resolveOrgRoleForUser(orgId, userId),
 ): Promise<void> {
   if (!run) {
     throw new AuthzError({
@@ -1224,19 +1231,38 @@ export async function enforceRunAccess(
   // acting in: it can never grant a multi-org user cross-active-org access, and
   // a session-backed caller that forgets `actorOrganizationId` degrades to the
   // pre-P4 deny (never a widening) rather than defaulting the org to run.orgId.
-  // Also excludes owner/co-owner (already returned above) and platform_admin
-  // (bypasses every gate). MUST run BEFORE the kernel probe so an org admin
-  // actually passes `can()` for run.read/list. resolveOrgRoleForUser is
-  // per-request cached, so the list path's per-row calls collapse to one query.
+  // Also excludes owner/co-owner (already returned above), a platform_admin
+  // named by the role hints (bypasses every gate) and a verified account acting
+  // under its own id (it has no membership). MUST run BEFORE the kernel probe so
+  // an org admin actually passes `can()` for run.read/list. A list shares one
+  // lookup per organization.
+  //
+  // A platform administrator is recognised where the kernel recognises one: by
+  // the role hints, else by what the actor carries.
+  const platformAdmin =
+    (roles?.platformRole ??
+      (buildActorContextFromPrimitive(actor, run.orgId ?? null).roles?.includes("platform_admin")
+        ? "platform_admin"
+        : actor.platformRole)) === "platform_admin";
+  const ownAccount = !!actor.serviceAccountId && actor.serviceAccountId === actor.userId;
+  // An account reads the runs of its own organization, which its row names. One
+  // without an organization reads no organization's run. The bridge below would
+  // take the run's organization for a missing one, so this is asked here.
+  if (ownAccount && !platformAdmin && run.orgId && actor.orgId !== run.orgId) {
+    throw new AuthzError({ statusCode: 404, reason: "hidden", message: "Not found." });
+  }
   let effectiveRoles = roles;
+  let membership: ReturnType<MembershipReader> | undefined;
   if (
     roles?.orgRole === undefined &&
     roles?.platformRole !== "platform_admin" &&
+    !ownAccount &&
     actor.userId &&
     run.orgId &&
     roles?.actorOrganizationId === run.orgId
   ) {
-    const derivedOrgRole = await resolveOrgRoleForUser(run.orgId, actor.userId);
+    membership = readMembership(run.orgId, actor.userId);
+    const derivedOrgRole = await membership;
     if (derivedOrgRole) effectiveRoles = { ...roles, orgRole: derivedOrgRole };
   }
 
@@ -1303,6 +1329,20 @@ export async function enforceRunAccess(
       reason: "forbidden",
       message: `Run access denied: token scope insufficient (required ${permission}).`,
     });
+  }
+
+  // Another person's run requires current membership, even with role hints (#7448).
+  // A caller without an identity has none. Only the product's own workers, which
+  // act for no caller, are not asked.
+  // A start is no view of another person's run: the install-scope gate
+  // (assertAgentRunScopeAuthorized) asks the membership before a run exists.
+  if (run.orgId && actor.actorType !== "system" && !platformAdmin && !ownAccount && !templateProbe) {
+    const currentRole = actor.userId
+      ? await (membership ?? readMembership(run.orgId, actor.userId))
+      : undefined;
+    if (!currentRole) {
+      throw new AuthzError({ statusCode: 403, reason: "forbidden", message: "Run access denied." });
+    }
   }
 
   // Tighten the kernel allow decision against the configured
@@ -1379,31 +1419,9 @@ export async function checkConnectorAccess(
   }
 }
 
-// ---------------------------------------------------------------------------
-// agent_get read authorization
-// ---------------------------------------------------------------------------
-/**
- * Cross-org read gate for the `agent_get` MCP handler. `agent_get` returns a
- * FULL agent template (including its agentAuthPolicy + input schemas); without
- * this gate any authenticated MCP caller who knows (or guesses) a template id
- * could read any template across orgs. Mirrors the org-scoped sibling read
- * paths (agent_list / agent_run_get):
- *   - a non-admin with no active org is denied BEFORE any store read;
- *   - a non-admin may only read a template in their active org — a cross-org row
- *     is 404-hidden (returns the same "Template not found" as a genuine miss, so
- *     a cross-org template's existence is not disclosed) and the denied read is
- *     audited;
- *   - a platform admin may read across orgs (consistent with agent_list's admin
- *     path); a legacy null-org template is denied to non-admins (fail-closed).
- *
- * `organizationId` / `isAdmin` are resolved by the caller from the server-only,
- * unforgeable actor envelope (falling back to the Better Auth session) — never
- * caller-supplied tool input. Returns the template on success, or an `{ error }`
- * envelope on denial/miss (the handler forwards either verbatim).
- */
 /**
  * Facet-based agent-run OBO scope-ceiling test for an agent-template row
- * (W2/#1051) — shared by `agent_get` (authorizeAgentTemplateRead) and the
+ * (W2/#1051) — shared by `agent_get`, the version tools and the
  * `agent_list` per-row filter. Returns `true` when no ceiling applies (a
  * non-OBO caller: `oboCeiling` undefined). Agent templates carry no project
  * refinement, so a project-anchored ceiling (a `{project,P}` element under
@@ -1430,65 +1448,6 @@ export function agentTemplateWithinOboCeiling(
     },
     oboCeiling,
   );
-}
-
-export async function authorizeAgentTemplateRead(
-  actor:
-    | { userId?: string; actorType?: string; source?: string; oboCeiling?: OboCeilingChain }
-    | undefined,
-  templateId: string,
-  organizationId: string | undefined,
-  isAdmin: boolean,
-): Promise<unknown> {
-  if (!organizationId && !isAdmin) {
-    return { error: "Active organization required." };
-  }
-  // Dynamic import avoids a static cycle with ../store (which type-imports this
-  // module); ../store is already reachable via the handlers hub, so gating here
-  // adds no new module to any route's reachable first-party graph.
-  const { readAgentTemplateById } = await import("./store");
-  const template = await readAgentTemplateById(templateId);
-  if (!template) return { error: `Template not found: ${templateId}` };
-  if (!isAdmin && (template as { orgId?: string | null }).orgId !== organizationId) {
-    void logAuditEvent({
-      actorPrincipalId: actor?.userId,
-      actorPrincipalType: (actor?.actorType as AuditEventInput["actorPrincipalType"]) ?? "human",
-      authSource: (actor?.source as AuditEventInput["authSource"]) ?? "mcp",
-      resourceType: "agent_template",
-      resourceId: templateId,
-      operation: "read",
-      decision: "denied",
-      policyVersion: POLICY_VERSION,
-    });
-    return { error: `Template not found: ${templateId}` };
-  }
-  // Agent-run OBO scope-ceiling (W2/#1051): confine a delegated agent to
-  // agent-template rows within its anchored scope, checked before the row is
-  // returned (and after the org-tenant guard above). Fires only for
-  // agent-run-OBO actors (`actor.oboCeiling` present); a null anchor normalizes
-  // to the organization tier (deny narrower agents, per the derive convention).
-  // Denials are surfaced as the same 404-equivalent "not found" as the
-  // cross-org guard so a confined agent cannot enumerate template ids.
-  if (
-    actor?.oboCeiling &&
-    !agentTemplateWithinOboCeiling(
-      actor.oboCeiling,
-      template as { orgId?: string | null; ownerLevel?: string | null; ownerId?: string | null },
-    )
-  ) {
-    void logAuditEvent({
-      actorPrincipalId: actor?.userId,
-      actorPrincipalType: (actor?.actorType as AuditEventInput["actorPrincipalType"]) ?? "human",
-      authSource: (actor?.source as AuditEventInput["authSource"]) ?? "mcp",
-      resourceType: "agent_template",
-      resourceId: templateId,
-      operation: "read",
-      decision: "denied",
-      policyVersion: POLICY_VERSION,
-    });
-    return { error: `Template not found: ${templateId}` };
-  }
-  return template;
 }
 
 // ---------------------------------------------------------------------------
@@ -1639,6 +1598,15 @@ export function agentStartRefusalSentence(err: unknown): string | null {
 }
 
 /**
+ * The person-facing sentence when who may start the agent could not be read (`AgentStartAccessUnreadableError`,
+ * ./agent-start-access). It is no refusal: the same start may be tried again. Null for any other error.
+ */
+export function agentStartUnreadableSentence(err: unknown): string | null {
+  const { code, message } = (err as { code?: unknown; message?: unknown } | null | undefined) ?? {};
+  return code === "AGENT_START_ACCESS_UNREADABLE" ? String(message) : null;
+}
+
+/**
  * What a start that threw answers with — the caller-facing half of the refusal
  * above (cinatra#2935, lifecycle-b W5d).
  *
@@ -1665,6 +1633,8 @@ export function startFailureAnswer(
   identifierForError: string,
 ): { error: string; code?: string } {
   const message = err instanceof Error ? err.message : String(err);
+  const unreadable = agentStartUnreadableSentence(err);
+  if (unreadable) return { error: unreadable, code: "AGENT_START_ACCESS_UNREADABLE" };
   const refusal = agentStartRefusalSentence(err);
   if (!refusal) return { error: `Run failed: ${message}` };
   console.warn(
@@ -1857,6 +1827,40 @@ export function evaluateActorWithinAgentTemplateScope(
         : { allowed: true, level, via: "org_member" };
     }
   }
+}
+
+/**
+ * Whether the person may change the agent by role: `agent.update` on it (held
+ * by organization owners and administrators, and by the developer role where a
+ * grant of it covers the agent: a grant for the whole organization, or for the
+ * team or project the agent's access setting names), and the person is inside
+ * the agent's place and its access setting (who may use it). Without a setting
+ * the setting is owner only. `grants` are the person's role grants in `orgId`.
+ */
+export function roleAllowsAgentUpdate(
+  person: ActorContext, orgId: string, agent: AgentTemplateScopeRef, setting: AgentAuthPolicy | null,
+  grants: readonly { role: string; scopeLevel: string; scopeRecordId: string }[],
+): boolean {
+  const policy = resolveEffectivePolicy(null, { agentAuthPolicy: setting });
+  const named = new Set<string>([
+    ...policy.runListVisibility, ...policy.runDataVisibility, ...policy.runExecuteVisibility,
+  ].map(String));
+  // A role grant names its scope; the developer role counts only where its scope covers this agent.
+  const developerHere = grants.some((grant) =>
+    grant.role === "developer"
+    && ((grant.scopeLevel === "organization" && grant.scopeRecordId === orgId)
+      || named.has(`${grant.scopeLevel}:${grant.scopeRecordId}`)));
+  const actor = { ...person, roles: developerHere ? ["developer"] : [] };
+  const ref: ResourceRef = {
+    resourceType: "agent",
+    resourceId: agent.id,
+    organizationId: agent.orgId ?? undefined,
+    ownerType: agent.ownerLevel === "team" ? "team" : agent.ownerLevel === "user" ? "user" : "organization",
+    ownerId: agent.ownerId ?? agent.orgId ?? undefined,
+  };
+  return can(actor, "agent.update", ref)
+    && evaluateActorWithinAgentTemplateScope(agent, actor).allowed
+    && policyAllows(policy, "execute", actor);
 }
 
 /**

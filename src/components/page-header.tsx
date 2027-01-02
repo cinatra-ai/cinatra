@@ -29,6 +29,12 @@ interface PageHeaderProps {
   label?: string;
   description?: string;
   /**
+   * Let the description take as many lines as it needs. Default false: the
+   * header holds it to one line on every page. Set it only on a page whose
+   * design spec says that the description is never cut.
+   */
+  descriptionWraps?: boolean;
+  /**
    * A MONO META LINE beneath the title — the ratified drawing's own header
    * shape for a surface that names a record rather than a section: the type,
    * the revision, and the row facts the host authorized. Rendered as one line
@@ -88,7 +94,11 @@ interface PageHeaderProps {
  * one-line token edit in `@cinatra-ai/design/tokens.css`.
  */
 export const pageTitleVariants = cva(
-  "font-display italic font-extrabold text-balance",
+  // The default theme draws the page header of its design: the sans face,
+  // upright, weight 600. The retro theme draws the display face, italic 800:
+  // retro.css holds that rule on the `page-title` slot (cinatra#6724). The
+  // text-page-title-* sizes give both themes the tight title tracking.
+  "font-sans font-semibold text-balance",
   {
     variants: {
       size: {
@@ -108,6 +118,7 @@ export function PageHeader({
   titleContent,
   label,
   description,
+  descriptionWraps = false,
   meta,
   actions,
   size = "lg",
@@ -144,9 +155,13 @@ export function PageHeader({
             </p>
           )}
           <h1
+            data-slot="page-title"
+            // The neutral title has no top margin. The retro display face takes
+            // an 8px optical lift on a lg title with no label above it; retro.css
+            // reads this attribute for that lift (cinatra#6724).
+            data-optical-lift={size === "lg" && !label && !centered ? "" : undefined}
             className={cn(
               pageTitleVariants({ size }),
-              size === "lg" && !label && !centered && "-mt-2",
               tone === "mustard" && "text-brand-mustard",
               tone === "ink" && "text-foreground",
               label && "mt-2"
@@ -165,7 +180,14 @@ export function PageHeader({
                line for every page rather than each caller shortening its own
                string (cinatra#2807 fix leg 5 — the project landing's wrapped to
                two). */
-            <p className="mt-1 line-clamp-1 max-w-[64ch] text-sm text-pretty leading-[1.55] text-muted-foreground">{description}</p>
+            <p
+              className={cn(
+                "mt-1 max-w-[64ch] text-sm text-pretty leading-[1.55] text-muted-foreground",
+                !descriptionWraps && "line-clamp-1"
+              )}
+            >
+              {description}
+            </p>
           )}
         </div>
         {actions && (
@@ -180,7 +202,11 @@ export function PageHeader({
               // button is the size it always was).
               "max-sm:min-w-0 max-sm:shrink max-sm:flex-wrap",
               "max-sm:[&>[data-slot=button]]:h-auto max-sm:[&>[data-slot=button]]:min-h-8 max-sm:[&>[data-slot=button]]:max-w-full max-sm:[&>[data-slot=button]]:py-1 max-sm:[&>[data-slot=button]]:text-center max-sm:[&>[data-slot=button]]:whitespace-normal",
-              "max-sm:[&>[data-slot=button][data-size=sm]]:min-h-7"
+              "max-sm:[&>[data-slot=button][data-size=sm]]:min-h-7",
+              // A slot that holds a row of stacked buttons (FormActions) takes
+              // the full width below 640px, so the buttons fill it under the
+              // title block. Every other slot keeps its width.
+              "max-sm:has-[>[data-slot=form-actions]]:w-full"
             )}
           >
             {actions}

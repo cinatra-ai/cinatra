@@ -1,0 +1,156 @@
+/**
+ * cinatra#7462: what the run page reads after a stopped run was resumed: the real stream route over the real event log
+ * (real Redis), the real stop and the real resume (real Postgres).
+ *
+ *   CINATRA_TEST_DB_URL=... REDIS_URL=... pnpm --filter @cinatra-ai/agents test:integration resume-seen-on-the-run-page-7462
+ */
+import { randomUUID } from "node:crypto";
+import { Client } from "pg";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+
+import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
+import { endPublishDecisionSuite } from "./__fixtures__/publish-decision-suite-teardown";
+
+const TEST_SCHEMA = "cinatra_test_resume_page_7462";
+const DB_URL = process.env.SUPABASE_DB_URL ?? "";
+const PRIOR_SCHEMA = process.env.SUPABASE_SCHEMA;
+const HAS_DB = DB_URL !== "" && !isPlaceholderDbUrl(DB_URL);
+const ORG = "org-7462";
+const USER = "user-7462";
+
+vi.mock("@/lib/auth-session", async (orig) => {
+  const session = { user: { id: "user-7462" }, session: { activeOrganizationId: "org-7462" } };
+  return {
+    ...(await orig<Record<string, unknown>>()),
+    getAuthSession: async () => session, requireAuthSession: async () => session, isPlatformAdmin: () => false,
+    resolveOrgRoleForUser: async () => "member",
+    resolveActorGrantsForUserInOrg: async () => ({ projectGrants: [], teamIds: [], orgRole: "member" }),
+  };
+});
+vi.mock("next/cache", () => ({ revalidatePath: () => undefined }));
+vi.mock("../wayflow-url", async (orig) => ({ ...(await orig<Record<string, unknown>>()), resolveWayflowUrl: () => "http://wayflow.test" }));
+vi.mock("../store", async (orig) => ({ ...(await orig<Record<string, unknown>>()), readAgentTemplateById: async () => ({ id: "tpl", packageName: "@example-org/made-up-agent" }) }));
+
+let admin: Client;
+let GET: (request: Request, context: { params: Promise<{ runId: string }> }) => Promise<Response>;
+let action: typeof import("../orchestrator-actions");
+let publishAgUiEvent: (runId: string, event: never) => Promise<unknown>;
+let dbMod: typeof import("../db");
+
+beforeAll(async () => {
+  if (!HAS_DB) return;
+  process.env.SUPABASE_SCHEMA = TEST_SCHEMA;
+  admin = new Client({ connectionString: DB_URL });
+  await admin.connect();
+  await admin.query(`DROP SCHEMA IF EXISTS "${TEST_SCHEMA}" CASCADE`);
+  await admin.query(`CREATE SCHEMA "${TEST_SCHEMA}"`);
+  const { buildCreateStoreSchemaQueries } = await import("@/lib/drizzle-store");
+  const { replayStoreSchema } = await import("@/lib/test-support/store-schema-replay");
+  await replayStoreSchema(admin, buildCreateStoreSchemaQueries(TEST_SCHEMA), { additionalHeads: ["DO $$ "] });
+  (globalThis as { __cinatraPostgresSchemaInitialized?: boolean }).__cinatraPostgresSchemaInitialized = true;
+  await admin.query(`INSERT INTO public."organization" (id, name, slug, "createdAt") VALUES ($1, $1, $1, now()) ON CONFLICT (id) DO NOTHING`, [ORG]);
+  // Who may start the agent is no part of the question.
+  vi.spyOn(await import("../agent-run-serde"), "assertAgentRunDispatchAuthorized").mockResolvedValue(undefined);
+  ({ GET } = await import("@/app/api/agents/runs/[runId]/stream/route"));
+  ({ publishAgUiEvent } = await import("@cinatra-ai/agent-ui-protocol/server") as never);
+  action = await import("../orchestrator-actions");
+  dbMod = await import("../db");
+}, 120_000);
+afterAll(async () => {
+  if (!HAS_DB) return;
+  await endPublishDecisionSuite({
+    pool: dbMod?.agentBuilderPool, admin, dropSchemaSql: `DROP SCHEMA IF EXISTS "${TEST_SCHEMA}" CASCADE`, priorSchema: PRIOR_SCHEMA,
+  });
+});
+
+type Frame = { id: string; type: string; status?: string; reviewTaskId?: string; xRenderer?: string };
+/** The run's frames as the page gets them. `until` ends the reading; without it the server ends the stream. */
+async function read(runId: string, query = "", until?: (frame: Frame) => boolean): Promise<Frame[]> {
+  const page = new AbortController();
+  const response = await GET(new Request(`https://app.test/api/agents/runs/${runId}/stream${query}`, { signal: page.signal }), { params: Promise.resolve({ runId }) });
+  expect(response.status).toBe(200);
+  const frames: Frame[] = [];
+  let text = "";
+  const decoder = new TextDecoder();
+  for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
+    text += decoder.decode(chunk, { stream: true });
+    for (let end = text.indexOf("\n\n"); end >= 0; end = text.indexOf("\n\n")) {
+      const entry = /^id: (\S+)\ndata: (.*)$/.exec(text.slice(0, end));
+      text = text.slice(end + 2);
+      if (!entry) continue;
+      const frame = { id: entry[1], ...JSON.parse(entry[2]) } as Frame;
+      frames.push(frame);
+      if (until?.(frame)) { page.abort(); return frames; }
+    }
+  }
+  return frames;
+}
+const words = (frames: Frame[]) => frames.map(({ type, status }) => (status ? `${type} ${status}` : type));
+const statusOf = async (runId: string) => (await admin.query(`SELECT status FROM "${TEST_SCHEMA}"."agent_runs" WHERE id = $1`, [runId])).rows[0].status;
+
+const T = (table: string) => `"${TEST_SCHEMA}"."${table}"`;
+const AUTHORITY = { orgId: ORG, can: () => true } as never;
+const stop = async (runId: string) => expect(await action.cancelOrchestratorAction(runId)).toEqual({ ok: true });
+const resume = async (runId: string) => expect(await action.resumeStoppedOrchestratorAction(runId)).toEqual({ ok: true });
+const atQuestion = (frame: Frame) => frame.type === "INTERRUPT";
+
+/** A run whose flow started, came to its question and was then stopped there by its person. */
+async function stoppedRun(): Promise<string> {
+  const runId = `run-${randomUUID()}`;
+  const [task, context] = [`task-1-${runId}`, `ctx-${runId}`];
+  await admin.query(`INSERT INTO ${T("agent_runs")} (id, template_id, org_id, status, input_params, run_by, execution_attempt_id, a2a_context_id, a2a_task_id)
+    VALUES ($1, 'tpl', $2, 'running', '{}', $3, 'attempt-before', $4, $5)`, [runId, ORG, USER, context, task]);
+  await publishAgUiEvent(runId, { type: "RUN_STARTED", threadId: runId, runId } as never);
+  const store = await import("../store");
+  await store.writeDurableHitlGateArtifact({ runId, reviewTaskId: `wayflow-${task}`, xRenderer: "question", inputSchema: { type: "object", properties: { note: { type: "string" } } }, values: {} });
+  await admin.query(`INSERT INTO ${T("agent_run_waiting_conversations")} (run_id, org_id, context_id, task_id, flow_sha256, ciphertext, iv) VALUES ($1, $2, $3, $4, 'flow', 'text', 'iv')`, [runId, ORG, context, task]);
+  await store.transitionRunStatus(runId, "running", "pending_approval", { pauseTaskId: task }, AUTHORITY);
+  await stop(runId);
+  return runId;
+}
+
+describe.skipIf(!HAS_DB)("the run page after a stopped run was resumed", () => {
+  it("a page that was open reads the start and the question of the run that waits again", async () => {
+    const runId = await stoppedRun();
+    const seen = await read(runId);
+    expect(words(seen)).toEqual(["RUN_STARTED", "RUN_FINISHED stopped"]);
+    // The page follows the log before the run has started again.
+    const next = read(runId, `?after=${seen.at(-1)!.id}`, atQuestion);
+    await resume(runId);
+    const frames = await next;
+    expect(words(frames)).toEqual(["RUN_STARTED", "INTERRUPT"]);
+    expect(seen.map(({ id }) => id)).not.toContain(frames[0].id);
+    expect(await statusOf(runId)).toBe("pending_approval");
+  });
+
+  it("a page loaded after the resume reads the question, not the old end", async () => {
+    const runId = await stoppedRun();
+    await resume(runId);
+    const frames = await read(runId, "", atQuestion);
+    expect(words(frames)).toEqual(["RUN_STARTED", "RUN_STARTED", "INTERRUPT"]);
+    expect(frames.at(-1)).toMatchObject({ reviewTaskId: `wayflow-task-1-${runId}`, xRenderer: "question" });
+  });
+
+  it("a run stopped again after its resume reads as stopped, and can be resumed again", async () => {
+    let questions = 0;
+    const runId = await stoppedRun();
+    await resume(runId);
+    await stop(runId);
+    expect(words(await read(runId))).toEqual(["RUN_STARTED", "RUN_STARTED", "INTERRUPT", "RUN_FINISHED stopped"]);
+    await resume(runId);
+    expect(words(await read(runId, "", (frame) => atQuestion(frame) && ++questions === 2))).toEqual(["RUN_STARTED", "RUN_STARTED", "INTERRUPT", "RUN_STARTED", "INTERRUPT"]);
+  });
+
+  it("a page loaded after a resume of which nothing reached the log reads on behind the old stop", async () => {
+    const runId = await stoppedRun();
+    await admin.query(`UPDATE ${T("agent_runs")} SET status = 'pending_approval' WHERE id = $1`, [runId]);
+    await publishAgUiEvent(runId, { type: "STATE_SNAPSHOT", snapshot: {} } as never);
+    expect(words(await read(runId, "", (frame) => frame.type === "STATE_SNAPSHOT"))).toEqual(["RUN_STARTED", "STATE_SNAPSHOT"]);
+  });
+
+  it("every end that a start follows is passed over, a failed one too", async () => {
+    const runId = await stoppedRun();
+    for (const type of ["RUN_STARTED", "RUN_ERROR", "RUN_STARTED", "RUN_FINISHED"]) await publishAgUiEvent(runId, { type, threadId: runId, runId } as never);
+    expect(words(await read(runId))).toEqual(["RUN_STARTED", "RUN_STARTED", "RUN_STARTED", "RUN_FINISHED"]);
+  });
+});

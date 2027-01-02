@@ -371,7 +371,7 @@ export function HitlConversationPanel({
                      */
                     <div
                       data-run-window-entry="assistant"
-                      className="rounded-control px-3 py-2 text-sm max-w-[80%] bg-surface-muted text-foreground [&>:first-child]:mt-0 [&>:last-child]:mb-0"
+                      className="rounded-control px-3 py-2 text-sm max-w-[80%] break-words bg-surface-muted text-foreground [&>:first-child]:mt-0 [&>:last-child]:mb-0"
                       dangerouslySetInnerHTML={{
                         __html: renderRunWindowMarkdown(entry.content),
                       }}
@@ -403,11 +403,6 @@ export function HitlConversationPanel({
             submitAriaLabel={RUN_WINDOW_SEND_LABEL}
             canSubmitEmpty={false}
             pending={promptPending}
-            fieldClassName="border-line shadow-lg"
-            // Paperclip surfaces only when the caller opts in via
-            // `enableAttachments`. PromptField shows the paperclip iff
-            // `onAttachmentsSelected` is defined; an undefined prop =
-            // no paperclip = byte-identical legacy.
             onAttachmentsSelected={
               enableAttachments ? handleAttachmentsSelected : undefined
             }

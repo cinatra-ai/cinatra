@@ -1,7 +1,11 @@
 import "server-only";
 
 import { MarketplaceMcpError, type MarketplaceRowEligibility } from "@cinatra-ai/marketplace-mcp-client";
-import { createHttpMarketplaceMcpClient } from "@cinatra-ai/marketplace-mcp-client/http-client";
+import {
+  createHttpMarketplaceMcpClient,
+  resolveMarketplaceBaseUrl,
+  whyNothingArrived,
+} from "@cinatra-ai/marketplace-mcp-client/http-client";
 
 import { readInstanceIdentity } from "@/lib/instance-identity-store";
 import {
@@ -10,6 +14,7 @@ import {
   resolveConsumerOrVendorMarketplaceToken,
   resolveConsumerOrVendorMarketplaceTokenOrUndefined,
 } from "@/lib/marketplace-credentials";
+import { submissionLogin } from "@/lib/marketplace-connection";
 
 import type {
   ApprovalAction,
@@ -36,7 +41,8 @@ import type {
 //     (`MARKETPLACE_ADMIN_TOKEN`) — #1224, same credential as vendor-app moderation.
 //   • my submissions (self)                    → `resolveConsumerOrVendorMarketplaceToken`
 //     (env override → consumer attachment → legacy vendor token; the same
-//     reader as the self drill-down page and withdraw, cinatra#6600).
+//     reader as the self drill-down page and withdraw, cinatra#6600). The list
+//     takes the key of the instance's connection first; withdraw does not.
 //   • vendor-application moderation           → `resolveMarketplaceAdminToken()`
 //     (`MARKETPLACE_ADMIN_TOKEN`).
 //   • my vendor-application status            → `resolveConsumerOrVendorMarketplaceToken`
@@ -91,6 +97,24 @@ export function resolveInstanceToken(): string | undefined {
 
 export function hasInstanceToken(): boolean {
   return resolveInstanceToken() !== undefined;
+}
+
+/**
+ * The login of a submit and of the list of submissions: the key of the
+ * connection when the instance is connected, else {@link resolveInstanceToken}.
+ * Throws for a connection that cannot be used.
+ */
+export function resolveSubmissionsToken(): string | undefined {
+  return submissionLogin(resolveInstanceToken);
+}
+
+/** True also for a connection that cannot be used: its list then fails, and is not hidden. */
+export function hasSubmissionsToken(): boolean {
+  try {
+    return resolveSubmissionsToken() !== undefined;
+  } catch {
+    return true;
+  }
 }
 
 /** Admin/moderator bearer used by the vendor-application moderation queue, or
@@ -225,7 +249,7 @@ export function resolveOwnVendorApplicationCreatedAt(): string {
  *  calls. (An instance token implies a vendor token, but all three are checked
  *  for robustness / independence from resolution order.) */
 export function anyMarketplaceCredential(): boolean {
-  return hasInstanceToken() || hasAdminToken() || hasVendorToken();
+  return hasInstanceToken() || hasSubmissionsToken() || hasAdminToken() || hasVendorToken();
 }
 
 // --- Vendored marketplace HTTP client factory ------------------------------
@@ -239,6 +263,13 @@ export function anyMarketplaceCredential(): boolean {
 // never re-introduces the vendored name. Returns the client for the bearer.
 export function createMarketplaceClient(token: string) {
   return createHttpMarketplaceMcpClient({ token });
+}
+
+export { whyNothingArrived };
+
+/** The address of the marketplace that {@link createMarketplaceClient} calls. */
+export function marketplaceBaseUrl(): string {
+  return resolveMarketplaceBaseUrl();
 }
 
 // --- Capped, ~60s server cache for the direction counts --------------------

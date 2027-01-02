@@ -73,7 +73,7 @@ vi.mock("../db", () => ({
   agentBuilderPool: { on: () => {}, listenerCount: () => 1, end: vi.fn() },
 }));
 
-import { launchAgentRun } from "../lifecycle-coordinator";
+import { launchAgentRun, RUN_PRODUCERS } from "../lifecycle-coordinator";
 import { deserializeRun } from "../agent-run-serde";
 
 const AUTHORITY = { kind: "system" } as never;
@@ -199,6 +199,13 @@ describe("the attestation a reader of a child run gets", () => {
       ...overrides,
     }) as unknown as Parameters<typeof deserializeRun>[0];
 
+  it("reads a stated time back, and nothing for an absent or malformed one -7454", () => {
+    const statedSchedule = { kind: "scheduled", runAt: "2001-01-01T10:00", timezone: "UTC" };
+    expect(deserializeRun(row({ statedSchedule })).statedSchedule).toEqual(statedSchedule);
+    expect(deserializeRun(row({ statedSchedule: { kind: "scheduled" } })).statedSchedule).toBeNull();
+    expect(deserializeRun(row({})).statedSchedule).toBeNull();
+  });
+
   it("names the task, the attempt, the parent AND what started it", () => {
     // The Measured, with the one reading it lacked: task and attempt were
     // already there, and the fourth is what tells the reader where the run
@@ -223,5 +230,13 @@ describe("the attestation a reader of a child run gets", () => {
     // which is the honest record of a start nobody wrote down.
     const record = deserializeRun(row({}));
     expect(record.launchProducer).toBeNull();
+  });
+
+  it("reads a run whose producer left the inventory, with the stored key unchanged", () => {
+    // cinatra#6285: core no longer dispatches projects, and older runs keep the
+    // key they were launched under. The reader never looks it up.
+    expect(RUN_PRODUCERS.map((p) => p.key)).not.toContain("project_dispatch");
+    const record = deserializeRun(row({ launchProducer: "project_dispatch" }));
+    expect(record.launchProducer).toBe("project_dispatch");
   });
 });

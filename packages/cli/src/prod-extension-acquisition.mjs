@@ -523,8 +523,9 @@ export async function inspectTarball(tarBuffer, { tar, skillFolder = null }) {
   let packageJsonRaw = null;
   const folderPrefix = skillFolder === null ? null : `${skillFolder}/`;
 
-  const parser = tar.t({
-    onReadEntry: (entry) => {
+  const list = tar.t({
+    input: tarBuffer,
+    onEntry: async (entry) => {
       entryCount += 1;
       if (entryCount > MAX_ENTRY_COUNT) {
         violations.push(`entry count exceeds ${MAX_ENTRY_COUNT}`);
@@ -565,11 +566,7 @@ export async function inspectTarball(tarBuffer, { tar, skillFolder = null }) {
         }
         if (!stripped.startsWith(folderPrefix)) {
           if (stripped === "package.json" && entry.type === "File") {
-            const chunks = [];
-            entry.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
-            entry.on("end", () => {
-              packageJsonRaw = Buffer.concat(chunks).toString("utf8");
-            });
+            packageJsonRaw = Buffer.from(await entry.bytes()).toString("utf8");
           }
           return; // outside the pinned folder: neither hashed nor extracted
         }
@@ -587,29 +584,17 @@ export async function inspectTarball(tarBuffer, { tar, skillFolder = null }) {
         violations.push(`${entry.path}: file exceeds the per-file size bound`);
         return;
       }
-      const contentHash = createHash("sha256");
-      const wantPackageJson = folderPrefix === null && stripped === "package.json";
-      const packageJsonChunks = wantPackageJson ? [] : null;
-      entry.on("data", (chunk) => {
-        contentHash.update(chunk);
-        if (packageJsonChunks) packageJsonChunks.push(Buffer.from(chunk));
+      const content = Buffer.from(await entry.bytes());
+      records.push({
+        relPath,
+        executable: ((entry.mode ?? 0) & 0o100) !== 0,
+        sha256: createHash("sha256").update(content).digest("hex"),
       });
-      entry.on("end", () => {
-        records.push({
-          relPath,
-          executable: ((entry.mode ?? 0) & 0o100) !== 0,
-          sha256: contentHash.digest("hex"),
-        });
-        if (packageJsonChunks) packageJsonRaw = Buffer.concat(packageJsonChunks).toString("utf8");
-      });
+      if (folderPrefix === null && stripped === "package.json") packageJsonRaw = content.toString("utf8");
     },
   });
-
-  await new Promise((resolvePromise, reject) => {
-    parser.on("error", (err) => reject(new Error(`[prod-extension-acquisition] tar parse failed: ${err.message}`)));
-    // node-tar list/parse streams emit "end"; "finish" is not reliably emitted.
-    parser.on("end", resolvePromise);
-    parser.end(tarBuffer);
+  await list.catch((err) => {
+    throw new Error(`[prod-extension-acquisition] tar parse failed: ${err.message}`);
   });
 
   return { records, entryCount, packageJsonRaw, violations };
@@ -625,33 +610,32 @@ export async function inspectTarball(tarBuffer, { tar, skillFolder = null }) {
 export async function extractVerifiedTarball(tarBuffer, destDir, { tar, skillFolder = null }) {
   const folderPrefix = skillFolder === null ? null : `${skillFolder}/`;
   mkdirSync(destDir, { recursive: true });
-  await new Promise((resolvePromise, reject) => {
-    const extractor = tar.x({
-      cwd: destDir,
-      strip: folderPrefix === null ? 1 : 1 + skillFolder.split("/").length,
-      // Never apply archive uid/gid: node-tar PRESERVES ownership when the
-      // process runs as root (the Docker build does) unless told otherwise.
-      preserveOwner: false,
-      // Normalize every applied mode to the canonical git pair (0755 dirs,
-      // 0644/0755 files keyed on the owner-exec bit) — the archive writer's
-      // umask (codeload emits 664/775) and any other permission noise never
-      // reach disk, so the applied metadata is exactly what the tree hash
-      // describes. Special bits were already rejected during inspection.
-      onReadEntry: (entry) => {
-        entry.mode = entry.type === "Directory" ? 0o755 : ((entry.mode ?? 0) & 0o100) !== 0 ? 0o755 : 0o644;
-      },
-      filter: (entryPath, entry) => {
-        const { stripped, violation } = classifyEntryPath(entryPath);
-        if (violation) return false;
-        if (folderPrefix !== null && !stripped.startsWith(folderPrefix)) return false;
-        if (((entry.mode ?? 0) & 0o7000) !== 0) return false;
-        if (entry.type === "Directory") return true;
-        return entry.type === "File" && stripped !== "" && stripped !== ACQUISITION_MARKER_FILENAME;
-      },
-    });
-    extractor.on("error", (err) => reject(new Error(`[prod-extension-acquisition] extraction failed: ${err.message}`)));
-    extractor.on("finish", resolvePromise);
-    extractor.end(tarBuffer);
+  const extraction = tar.x({
+    input: tarBuffer,
+    cwd: destDir,
+    strip: folderPrefix === null ? 1 : 1 + skillFolder.split("/").length,
+    // Never apply archive uid/gid: node-tar PRESERVES ownership when the
+    // process runs as root (the Docker build does) unless told otherwise.
+    preserveOwner: false,
+    // Normalize every applied mode to the canonical git pair (0755 dirs,
+    // 0644/0755 files keyed on the owner-exec bit) — the archive writer's
+    // umask (codeload emits 664/775) and any other permission noise never
+    // reach disk, so the applied metadata is exactly what the tree hash
+    // describes. Special bits were already rejected during inspection.
+    onEntry: (entry) => {
+      entry.mode = entry.type === "Directory" ? 0o755 : ((entry.mode ?? 0) & 0o100) !== 0 ? 0o755 : 0o644;
+    },
+    filter: (entryPath, entry) => {
+      const { stripped, violation } = classifyEntryPath(entryPath);
+      if (violation) return false;
+      if (folderPrefix !== null && !stripped.startsWith(folderPrefix)) return false;
+      if (((entry.mode ?? 0) & 0o7000) !== 0) return false;
+      if (entry.type === "Directory") return true;
+      return entry.type === "File" && stripped !== "" && stripped !== ACQUISITION_MARKER_FILENAME;
+    },
+  });
+  await extraction.catch((err) => {
+    throw new Error(`[prod-extension-acquisition] extraction failed: ${err.message}`);
   });
   // node-tar applies the process umask at file creation, so the normalized
   // entry modes can land narrower on disk (e.g. 0600 under umask 077) —

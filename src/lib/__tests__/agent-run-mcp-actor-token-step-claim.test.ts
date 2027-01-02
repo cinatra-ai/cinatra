@@ -171,3 +171,39 @@ describe("the token's publish decision claim (cinatra#3745)", () => {
     expect(verify(signPayload({ ...plain, pdc: "decision-2" }))).toBeNull();
   });
 });
+
+describe("the token's step call claim (cinatra#6469)", () => {
+  const proof = { contextId: "ctx", stepId: "step", executionAttemptId: "attempt", sourceSha256: "a".repeat(64),
+    executedSourceSha256: "b".repeat(64), declarationSourceSha256: "c".repeat(64) };
+  const actor = (over: Record<string, unknown> = {}) => ({ ...ACTOR, verifiedStepId: "step", executionAttemptId: "attempt",
+    verifiedExecutedSource: proof, ...over }) as AgentRunMcpActor;
+
+  it("a source-bound actor with a step call id verifies back with that id as the sci claim", () => {
+    const token = issueAgentRunMcpActorToken(actor({ verifiedStepCallId: "call-1" }));
+    expect(decodePayload(token).sci).toBe("call-1");
+    expect((verify(token) as { verifiedStepCallId?: unknown } | null)?.verifiedStepCallId).toBe("call-1");
+  });
+
+  it("an actor without a step call id mints no claim and verifies with none", () => {
+    const token = issueAgentRunMcpActorToken(actor());
+    expect("sci" in decodePayload(token)).toBe(false);
+    const verified = verify(token);
+    expect(verified?.verifiedExecutedSource).toEqual(proof);
+    expect(verified && "verifiedStepCallId" in verified).toBe(false);
+  });
+
+  it("the issuer refuses a step call id without a source proof, or a malformed one", () => {
+    expect(() => issueAgentRunMcpActorToken({ ...ACTOR, verifiedStepCallId: "call-1" } as AgentRunMcpActor))
+      .toThrow("agent_run_step_call_claim_mismatch");
+    for (const bad of ["", "c\nx", "c".repeat(513)]) {
+      expect(() => issueAgentRunMcpActorToken(actor({ verifiedStepCallId: bad }))).toThrow("agent_run_step_call_claim_mismatch");
+    }
+  });
+
+  it("a signed sci claim that is malformed, or present without a source proof, refuses the whole token", () => {
+    const base = decodePayload(issueAgentRunMcpActorToken(actor()));
+    for (const sci of [7, "", null, "c\nx", "c".repeat(513), { id: "x" }]) expect(verify(signPayload({ ...base, sci }))).toBeNull();
+    const plain = decodePayload(issueAgentRunMcpActorToken(ACTOR));
+    expect(verify(signPayload({ ...plain, sci: "call-1" }))).toBeNull();
+  });
+});

@@ -105,8 +105,8 @@ export const PERMANENT_EXEMPT_FILES = new Set(GENERATED_MANIFEST_FILES);
 // "dashboards are the only artifact that depend on them being rendered by
 // core. We might later take the rendering out of core, but not now." Core
 // still renders dashboards and every stored row keeps that same key; core now
-// reads the key from the dashboard pack's declaration (the
-// `artifact-dashboard-twin` role, through the generated bindings) instead of
+// reads the key from the dashboard pack's declaration (its
+// `coreRecord` field, through the generated bindings) instead of
 // spelling it, so the entry went stale and was removed, as the stale check
 // requires.
 // ---------------------------------------------------------------------------

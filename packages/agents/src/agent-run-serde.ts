@@ -9,14 +9,20 @@
 //     run + template deserializers).
 //   - deserializeRun: agent_runs row -> AgentRunRecord mapper.
 //   - deriveRunOboCeilingJson: persist-at-dispatch OBO scope-ceiling derivation.
+//   - decideRunOwner: whom a new run belongs to, and its second limit.
 // The only edge back to store.ts is the TYPE-ONLY `AgentRunRecord` import
 // (fully erased at runtime — no runtime import cycle; store.ts imports the three
 // values one-directionally).
 // ---------------------------------------------------------------------------
-import { and, eq } from "drizzle-orm";
+import { restoreGateSchema, storeGateSchema } from "./gate-keys-not-from-run-inputs";
+import { and, eq, sql } from "drizzle-orm";
 import type { McpRequestContext } from "@cinatra-ai/mcp-server";
 import {
   deriveOboCeilingChain,
+  deriveRunOwner,
+  readRunStartPlace,
+  NO_RUN_OWNER,
+  type RunOwner,
   parseOboCeilingChain,
   composeOboCeilingChain,
   OboCeilingCompositionError,
@@ -40,6 +46,7 @@ import {
 } from "./auth-policy";
 import type { ActorContext } from "@/lib/authz/actor-context";
 import type { AgentAuthPolicy } from "./auth-policy";
+import { proposedScheduleSchema } from "@cinatra-ai/agent-ui-protocol/renderable-views/trigger-schedule-proposal-view";
 import type { AgentRunRecord } from "./store";
 
 /** Trusted create input still has to name a real same-organization starter.
@@ -256,6 +263,7 @@ export function deserializeRun(row: typeof agentRuns.$inferSelect): AgentRunReco
     // column: a run created before the column records no start, and inventing
     // one would be recording a launch nobody made.
     launchProducer: row.launchProducer ?? null,
+    statedSchedule: proposedScheduleSchema.safeParse(row.statedSchedule).data ?? null,
     // The ASSIGNMENT SCOPES this run FROZE at creation (cinatra#2815 S3,
     // epic #2812), surfaced AS STORED. Not decoded here: an absent,
     // malformed or unknown-version payload has exactly ONE meaning, and the
@@ -372,6 +380,72 @@ export async function deriveRunOboCeilingJson(input: {
   return JSON.stringify(childChain);
 }
 
+/**
+ * Whom a new run belongs to, and its second limit (cinatra#7661). Both run
+ * creators in ./store write the answer with the run; the database refuses a
+ * later change.
+ *
+ * A run that another run starts takes the four values of that run as they are,
+ * empty ones too. Every other run gets them from its start place and the place
+ * the agent is installed for: the one its install kept, else the owner of its
+ * template.
+ */
+export async function decideRunOwner(input: {
+  templateId: string;
+  orgId: string;
+  launchScopeAnchor?: unknown;
+  startedByRunId?: string | null;
+  parentRunId?: string | null;
+}): Promise<RunOwner> {
+  const startPlace = readRunStartPlace(input.launchScopeAnchor);
+  if (!startPlace) return NO_RUN_OWNER;
+  const starterRunId = input.startedByRunId ?? input.parentRunId ?? null;
+  if (starterRunId !== null) {
+    const [starter] = await db
+      .select({
+        ownerLevel: agentRuns.ownerLevel,
+        ownerId: agentRuns.ownerId,
+        limitLevel: agentRuns.limitLevel,
+        limitId: agentRuns.limitId,
+      })
+      .from(agentRuns)
+      .where(and(eq(agentRuns.id, starterRunId), eq(agentRuns.orgId, input.orgId)))
+      .limit(1);
+    return (starter as RunOwner | undefined) ?? NO_RUN_OWNER;
+  }
+  // A team and a project name their own organization; a personal area counts in the organization of the run.
+  const schemaName = process.env.SUPABASE_SCHEMA?.trim() || "cinatra";
+  const startOrgId =
+    startPlace.level === "team"
+      ? sql<string | null>`(SELECT "organizationId" FROM public."team" WHERE id = ${startPlace.id})`
+      : startPlace.level === "project"
+        ? sql<string | null>`(SELECT organization_id FROM ${sql.identifier(schemaName)}."projects" WHERE id = ${startPlace.id})`
+        : sql<string | null>`${startPlace.level === "organization" ? startPlace.id : input.orgId}::text`;
+  const [template] = await db
+    .select({
+      installedFor: agentTemplates.installedFor,
+      ownerLevel: agentTemplates.ownerLevel,
+      ownerId: agentTemplates.ownerId,
+      orgId: agentTemplates.orgId,
+      startOrgId,
+    })
+    .from(agentTemplates)
+    .where(eq(agentTemplates.id, input.templateId))
+    .limit(1);
+  if (!template) return NO_RUN_OWNER;
+  const installedOrgId = template.orgId ?? input.orgId;
+  const ownerLevel = template.ownerLevel ?? "organization";
+  return deriveRunOwner({
+    installedFor: template.installedFor ?? {
+      level: ownerLevel,
+      id: template.ownerId || (ownerLevel === "organization" ? installedOrgId : null),
+    },
+    installedOrgId,
+    startPlace,
+    startOrgId: template.startOrgId,
+  });
+}
+
 const OWNER_AXIS_TIERS: ReadonlySet<OboCeiling["tier"]> = new Set([
   "user",
   "team",
@@ -412,10 +486,8 @@ async function resolveOwnerContainmentsForCompose(input: {
 //
 //   1. CREATION perimeter — `createAgentRun` / `createAgentRunPendingInput`
 //      (`./store`). Every run-creating path in the instance funnels through
-//      these two functions, so a guard here covers the paths that never enqueue
-//      at all (the host content-editor override dispatch mints a `queued`
-//      carrier run and hands it straight to a blocking A2A sendTask — an
-//      enqueue-only guard misses it entirely).
+//      these two functions, so a guard here covers a path that never enqueues
+//      too (an enqueue-only guard would miss it entirely).
 //   2. DISPATCH guard — `enqueueAgentRun` (the single BullMQ chokepoint) and
 //      every `transitionRunStatus(... , "queued", ...)` edge. Creation-time
 //      enforcement alone cannot honor a LATER-SET scope: a run created while
@@ -787,22 +859,17 @@ function trustedStepToolReading(value: unknown): StepToolReading {
   return Object.freeze({ kind: "declared", tools: Object.freeze([...r.tools]) });
 }
 
-/**
- * cinatra#6459: the tool list a run still enforces for its step. Only a model
- * step inside an optional step (`metadata.cinatra.optional`) keeps one: the
- * optional-step check admitted it as read-only on exactly that list, so the
- * model bridge offers and the call preparation admits only the listed tools
- * (an empty list: none). Every other step reads `undeclared`. Any failure to
- * read is a refusal, never `undeclared`.
- */
-export function readTrustedOptionalStepToolLimit(
+/** Whether this is a model step inside an optional step. Any failure to read is a refusal, never false. */
+export function readTrustedOptionalModelStep(
   source: string, stepId: string,
-  trustedReaders: { findOptionalStepToolLimit?: unknown } = invariantReaders as { findOptionalStepToolLimit?: unknown },
-): StepToolReading {
-  if (!text(stepId) || typeof trustedReaders.findOptionalStepToolLimit !== "function") {
+  trustedReaders: { isModelStepInsideOptionalStep?: unknown } = invariantReaders as { isModelStepInsideOptionalStep?: unknown },
+): boolean {
+  if (!text(stepId) || typeof trustedReaders?.isModelStepInsideOptionalStep !== "function") {
     throw new RunStepToolPolicyRefusal("step_tool_reader_unavailable");
   }
-  return trustedStepToolReading(trustedReaders.findOptionalStepToolLimit(parseDocument(source), stepId));
+  const result = trustedReaders.isModelStepInsideOptionalStep(parseDocument(source), stepId);
+  if (typeof result !== "boolean") throw new RunStepToolPolicyRefusal("step_tool_reader_incompatible");
+  return result;
 }
 
 /** Bind the selected graph before dispatch, not from callback body/header data. */
@@ -968,6 +1035,23 @@ export type RunPauseSteps = { approvalPolicy: unknown };
  *  cinatra#5630: `artifactBindings` is that compile's full declaration (serialized as the install writes it), present
  *  when the loader sent the manifest mounted with the source; the same materializer resolves the run's outputs by it. */
 export type BoundRunPauseSteps = RunPauseSteps & { hasArtifactBindings?: boolean; artifactBindings?: string };
+
+function mapPauseSchemas(policy: unknown, map: typeof storeGateSchema): unknown {
+  if (!policy || typeof policy !== "object" || !("steps" in policy) || !Array.isArray(policy.steps)) return policy;
+  const steps = policy.steps.map((step: unknown) => {
+    if (!step || typeof step !== "object" || Array.isArray(step)) return step;
+    const copy: Record<string, unknown> = { ...step };
+    for (const key of ["schema", "inputMessageSchema"]) {
+      const schema = copy[key];
+      if (schema && typeof schema === "object" && !Array.isArray(schema)) {
+        copy[key] = map(schema as Record<string, unknown>);
+      }
+    }
+    return copy;
+  });
+  return { ...policy, steps };
+}
+
 /** The steps bound with the run's source. Null when the binding carries none (no binding, or one written before they
  *  were bound: the caller then reads as before). Throws when the record is there but holds no steps (the mounted source
  *  sent no text or did not compile) or cannot be read: the caller stops the pause. */
@@ -981,7 +1065,7 @@ export async function readRunPauseSteps(runId: string, orgId: string): Promise<R
   if (record?.version !== 1 || approvalPolicy === null || typeof approvalPolicy !== "object") {
     throw new Error(`no pause steps were compiled from the source bound to run ${runId}`);
   }
-  return { approvalPolicy };
+  return { approvalPolicy: mapPauseSchemas(approvalPolicy, restoreGateSchema) };
 }
 /** First bind, or the SAME graph moved to the run's current attempt. A run that dispatches again under a fresh
  * attempt (the failed-run retry: reset, then run) re-selects; the binding moves to that attempt only when the fresh
@@ -1004,7 +1088,7 @@ export async function bindRunStepToolPolicy(input: {
     const presence = input.pauseSteps?.hasArtifactBindings;
     const declaration = input.pauseSteps?.artifactBindings;
     const pauseSteps = input.pauseSteps === undefined ? undefined
-      : { version: 1, approvalPolicy: input.pauseSteps?.approvalPolicy ?? null,
+      : { version: 1, approvalPolicy: mapPauseSchemas(input.pauseSteps?.approvalPolicy ?? null, storeGateSchema),
         ...(typeof presence === "boolean" ? { hasArtifactBindings: presence } : {}),
         ...(typeof declaration === "string" && declaration.length > 0 ? { artifactBindings: declaration } : {}) };
     // The first bind's row stays (a retry may only re-bind the same source), and with it the steps bound beside it.
@@ -1026,6 +1110,32 @@ export async function bindRunStepToolPolicy(input: {
     if (moved.length !== 1) throw new RunStepToolPolicyRefusal("step_tool_dispatch_rebind_refused");
   });
 }
+
+// Check the same binding before and during the write.
+function assertMatchingResumeBinding(
+  run: { orgId: string; executionAttemptId: string | null; a2aContextId: string | null },
+  bound: typeof agentRunOutwardActionPolicies.$inferSelect,
+): string {
+  const prior = run.executionAttemptId;
+  if (bound.orgId !== run.orgId || !prior || bound.executionAttemptId !== prior ||
+      run.a2aContextId !== parseRunStepToolPolicy(bound.policy).contextId) {
+    throw new RunStepToolPolicyRefusal("step_tool_dispatch_rebind_refused");
+  }
+  return prior;
+}
+
+export async function isResumeBindingCurrent(run: AgentRunRecord): Promise<boolean> {
+  const [row] = await db.select({
+    executionAttemptId: agentRuns.executionAttemptId, a2aContextId: agentRuns.a2aContextId,
+    bound: agentRunOutwardActionPolicies,
+  }).from(agentRuns)
+    .leftJoin(agentRunOutwardActionPolicies, eq(agentRunOutwardActionPolicies.runId, agentRuns.id))
+    .where(and(eq(agentRuns.id, run.id), eq(agentRuns.orgId, run.orgId), eq(agentRuns.status, "stopped")));
+  if (!row || row.executionAttemptId !== run.executionAttemptId || row.a2aContextId !== run.a2aContextId) return false;
+  if (row.bound) assertMatchingResumeBinding(run, row.bound);
+  return true;
+}
+
 /** A resumed run dispatches under a FRESH attempt (a stopped run's queued->running
  * claim mints one). This carries the run's ONE bound graph forward to that attempt
  * INSIDE the dispatch transaction (cinatra#3745): transitionRunStatus calls it
@@ -1044,13 +1154,11 @@ export async function carryRunStepToolPolicyInTx(txLike: unknown, input: {
   // Not queued any more: the CAS that follows goes stale and rolls this tx back.
   if (!run || run.status !== "queued") return;
   if (!input.executionAttemptId) throw new RunStepToolPolicyRefusal("step_tool_dispatch_binding_mismatch");
-  const prior = run.executionAttemptId ?? null;
   const [bound] = await tx.select().from(agentRunOutwardActionPolicies)
     .where(eq(agentRunOutwardActionPolicies.runId, input.runId)).for("update");
   if (!bound) return;
-  const policy = parseRunStepToolPolicy(bound.policy);
-  if (bound.orgId !== input.orgId || !prior || prior === input.executionAttemptId ||
-      bound.executionAttemptId !== prior || run.a2aContextId !== policy.contextId) {
+  const prior = assertMatchingResumeBinding(run, bound);
+  if (prior === input.executionAttemptId) {
     throw new RunStepToolPolicyRefusal("step_tool_dispatch_rebind_refused");
   }
   const moved = await tx.update(agentRunOutwardActionPolicies).set({ executionAttemptId: input.executionAttemptId })

@@ -49,7 +49,6 @@ import { RunPageChrome } from "../run-page-chrome";
 type CapturedFieldProps = {
   placeholder?: string;
   rows?: number;
-  fieldClassName?: string;
   submitAriaLabel?: string;
   canSubmitEmpty?: boolean;
   onAttachmentsSelected?: unknown;
@@ -68,7 +67,7 @@ vi.mock("@cinatra-ai/sdk-ui", () => ({
     const hasLeftMenu =
       Boolean(p.autosave?.canToggle) || Boolean(p.onAttachmentsSelected) || Boolean(p.remoteChat);
     return (
-      <div data-testid="run-window-prompt" data-left-padding={hasLeftMenu ? "pl-1" : "pl-4"}>
+      <div data-testid="run-window-prompt">
         {/* Stand-ins for the field's controls, under their real accessible
             names — plain spans, because the design-system lint gate forbids the
             bare element in favour of the shadcn Button. */}
@@ -110,7 +109,7 @@ vi.mock("@/lib/generated/extensions.server", () => ({
 }));
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn() }),
-  usePathname: () => "/agents/cinatra-ai/email-recipient-selection-agent/run-3222",
+  usePathname: () => "/agents/example/guest-list-agent/run-3222",
 }));
 vi.mock("../run-window-actions", () => ({
   loadRunWindowConversation: vi.fn(async () => []),
@@ -175,7 +174,7 @@ const OPEN_GATE = {
     properties: { subject: { type: "string" } },
     required: ["subject"],
   },
-  xRenderer: "@cinatra-ai/email-recipient-selection-agent:output",
+  xRenderer: "@example/guest-list-agent:output",
   values: { campaignId: "c1", recipients: [] },
   reviewTaskId: "lg-run-3222",
 };
@@ -256,12 +255,12 @@ const READINGS: Reading[] = [
           initialStatus="pending_approval"
           initialError={null}
           agUiEnabled={true}
-          agentPackageName="cinatra-ai/email-recipient-selection-agent"
+          agentPackageName="example/guest-list-agent"
           inputParams={{}}
           stepperSteps={[
             { index: 1, stepNumber: 0, label: "Setup", xRenderer: SCHEMA_FIELD_FALLBACK_RENDERER_ID },
           ]}
-          agentId="cinatra-ai/email-recipient-selection-agent"
+          agentId="example/guest-list-agent"
           lgThreadId={null}
           templateId="tmpl-3222"
           templateName="Recipient selection"
@@ -278,7 +277,7 @@ const READINGS: Reading[] = [
       const { TriggerScreenClient } = await import("../trigger-screen-client");
       return (
         <TriggerScreenClient
-          agentId="cinatra-ai/email-recipient-selection-agent"
+          agentId="example/guest-list-agent"
           instanceId="run-3222"
           templateId="tmpl-3222"
           runId="run-3222"
@@ -389,7 +388,7 @@ describe("the window draws no leading control on any reading (item 2)", () => {
 // sentence is pinned.
 // ---------------------------------------------------------------------------
 describe("the window's composition is identical across readings (items 3 and 4)", () => {
-  it("composes the same leading control, left padding, send control and gating on every reading", async () => {
+  it("composes the same leading control, send control and gating on every reading", async () => {
     const compositions: Array<Record<string, unknown>> = [];
     const sentences: string[] = [];
     for (const reading of READINGS) {
@@ -401,12 +400,10 @@ describe("the window's composition is identical across readings (items 3 and 4)"
       const props = captured.fields[captured.fields.length - 1] as CapturedFieldProps;
       compositions.push({
         leadingControl: window.querySelector('[aria-label="Prompt options"]') !== null,
-        leftPadding: window.getAttribute("data-left-padding"),
         sendControl: window.querySelector("[data-send-control]")?.getAttribute("aria-label") ?? null,
         sendControlIsLast: window.lastElementChild?.hasAttribute("data-send-control") ?? false,
         attachments: props.onAttachmentsSelected === undefined,
         rows: props.rows,
-        fieldClassName: props.fieldClassName,
         canSubmitEmpty: props.canSubmitEmpty,
         // The panel above the field opens only once there is something in it —
         // the same gate on every reading (its source is pinned below).
@@ -419,7 +416,6 @@ describe("the window's composition is identical across readings (items 3 and 4)"
     }
     expect(compositions[0]).toMatchObject({
       leadingControl: false,
-      leftPadding: "pl-4",
       sendControl: "Apply AI suggestion",
       attachments: true,
       panelOpen: "false",
@@ -461,7 +457,7 @@ describe("the sources the readings stand on", () => {
     expect(field).toMatch(
       /const hasLeftMenu =\s*Boolean\(autosave\?\.canToggle\) \|\| Boolean\(onAttachmentsSelected\) \|\| Boolean\(remoteChat\);/,
     );
-    expect(field).toContain('hasLeftMenu ? "pl-1" : "pl-4"');
+    expect(field).toContain('bg-input/50 pl-3 pr-[9px]');
     expect(field).toContain('aria-label="Prompt options"');
   });
 

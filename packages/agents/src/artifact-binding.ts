@@ -76,32 +76,41 @@
 
 import { z } from "zod";
 
-import { readArtifactMaterializeForm } from "./artifact-materialize-list-form";
+import { isHostPassthroughUrl, NESTING_KEYS, walkPassthroughApiNodes } from "../../extensions/check/src/agent-flow.mjs";
+import { HOLDING_KEYS, isFlowDefinition, isFlowKind } from "../../extensions/check/src/context-slots.mjs";
+import {
+  ARTIFACT_BINDING_AUTHORABLE_MIMES,
+  ARTIFACT_MATERIALIZE_TOOL,
+  BINDING_OBJECT_TYPE_ID_RE,
+  isTemplated,
+  producesObjectTypeIdForExtension,
+} from "../../extensions/check/src/artifact-materialize.mjs";
 
-// The list form's grammar (cinatra#5276) reaches the host through this
-// module's own entry, so the runtime shaper and the list filing read the
-// same function the collector below calls.
+// The statics of the `artifact_materialize` step (cinatra#925, cinatra#5276),
+// of the `list_bind` step and of the many-save's list form (cinatra#5278) stand
+// in the check package, which the check of a package reads too (cinatra#7704).
+// The host reaches them through this module's own entry, so the host dispatch
+// and the shaper read the same functions.
 export {
+  ARTIFACT_BINDING_AUTHORABLE_MIMES,
+  ARTIFACT_MATERIALIZE_JSON_DOCUMENT_MIME_RE,
+  ARTIFACT_MATERIALIZE_TOOL,
+  BINDING_OBJECT_TYPE_ID_RE,
+  collectArtifactMaterializeNodesFromOasDocument,
+  isArtifactMaterializeAuthorableMime,
   MAX_MATERIALIZE_ECHO_FIELDS,
   MAX_MATERIALIZE_ECHO_STRING_LENGTH,
   MAX_MATERIALIZE_LIST_MEMBERS,
   materializeListMemberOutputId,
+  producesObjectTypeIdForExtension,
   readArtifactMaterializeForm,
   type ArtifactMaterializeForm,
-} from "./artifact-materialize-list-form";
-
-import {
-  isSaveManyListForm,
-  LIST_BIND_TOOL,
-  OBJECTS_SAVE_MANY_TOOL,
-  readListBindInput,
-  readSaveManyListInput,
-} from "./list-bind-grammar";
-
-// The grammars of the list_bind step and of the many-save's list form
-// (cinatra#5278) reach the host through this module's own entry, so the host
-// dispatch reads the same functions the collectors below call.
+  type CollectArtifactMaterializeNodesResult,
+  type CollectedArtifactMaterializeNode,
+} from "../../extensions/check/src/artifact-materialize.mjs";
 export {
+  collectListBindNodesFromOasDocument,
+  collectSaveManyListNodesFromOasDocument,
   isListBindFieldName,
   isSaveManyListForm,
   LIST_BIND_MAX_ENTRIES,
@@ -116,55 +125,7 @@ export {
   type ListSaveConstant,
   type ListSaveInputReading,
   type ListSaveSpec,
-} from "./list-bind-grammar";
-
-/**
- * Byte-mirror of `TEXT_AUTHORING_COMPATIBLE_MIMES` in
- * `src/lib/artifacts/artifact-authoring.ts` (which cannot be imported from
- * this package without inverting the packages→app dependency direction).
- * Set equality is pinned by
- * `src/lib/artifacts/__tests__/run-artifact-materializer.test.ts`.
- * Declarative bindings are v1-scoped to text-authorable MIMEs — binary
- * artifacts stay on the upload/template paths.
- */
-export const ARTIFACT_BINDING_AUTHORABLE_MIMES: ReadonlySet<string> = new Set([
-  "text/markdown",
-  "text/plain",
-  "text/html",
-  "application/json",
-  "application/xml",
-]);
-
-/**
- * The JSON document FORM an `artifact_materialize` node may also declare
- * (cinatra#6285): an `application/<x>+json` structured-suffix type (RFC 6839).
- * Byte-mirror of the rule of `isJsonDocumentMime` in
- * `src/lib/artifacts/artifact-content-channel.ts`; agreement with the write's
- * rule (`src/lib/artifacts/declared-json-authoring.ts`) is pinned by
- * `src/lib/artifacts/__tests__/declared-json-authoring-6285.test.ts`. This
- * grammar knows no installed type: the write admits such a mime only when the
- * resolved artifact type declares it, and only for content that parses as
- * JSON. EndNode bindings stay on the closed set above.
- */
-export const ARTIFACT_MATERIALIZE_JSON_DOCUMENT_MIME_RE =
-  /^application\/[a-z0-9][a-z0-9!#$&^_.+-]*\+json$/;
-
-/** Whether an `artifact_materialize` node may declare this mime. */
-export function isArtifactMaterializeAuthorableMime(mime: string): boolean {
-  return (
-    ARTIFACT_BINDING_AUTHORABLE_MIMES.has(mime) ||
-    ARTIFACT_MATERIALIZE_JSON_DOCUMENT_MIME_RE.test(mime)
-  );
-}
-
-/**
- * Namespaced object-type id shape (`@scope/package:local-id`) — byte-mirror of
- * `CLAIMED_OBJECT_TYPE_ID_RE` (`@cinatra-ai/objects/claims`) and the produces
- * reader's `semanticArtifactRefSchema.objectTypeId` regex
- * (`@cinatra-ai/extensions/agent-produces-reader`). Kept inline so this leaf
- * stays import-light; equivalence is pinned by the binding grammar test.
- */
-export const BINDING_OBJECT_TYPE_ID_RE = /^@[\w-]+\/[\w-]+:[\w-]+$/;
+} from "../../extensions/check/src/list-bind-grammar.mjs";
 
 /**
  * A fanned-out member takes the ledger identity `${output}[${index}]`
@@ -383,25 +344,6 @@ export type ArtifactOutputBinding = z.infer<typeof artifactOutputBindingSchema>;
  * must AGREE (a contradiction is fail-closed at compile/publish time).
  */
 export type SemanticArtifactProducesRef = { extension: string; objectTypeId?: string };
-
-/**
- * The `objectTypeId` a TYPED `produces` entry pins for `extension`, or null when
- * the produces set is unknown/absent OR every entry for that extension is coarse
- * (`{extension}` only). Returns the FIRST typed entry's objectTypeId — the
- * publish/install typed-production contract already rejects a manifest that
- * declares two conflicting typed entries for one extension, so first-typed is
- * deterministic here. A pure helper shared by both collectors + the resolver.
- */
-export function producesObjectTypeIdForExtension(
-  producesRefs: readonly SemanticArtifactProducesRef[] | null | undefined,
-  extension: string,
-): string | null {
-  if (producesRefs == null) return null;
-  for (const ref of producesRefs) {
-    if (ref.extension === extension && ref.objectTypeId !== undefined) return ref.objectTypeId;
-  }
-  return null;
-}
 
 export type CollectedArtifactBinding = {
   /** EndNode component id the annotated output lives on. */
@@ -746,31 +688,6 @@ export function resolveArtifactBindingObjectType(
   };
 }
 
-// ---------------------------------------------------------------------------
-// Deterministic `artifact_materialize` passthrough-tool nodes (cinatra#925).
-//
-// Mid-flow / conditional artifact emission: an ApiNode targets the
-// deterministic passthrough route with an object-shaped data block
-//
-//   "data": { "tool": "artifact_materialize", "agent_run_id": "{{ cinatra_run_id }}",
-//     "input": {
-//       "extension": "@cinatra-ai/blog-post-artifact",  // LITERAL, ∈ cinatra.produces
-//       "content": "{{ draft }}",                        // flow variable
-//       "title": "{{ title }}",                          // flow variable
-//       "declaredMime": "text/markdown",                 // LITERAL, text-authorable
-//       "node_id": "<this ApiNode's id>",                // LITERAL — ledger identity
-//       "contentJsonField": "body"                       // optional LITERAL: parse-then-project
-//     } }
-//
-// The host materializes through the SAME core + idempotency ledger as the
-// run-completion path (`path:'materialize_tool'`, ledger `output_id` = the
-// calling node id). This collector is the compile-time validator: statics
-// only (grammar + produces parity); registry checks (extension installed,
-// accepts) stay at run time, exactly like the EndNode bindings above.
-// ---------------------------------------------------------------------------
-
-export const ARTIFACT_MATERIALIZE_TOOL = "artifact_materialize";
-
 /** The host's image tool on the passthrough route (cinatra#3032): a prompt in, a
  *  picture filed under the extension the call names. */
 export const ARTIFACT_IMAGE_TOOL = "artifact_image_generate";
@@ -787,116 +704,25 @@ const FILING_TOOL_REQUIRED_TEXT = new Map<string, readonly string[]>([
   [ARTIFACT_PAGE_CAPTURE_TOOL, ["title", "url"]],
 ]);
 
-/** cinatra#5542: the one form of a step `url` that calls the host's passthrough route. */
-export const HOST_PASSTHROUGH_URL = "{{CINATRA_BASE_URL}}/api/agents/passthrough";
+/** The definition file of an agent package, relative to its folder: the one flow the install compiles. */
+export const AGENT_DEFINITION_FILE = "cinatra/oas.json";
 
-/** True when a step's `url` calls the host's passthrough route: the exact string, compared whole. The publish check,
- *  the artifact collectors and the runtime lint all read a step through this one function. */
-export function isHostPassthroughUrl(url: unknown): boolean {
-  return url === HOST_PASSTHROUGH_URL;
-}
-
-const PASSTHROUGH_SEGMENT = "/agents/passthrough";
-const BASE_URL_PREFIX = "{{cinatra_base_url}}";
-
-/** True when a `url` names the passthrough path in any other form, or calls the host on a path known only at run
- *  time. The flow service sends the run's token to every call on the base host and the passthrough headers to every
- *  such call whose URL contains `/agents/passthrough` (docker/wayflow/agent_loader.py), so this reads wider:
- *  - percent-decoded until stable (at most three times), control and space characters removed, case-folded,
- *    backslashes read as slashes; the segment anywhere in that text (path, query or fragment) is refused, because the
- *    flow service's own test reads the whole URL;
- *  - the path resolved as a URL parser resolves it (`new URL`: `.` and `..` segments removed), `;` path parameters
- *    and doubled slashes folded; the segment in that path is refused;
- *  - a `{{` template in the path of a base-host or relative URL is refused: it can render to any host route.
- *  A URL whose host is a template input, or a template in the query, is read at run time only (cinatra#5686). */
-export function isOtherPassthroughUrlForm(url: unknown): boolean {
-  if (typeof url !== "string" || isHostPassthroughUrl(url)) return false;
-  let text = url;
-  for (let i = 0; i < 3; i++) {
-    let next: string;
-    try {
-      next = decodeURIComponent(text);
-    } catch {
-      break;
-    }
-    if (next === text) break;
-    text = next;
-  }
-  text = text.replace(/[\u0000-\u0020\u007f]/g, "").toLowerCase().replace(/\\/g, "/");
-  if (text.includes(PASSTHROUGH_SEGMENT)) return true;
-  const rest = text.startsWith(BASE_URL_PREFIX) ? text.slice(BASE_URL_PREFIX.length) : text;
-  const pathPart = rest.split(/[?#]/, 1)[0] ?? "";
-  const onHost = rest !== text || !/^[a-z][a-z0-9+.-]*:/.test(rest);
-  if (onHost && pathPart.includes("{{")) return true;
-  let resolved: string;
-  try {
-    resolved = new URL(pathPart, "http://host.invalid").pathname;
-  } catch {
-    return false;
-  }
-  return resolved.replace(/;[^/]*/g, "").replace(/\/{2,}/g, "/").includes(PASSTHROUGH_SEGMENT);
-}
-
-/**
- * The keys through which a component holds other components (Agent Spec: a
- * flow's start node, nodes and edges with their end nodes, an AgentNode's agent,
- * an agent's tools and toolboxes, a FlowNode's subflow, a ParallelFlowNode's
- * subflows, a ToolNode's tool, a tool's flow, a multi-agent pattern's agents)
- * and `$referenced_components`. Every other key is payload.
- */
-export const NESTING_KEYS = [
-  "$referenced_components",
-  "start_node",
-  "nodes",
-  "control_flow_connections",
-  "data_flow_connections",
-  "from_node",
-  "to_node",
-  "source_node",
-  "destination_node",
-  "subflow",
-  "subflows",
-  "flow",
-  "agent",
-  "agents",
-  "tools",
-  "toolboxes",
-  "tool",
-  "workers",
-  "group_manager",
-  "first_agent",
-  "relationships",
-] as const;
-
-/** Every object a flow document holds through the nesting keys, with where it is written and its holder; a
- *  `$referenced_components` entry also gets its name. A node's payload (data, metadata, headers, ...) is never
- *  entered, so an object that only looks like a component inside it is not visited. */
-export function forEachNestedObject(
-  document: unknown,
-  visit: (value: Record<string, unknown>, path: string, holder: string, refName?: string) => void,
-): void {
-  function collect(value: unknown, path: string, holder: string, refName?: string): void {
-    if (Array.isArray(value)) {
-      value.forEach((v, i) => collect(v, `${path}[${i}]`, holder));
-      return;
-    }
-    if (!isPlainObject(value)) return;
-    visit(value, path, holder, refName);
-    for (const key of NESTING_KEYS) {
-      if (!Object.prototype.hasOwnProperty.call(value, key)) continue;
-      const child = value[key];
-      const childPath = `${path}.${key}`;
-      if (key === "$referenced_components") {
-        if (isPlainObject(child)) {
-          for (const [name, entry] of Object.entries(child)) collect(entry, `${childPath}.${name}`, childPath, name);
-        }
-      } else {
-        collect(child, childPath, childPath);
-      }
-    }
-  }
-  collect(document, "$", "$");
-}
+// The walk over a flow's components and the environment placeholder a flow may
+// carry live in the common extension check, which judges a flow in CI and before
+// it is submitted by the same rules (cinatra#7020). They are given out here for
+// this module's readers.
+export {
+  describeRefusedEnvironmentPlaceholders,
+  findOtherPassthroughUrlForms,
+  findRefusedEnvironmentPlaceholders,
+  findRefusedEnvironmentPlaceholdersInDocument,
+  forEachNestedObject,
+  HOST_PASSTHROUGH_URL,
+  isHostPassthroughUrl,
+  isOtherPassthroughUrlForm,
+  NESTING_KEYS,
+  readFlowControlTopology,
+} from "../../extensions/check/src/agent-flow.mjs";
 
 // ---------------------------------------------------------------------------
 // The context marker (cinatra#5996): THE ONE READING of "this step is the
@@ -904,9 +730,8 @@ export function forEachNestedObject(
 // `metadata.cinatra.purpose` = `<prefix><slotId>`, and its `subflow` holds
 // the flow of the context step: in place, or by a reference in either form the
 // loader accepts (`{ "$component_ref": id }` or the bare id). The
-// compiler (readContextFlows) and the server's context verifier (src/lib/
-// artifacts/context-attestation.ts, context-route-support.ts: readContextMarker
-// and readContextMarkers) ask here. It sits in this
+// compiler, the server's context verifier and the copied-step audit
+// share this marker grammar. It sits in this
 // module because all of them can load it without a new module on a route. The
 // loader writes the same two prefixes in its own language
 // (docker/wayflow/context_subflow_injection.py); a test compares them.
@@ -977,6 +802,191 @@ export function resolveHeldComponent(value: unknown, scopes: readonly Record<str
   const id = componentRefId(value);
   const held = id !== null ? scopes.find((s) => Object.prototype.hasOwnProperty.call(s, id))?.[id] : isPlainObject(value) && !("$component_ref" in value) ? value : undefined;
   return isPlainObject(held) ? held : null;
+}
+
+/** One object of a flow with the scopes its own references resolve in. */
+export type WalkedComponent = {
+  component: Record<string, unknown>;
+  scopes: readonly Record<string, unknown>[];
+  /** The nearest component id, for a message. */
+  owner: string;
+  /** It is a reference that resolves nowhere. */
+  unresolved: boolean;
+};
+
+/** The keys under which a component holds another one: the loader's own list. */
+const HOLDS: ReadonlySet<string> = new Set(HOLDING_KEYS);
+
+/** A held value with each bare id in it (through lists) written as a reference object. */
+function asReferences(held: unknown): unknown {
+  if (typeof held === "string") return { $component_ref: held };
+  return Array.isArray(held) ? held.map(asReferences) : held;
+}
+
+/** A component's scopes: its own `$referenced_components` before those around it. */
+function scopesOf(component: Record<string, unknown>, around: readonly Record<string, unknown>[]): readonly Record<string, unknown>[] {
+  const own = component.$referenced_components;
+  return isPlainObject(own) ? [own, ...around] : around;
+}
+
+/**
+ * Where an object of the walk stands: a component, the map of a component's
+ * `$referenced_components`, or data: anything below another key (a step's
+ * payload), and whatever a reference written there leads to.
+ */
+type Place = "component" | "definitions" | "payload";
+
+/**
+ * Every object under `value`, each once, with the scopes its references resolve
+ * in, as the compile resolves them: the nearest enclosing
+ * `$referenced_components` first, then `outer`. A reference is followed in
+ * either form: a reference object, or a bare id that a component writes under
+ * one of the keys that hold components. A string in a step's payload stays a
+ * string, also below a reference written there. Everything a component holds
+ * is read first, so an object that data refers to as well is read as the
+ * component it is. `value` is a component.
+ * The publishing-route check and the rewrite-step check read a flow through
+ * this one walk. The first reads every object. With `heldOnly` only what a
+ * component holds is read, its `$referenced_components` and those keys, so
+ * nothing in a step's payload is read or followed.
+ */
+export function* walkComponents(value: unknown, outer: readonly Record<string, unknown>[], owner: string, heldOnly = false): Generator<WalkedComponent> {
+  const seen = new Set<object>();
+  type Entry = [unknown, readonly Record<string, unknown>[], string, Place];
+  const components: Entry[] = [[value, outer, owner, "component"]];
+  const data: Entry[] = [];
+  while (components.length > 0 || data.length > 0) {
+    const [next, around, held, place] = components.pop() ?? data.pop()!;
+    if (!next || typeof next !== "object" || seen.has(next)) continue;
+    seen.add(next);
+    if (Array.isArray(next)) {
+      for (const item of next) (place === "payload" ? data : components).push([item, around, held, place]);
+      continue;
+    }
+    const component = next as Record<string, unknown>;
+    const scopes = scopesOf(component, around);
+    const who = typeof component.component_type === "string" && typeof component.id === "string" ? component.id : held;
+    const refers = Object.prototype.hasOwnProperty.call(component, "$component_ref");
+    let target: unknown;
+    if (refers) {
+      const ref = component.$component_ref;
+      const scope = typeof ref === "string" ? scopes.find((s) => Object.prototype.hasOwnProperty.call(s, ref)) : undefined;
+      target = scope ? scope[ref as string] : undefined;
+    }
+    yield { component, scopes, owner: who, unresolved: refers && (!target || typeof target !== "object") };
+    if (target && typeof target === "object") {
+      if (place === "payload") data.push([target, scopes, who, "payload"]);
+      else components.push([target, scopes, who, "component"]);
+    }
+    for (const [key, child] of Object.entries(component)) {
+      if (place === "definitions") components.push([child, scopes, who, "component"]);
+      else if (place === "component" && HOLDS.has(key)) components.push([asReferences(child), scopes, who, "component"]);
+      else if (place === "component" && key === "$referenced_components") components.push([child, scopes, who, "definitions"]);
+      else if (!heldOnly) data.push([child, scopes, who, "payload"]);
+    }
+  }
+}
+
+const LLM_BRIDGE_PATH = "/api/llm-bridge";
+
+/**
+ * Accepts:
+ *   - "/api/llm-bridge"                       (exact relative form)
+ *   - "{{CINATRA_BASE_URL}}/api/llm-bridge"   (template literal, the authored
+ *                                              shape in the OAS files)
+ *   - any absolute URL ending in "/api/llm-bridge"
+ *
+ * The `-stream` variant is not supported because that route does not exist.
+ */
+export function targetsLlmBridge(url: unknown): boolean {
+  if (typeof url !== "string") return false;
+  if (url === LLM_BRIDGE_PATH) return true;
+  if (url.endsWith(`{{CINATRA_BASE_URL}}${LLM_BRIDGE_PATH}`)) return true;
+  return url.endsWith(LLM_BRIDGE_PATH);
+}
+
+const FILING_TOOLS: ReadonlySet<unknown> = new Set([ARTIFACT_MATERIALIZE_TOOL, ARTIFACT_IMAGE_TOOL, ARTIFACT_PAGE_CAPTURE_TOOL]);
+
+/**
+ * cinatra#7341 — `metadata.cinatra.rewriteStep` on a filing step names the model
+ * step that wrote the item it files. Checked here: the declaring step files an
+ * item, and the name is one existing model step that neither publishes nor asks
+ * a person. Not checked here (the next stage): that the named step's output
+ * reaches the filed text, and that no publishing step lies between; the rerun
+ * checks the steps it takes before it runs them.
+ */
+export function checkRewriteSteps(
+  document: Record<string, unknown>,
+  registry: Record<string, unknown> = {},
+): { ok: true } | { ok: false; error: string } {
+  type Component = Record<string, unknown>;
+  const flagsOf = (component: Component | null): Component =>
+    isPlainObject(component?.metadata) && isPlainObject(component.metadata.cinatra) ? component.metadata.cinatra : {};
+  // Every node some flow lists, with the scopes its references resolve in, and every component that declares.
+  const steps = new Map<Component, readonly Component[]>();
+  const declaring = new Set<Component>();
+  let unread = false;
+  const note = (component: Component | null) => {
+    if (component && Object.prototype.hasOwnProperty.call(flagsOf(component), "rewriteStep")) declaring.add(component);
+  };
+  for (const { component, scopes, unresolved } of walkComponents(document, [registry], "flow", true)) {
+    if (unresolved) unread = true;
+    note(component);
+    // A flow as the loader reads it: by its kind, or by its shape when it has none.
+    const isFlow = isFlowKind(component) || (component.component_type == null && isFlowDefinition(component));
+    if (!isFlow || !Array.isArray(component.nodes)) continue;
+    for (const entry of component.nodes) {
+      // An entry is a node in place or a reference to one, in either form.
+      const node = resolveHeldComponent(entry, scopes);
+      if (!node) unread = true;
+      else if (!steps.has(node)) steps.set(node, scopesOf(node, scopes));
+    }
+  }
+  const agentOf = (node: Component, scopes: readonly Component[]) =>
+    node.component_type === "AgentNode" ? resolveHeldComponent(node.agent, scopes) : null;
+  for (const [node, scopes] of steps) {
+    const agent = agentOf(node, scopes);
+    if (node.component_type === "AgentNode" && !agent) unread = true;
+    note(node);
+    note(agent);
+  }
+
+  for (const component of declaring) {
+    const refuse = (why: string) => ({
+      ok: false as const, error: `REWRITE_STEP_INVALID: ${why} (node ${JSON.stringify(component.id ?? "")})`,
+    });
+    if (unread) return refuse("graph cannot be read whole");
+    let data = component.data;
+    if (typeof data === "string") {
+      try {
+        data = JSON.parse(data);
+      } catch {
+        return refuse("invalid filing data");
+      }
+    }
+    if (!steps.has(component) || component.component_type !== "ApiNode" || !isHostPassthroughUrl(component.url) || !isPlainObject(data)) {
+      return refuse("rewriteStep requires a filing step");
+    }
+    if (!FILING_TOOLS.has(data.tool)) return refuse("rewriteStep requires a filing tool");
+    const name = flagsOf(component).rewriteStep;
+    if (typeof name !== "string" || !name.trim()) return refuse("rewriteStep must be a non-empty string");
+    const named = [...steps].filter(([node]) => node.id === name);
+    if (named.length !== 1) return refuse(named.length ? "ambiguous rewriteStep" : "unknown rewriteStep");
+    const [writer, scopes] = named[0]!;
+    const kind = writer.component_type;
+    if (kind !== "LlmNode" && kind !== "AgentNode" && !(kind === "ApiNode" && targetsLlmBridge(writer.url))) {
+      return refuse("rewriteStep must name a model step");
+    }
+    const own = flagsOf(writer);
+    const leaf = flagsOf(agentOf(writer, scopes));
+    if (own.publishes === true || leaf.publishes === true) return refuse("rewriteStep publishes");
+    // As the compile merges them (mergeParentLeafCinatra): the step's own value over its agent's.
+    if (kind === "AgentNode" && ((own.requiresApproval ?? leaf.requiresApproval) === true ||
+        (own.hitlOwnedBy ?? leaf.hitlOwnedBy) === "childAgent")) {
+      return refuse("rewriteStep asks for human input");
+    }
+  }
+  return { ok: true };
 }
 
 /** The marker this one object carries, or null. A marker names its slot: a
@@ -1051,8 +1061,7 @@ export function readContextFlows(document: unknown): ReadonlySet<object> {
 }
 
 /** Every context marker a document carries, at any depth and in any position,
- *  payload included, in walk order: the server's verifier refuses a slot such
- *  a marker names, as the loader injects no step for it. */
+ *  payload included, in walk order for the copied-step audit. */
 export function readContextMarkers(document: unknown): ContextMarker[] {
   const out: ContextMarker[] = [];
   const walk = (value: unknown): void => {
@@ -1063,361 +1072,6 @@ export function readContextMarkers(document: unknown): ContextMarker[] {
   };
   walk(document);
   return out;
-}
-
-/** The ids of the components whose `url` is another passthrough form, each once (forEachNestedObject's walk). */
-export function findOtherPassthroughUrlForms(document: unknown): string[] {
-  const ids = new Set<string>();
-  forEachNestedObject(document, (comp, path) => {
-    if (typeof comp.component_type === "string" && isOtherPassthroughUrlForm(comp.url)) {
-      ids.add(typeof comp.id === "string" ? comp.id : path);
-    }
-  });
-  return [...ids];
-}
-
-export type CollectedArtifactMaterializeNode = {
-  /** The calling ApiNode's component id — the ledger `output_id` identity. */
-  nodeId: string;
-  extension: string;
-  declaredMime: string;
-  /** OPTIONAL declared-type discriminator (cinatra#1454) — the exact
-   *  `@scope/pkg:local-id` the tool materializes into; resolved the same way as
-   *  an EndNode binding (single-artifact-safe-type fallback else fail-closed). */
-  objectTypeId?: string;
-};
-
-export type CollectArtifactMaterializeNodesResult = {
-  /** Fully valid materialize nodes only. */
-  nodes: CollectedArtifactMaterializeNode[];
-  /** Human-readable errors, one per invalid node/field. */
-  errors: string[];
-};
-
-/** A `{{ ... }}` placeholder makes a value runtime-templated — not a literal. */
-function isTemplated(value: string): boolean {
-  return value.includes("{{");
-}
-
-function walkPassthroughApiNodes(
-  doc: Record<string, unknown>,
-  visit: (node: Record<string, unknown>, refKey: string, path: string) => void,
-): void {
-  function go(value: unknown, refKey: string, path: string): void {
-    if (!isPlainObject(value)) return;
-    if (value.component_type === "ApiNode") {
-      const url = value.url;
-      if (isHostPassthroughUrl(url)) {
-        visit(value, refKey, path);
-      }
-    }
-    const refs = value.$referenced_components;
-    if (isPlainObject(refs)) {
-      for (const [k, v] of Object.entries(refs)) {
-        go(v, k, `${path}.$referenced_components.${k}`);
-      }
-    }
-    // Subflow on a FlowNode.
-    if (isPlainObject(value.subflow)) {
-      go(value.subflow, refKey, `${path}.subflow`);
-    }
-  }
-  go(doc, "$", "$");
-}
-
-/**
- * Collect + validate every `artifact_materialize` passthrough ApiNode of an
- * OAS document (top-level components AND FlowNode subflows — the tool fires
- * mid-flow, so unlike EndNode bindings there is no top-level-only scoping).
- *
- * Fail-closed statics (codex round 0 of the #925 lane):
- *   - `data.tool` on ANY passthrough-route ApiNode must be a LITERAL string —
- *     a templated/dynamic tool selection cannot be compile-validated and
- *     could resolve to `artifact_materialize` at run time unvalidated;
- *   - string-shaped `data` is accepted only when it parses to a JSON object
- *     (then validated identically); an unparseable string mentioning the
- *     tool is rejected;
- *   - `input.node_id` must be a LITERAL equal to the ApiNode's own component
- *     id — it is the idempotency-ledger `output_id`; a free-form literal
- *     would let two distinct materialize nodes share one ledger identity and
- *     silently collapse same-byte outputs into one artifact;
- *   - `input.extension` / `input.declaredMime` / `input.contentJsonField`
- *     must be LITERAL (extension additionally ∈ `produces` when the produces
- *     set is known — same fail-closed parity semantics as the EndNode
- *     bindings: an empty known set rejects; only null/unknown skips);
- *   - `input.content` / `input.title` must be present non-empty strings
- *     (flow-variable placeholders expected);
- *   - a list-form call (cinatra#5276, `memberContentField` +
- *     `memberTitleField`) follows `readArtifactMaterializeForm` and needs only
- *     `input.content` (the list).
- */
-export function collectArtifactMaterializeNodesFromOasDocument(
-  doc: Record<string, unknown>,
-  opts?: {
-    produces?: readonly string[] | null;
-    /** Full typed `produces` entries (cinatra#1454) — see the binding collector. */
-    producesRefs?: readonly SemanticArtifactProducesRef[] | null;
-  },
-): CollectArtifactMaterializeNodesResult {
-  const nodes: CollectedArtifactMaterializeNode[] = [];
-  const errors: string[] = [];
-  const producesNames: readonly string[] | null =
-    opts?.produces ??
-    (opts?.producesRefs != null ? opts.producesRefs.map((r) => r.extension) : null);
-
-  walkPassthroughApiNodes(doc, (node, refKey, path) => {
-    const nodeId =
-      typeof node.id === "string" && node.id.length > 0 ? node.id : refKey;
-    const where = `${path} (ApiNode "${nodeId}")`;
-
-    let data: unknown = node.data;
-    if (typeof data === "string") {
-      // The fleet authors object-shaped data blocks; a JSON string is
-      // statically equivalent when it parses.
-      try {
-        const parsed: unknown = JSON.parse(data);
-        if (isPlainObject(parsed)) data = parsed;
-      } catch {
-        // fall through — handled below
-      }
-      if (typeof data === "string") {
-        // FAIL CLOSED on ANY string data block that does not parse to an
-        // object (codex round 1): a fully-templated block (e.g.
-        // "{{ passthrough_payload }}") could resolve to an
-        // artifact_materialize call at run time with every static check
-        // skipped. The fleet authors object-shaped blocks, so nothing
-        // existing reddens.
-        errors.push(
-          `${where}.data: a passthrough data block must be object-shaped (or a ` +
-            "parseable JSON string) so the tool selection is statically validatable " +
-            `(got a non-JSON string)`,
-        );
-        return;
-      }
-    }
-    if (!isPlainObject(data)) return; // no data block — cannot select a tool
-
-    const tool = data.tool;
-    if (typeof tool !== "string" || tool.length === 0 || isTemplated(tool)) {
-      errors.push(
-        `${where}.data.tool: passthrough tool selection must be a literal string ` +
-          `(got ${JSON.stringify(tool)}) — a templated/dynamic tool cannot be compile-validated`,
-      );
-      return;
-    }
-    if (tool !== ARTIFACT_MATERIALIZE_TOOL) return;
-
-    const input = data.input;
-    if (!isPlainObject(input)) {
-      errors.push(
-        `${where}.data.input: required object with {extension, content, declaredMime, title, node_id}`,
-      );
-      return;
-    }
-
-    let valid = true;
-    const fieldError = (field: string, message: string): void => {
-      errors.push(`${where}.data.input.${field}: ${message}`);
-      valid = false;
-    };
-
-    const extension = input.extension;
-    if (typeof extension !== "string" || extension.length === 0 || isTemplated(extension)) {
-      fieldError(
-        "extension",
-        `must be a literal artifact-extension package name (got ${JSON.stringify(extension)})`,
-      );
-    } else if (producesNames != null && !producesNames.includes(extension)) {
-      fieldError(
-        "extension",
-        `"${extension}" is not declared in package.json cinatra.produces ` +
-          `([${producesNames.join(", ")}]) — declared production and materialization must agree`,
-      );
-    }
-
-    // OPTIONAL objectTypeId discriminator (cinatra#1454): literal, namespaced,
-    // and — when the manifest declares a TYPED produces entry for this
-    // extension — in AGREEMENT with it (may narrow a coarse entry, never
-    // contradict a typed one). Mirrors the EndNode-binding grammar.
-    const objectTypeId = input.objectTypeId;
-    if (objectTypeId !== undefined) {
-      if (
-        typeof objectTypeId !== "string" ||
-        objectTypeId.length === 0 ||
-        isTemplated(objectTypeId) ||
-        !BINDING_OBJECT_TYPE_ID_RE.test(objectTypeId)
-      ) {
-        fieldError(
-          "objectTypeId",
-          `when present, must be a literal namespaced object type id (@scope/package:local-id) (got ${JSON.stringify(objectTypeId)})`,
-        );
-      } else if (typeof extension === "string") {
-        const producesType = producesObjectTypeIdForExtension(opts?.producesRefs, extension);
-        if (producesType != null && producesType !== objectTypeId) {
-          fieldError(
-            "objectTypeId",
-            `"${objectTypeId}" contradicts the typed cinatra.produces entry for "${extension}" ` +
-              `(declares type "${producesType}") — narrowing a coarse entry is allowed, contradicting a typed one is not`,
-          );
-        }
-      }
-    }
-
-    const declaredMime = input.declaredMime;
-    if (
-      typeof declaredMime !== "string" ||
-      declaredMime.length === 0 ||
-      isTemplated(declaredMime)
-    ) {
-      fieldError(
-        "declaredMime",
-        `must be a literal MIME type (got ${JSON.stringify(declaredMime)})`,
-      );
-    } else if (!isArtifactMaterializeAuthorableMime(declaredMime)) {
-      fieldError(
-        "declaredMime",
-        `"${declaredMime}" is not text-authorable; allowed: ` +
-          `${[...ARTIFACT_BINDING_AUTHORABLE_MIMES].join(", ")}, or an application/<x>+json ` +
-          "type the target declares (binary artifacts use the upload/template paths)",
-      );
-    }
-
-    // THE SAME-ARTIFACT REVISION'S CALL GRAMMAR (cinatra#3030, item 0.30). A
-    // call that names an existing artifact AND the revision it read APPENDS the
-    // next revision instead of creating a second artifact. The pair is together
-    // or not at all — an append that does not name what it read cannot be
-    // checked, and a base without an artifact names nothing — and an append
-    // carries no title: the artifact already has the one its creator gave it.
-    // Without this the runtime accepts an append the compiler refuses, which
-    // makes the road unreachable from a published package.
-    //
-    // THE LIST FORM (cinatra#5276): one grammar, read by the same function the
-    // runtime shaper calls. A list-form call carries the list in `content` and
-    // no title, append pair or projection of its own.
-    const form = readArtifactMaterializeForm(input);
-    for (const formError of form.errors) fieldError(formError.field, formError.message);
-    const hasArtifactId = input.artifactId !== undefined;
-    const hasBase = input.baseRepresentationRevisionId !== undefined;
-    if (form.form === "single" && hasArtifactId !== hasBase) {
-      fieldError(
-        hasArtifactId ? "baseRepresentationRevisionId" : "artifactId",
-        "an append names the artifact it revises AND the revision it read — " +
-          "declare both (artifactId + baseRepresentationRevisionId) or neither",
-      );
-    }
-    const isAppend = hasArtifactId && hasBase;
-    const requiredStrings =
-      form.form === "list"
-        ? (["content"] as const)
-        : isAppend
-          ? (["content", "artifactId", "baseRepresentationRevisionId"] as const)
-          : (["content", "title"] as const);
-    for (const field of requiredStrings) {
-      const value = input[field];
-      if (typeof value !== "string" || value.length === 0) {
-        fieldError(
-          field,
-          `must be a non-empty string (a flow-variable placeholder such as "{{ ${field} }}")`,
-        );
-      }
-    }
-
-    const declaredNodeId = input.node_id;
-    if (
-      typeof declaredNodeId !== "string" ||
-      declaredNodeId.length === 0 ||
-      isTemplated(declaredNodeId)
-    ) {
-      fieldError(
-        "node_id",
-        `must be a literal string equal to this ApiNode's id ("${nodeId}") — ` +
-          `it is the idempotency-ledger output identity (got ${JSON.stringify(declaredNodeId)})`,
-      );
-    } else if (declaredNodeId !== nodeId) {
-      fieldError(
-        "node_id",
-        `"${declaredNodeId}" must equal this ApiNode's id ("${nodeId}") — two ` +
-          "materialize nodes sharing one ledger identity would silently collapse " +
-          "same-byte outputs into one artifact",
-      );
-    }
-
-    const contentJsonField = input.contentJsonField;
-    if (contentJsonField !== undefined) {
-      if (
-        typeof contentJsonField !== "string" ||
-        contentJsonField.length === 0 ||
-        isTemplated(contentJsonField)
-      ) {
-        fieldError(
-          "contentJsonField",
-          `when present, must be a literal field name (got ${JSON.stringify(contentJsonField)})`,
-        );
-      }
-    }
-
-    if (valid) {
-      nodes.push({
-        nodeId,
-        extension: extension as string,
-        declaredMime: declaredMime as string,
-        ...(typeof objectTypeId === "string" ? { objectTypeId } : {}),
-      });
-    }
-  });
-
-  return { nodes, errors };
-}
-
-/**
- * Validate every `list_bind` passthrough ApiNode of an OAS document
- * (cinatra#5278), top-level components and FlowNode subflows alike. The step's
- * input is read by `readListBindInput`, the same grammar the host's dispatch
- * reads, so an unknown option or a templated field name is refused here, at
- * compile time. A data block that is a non-JSON string is refused by the
- * materialize collector, which reads every passthrough node.
- */
-export function collectListBindNodesFromOasDocument(doc: Record<string, unknown>): { errors: string[] } {
-  return collectListStepErrors(doc, LIST_BIND_TOOL, readListBindInput);
-}
-
-/**
- * Validate every `objects_save_many` passthrough ApiNode of an OAS document
- * whose input uses the list form (cinatra#5278, step three), exactly as
- * `collectListBindNodesFromOasDocument` validates the binding step: by
- * `readSaveManyListInput`, the grammar the host's dispatch reads. An input of
- * ready-made records is not read here, as before.
- */
-export function collectSaveManyListNodesFromOasDocument(doc: Record<string, unknown>): { errors: string[] } {
-  return collectListStepErrors(doc, OBJECTS_SAVE_MANY_TOOL, (input) =>
-    isSaveManyListForm(input) ? readSaveManyListInput(input) : { ok: true },
-  );
-}
-
-function collectListStepErrors(
-  doc: Record<string, unknown>,
-  tool: string,
-  read: (input: unknown) => { ok: true } | { ok: false; errors: Array<{ field: string; message: string }> },
-): { errors: string[] } {
-  const errors: string[] = [];
-  walkPassthroughApiNodes(doc, (node, refKey, path) => {
-    const nodeId = typeof node.id === "string" && node.id.length > 0 ? node.id : refKey;
-    let data: unknown = node.data;
-    if (typeof data === "string") {
-      try {
-        data = JSON.parse(data);
-      } catch {
-        return;
-      }
-    }
-    if (!isPlainObject(data) || data.tool !== tool) return;
-    const reading = read(data.input);
-    if (reading.ok) return;
-    for (const e of reading.errors) {
-      errors.push(`${path} (ApiNode "${nodeId}").data.input.${e.field}: ${e.message}`);
-    }
-  });
-  return { errors };
 }
 
 export type CollectedArtifactImageNode = {
@@ -1509,55 +1163,9 @@ export function collectArtifactImageNodesFromOasDocument(
   return { nodes };
 }
 
-/**
- * cinatra#3035: the flow's control topology as the OAS compiler reads it — the
- * `control_flow_connections` adjacency (a repeated edge listed once) and the ids
- * reachable from `start_node`, in breadth-first order. `compileOasAgentJson`
- * numbers its approval steps from this order, so a reader that asks which nodes
- * execute, and in what order, reads the same one.
- */
-export function readFlowControlTopology(doc: Record<string, unknown>): {
-  adjacency: Map<string, string[]>;
-  reachable: string[];
-} {
-  const adjacency = new Map<string, string[]>();
-  const edges = Array.isArray(doc.control_flow_connections) ? doc.control_flow_connections : [];
-  for (const edge of edges) {
-    const e = edge as { from_node?: { $component_ref?: string }; to_node?: { $component_ref?: string } } | null;
-    const fromId = e?.from_node?.$component_ref;
-    const toId = e?.to_node?.$component_ref;
-    if (!fromId || !toId) continue;
-    if (!adjacency.has(fromId)) adjacency.set(fromId, []);
-    const neighbors = adjacency.get(fromId)!;
-    if (!neighbors.includes(toId)) neighbors.push(toId);
-  }
-  const startId = (doc.start_node as { $component_ref?: unknown } | null | undefined)?.$component_ref;
-  const reachable: string[] = [];
-  if (typeof startId !== "string") return { adjacency, reachable };
-  const visited = new Set<string>();
-  const queue: string[] = [startId];
-  while (queue.length > 0) {
-    const id = queue.shift()!;
-    if (visited.has(id)) continue;
-    visited.add(id);
-    reachable.push(id);
-    for (const n of adjacency.get(id) ?? []) if (!visited.has(n)) queue.push(n);
-  }
-  return { adjacency, reachable };
-}
-
-/**
- * The artifact-review marker exactly as the compiler puts it on an
- * InputMessageNode step (cinatra#1796): `metadata.cinatra.artifactReview.targetsInput`
- * when it is a non-empty string, otherwise undefined.
- */
-export function readArtifactReviewTargetsInput(component: unknown): string | undefined {
-  const raw = (component as
-    | { metadata?: { cinatra?: { artifactReview?: { targetsInput?: unknown } } } }
-    | null
-    | undefined)?.metadata?.cinatra?.artifactReview?.targetsInput;
-  return typeof raw === "string" && raw.length > 0 ? raw : undefined;
-}
+// The artifact-review marker of a step. The common extension check judges a review
+// step by it, so the reading lives there (cinatra#7020).
+export { readArtifactReviewTargetsInput } from "../../extensions/check/src/agent-flow-review.mjs";
 
 // ---------------------------------------------------------------------------
 // The EXECUTED artifact-binding declaration, persisted (cinatra#3208).
@@ -1727,64 +1335,4 @@ export function fileNameTitle(relPath: string): string {
 export function firstLineTitle(text: string): string {
   const first = String(text).split("\n", 1)[0] ?? "";
   return first.replace(/^\uFEFF/, "").trim();
-}
-
-// ---------------------------------------------------------------------------
-// cinatra#5062: the one environment placeholder a flow may carry.
-//
-// The flow service (docker/wayflow/agent_loader.py, `_substitute_placeholders`)
-// fills `{{CINATRA_BASE_URL}}` from its environment and refuses a flow that
-// carries any other `{{UPPER_CASE}}` placeholder: a flow is data that comes
-// with an extension and must not read that service's environment. The host
-// refuses the same flows first (this compile and OAS-RUNTIME-017 in
-// validate-oas-runtime-invariants.ts), so a refused flow is never imported,
-// installed or published. The form below is the loader's form, character for
-// character. Lower-case and spaced `{{ name }}` forms are template inputs the
-// flow engine renders itself; they never match. These live here, beside this
-// module's other flow-document readers, not in a module of their own: both
-// users (oas-compiler.ts and validate-oas-runtime-invariants.ts) already
-// import this module, so the locked routes' module graphs do not grow
-// (scripts/audit/route-graph-ratchet.mjs), and no test mocks it wholesale.
-// ---------------------------------------------------------------------------
-
-export const ALLOWED_FLOW_ENVIRONMENT_PLACEHOLDER = "CINATRA_BASE_URL";
-
-const ENVIRONMENT_PLACEHOLDER_FORM = /\{\{([A-Z_][A-Z0-9_]*)\}\}/g;
-
-/**
- * The environment placeholder names other than the base URL that `text`
- * carries, each once, in order of first appearance.
- */
-export function findRefusedEnvironmentPlaceholders(text: string): string[] {
-  const refused = new Set<string>();
-  for (const match of text.matchAll(ENVIRONMENT_PLACEHOLDER_FORM)) {
-    const name = match[1];
-    if (name && name !== ALLOWED_FLOW_ENVIRONMENT_PLACEHOLDER) refused.add(name);
-  }
-  return [...refused];
-}
-
-/**
- * The refused names in a parsed flow document, its keys included. The
- * document is read as JSON text, so a name written with a JSON escape in the
- * file is read in its decoded form (stricter than the loader, which reads the
- * raw text).
- */
-export function findRefusedEnvironmentPlaceholdersInDocument(document: unknown): string[] {
-  const text: string | undefined = JSON.stringify(document);
-  return typeof text === "string" ? findRefusedEnvironmentPlaceholders(text) : [];
-}
-
-/** A refusal names at most this many placeholders, then the count of the rest (as the loader does). */
-const MAX_LISTED_NAMES = 10;
-
-/** The refusal sentence; it names the flow and the placeholders, never a value. */
-export function describeRefusedEnvironmentPlaceholders(flowLabel: string, names: string[]): string {
-  let listed = names.slice(0, MAX_LISTED_NAMES).map((name) => `{{${name}}}`).join(", ");
-  if (names.length > MAX_LISTED_NAMES) listed += ` and ${names.length - MAX_LISTED_NAMES} more`;
-  return (
-    `${flowLabel}: the flow carries ${listed}; the only environment placeholder a flow may ` +
-    `carry is {{${ALLOWED_FLOW_ENVIRONMENT_PLACEHOLDER}}} (cinatra#5062). The flow service ` +
-    `refuses to load it. Remove the placeholder, or pass the value as a flow input.`
-  );
 }

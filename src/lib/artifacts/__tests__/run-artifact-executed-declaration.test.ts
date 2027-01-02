@@ -109,7 +109,7 @@ import {
   __resetRunPackageBindingsCacheForTests,
 } from "../run-artifact-materializer";
 
-const PKG = "@cinatra-ai/blog-idea-generator-agent";
+const PKG = "@example/topic-finder-agent";
 const PKG_VERSION = "1.4.0";
 const EXT = "@example/topic-idea-artifact";
 const OBJECT_TYPE_ID = "@example/topic-idea-artifact:blog-idea";
@@ -225,10 +225,9 @@ function templateRow(opts: { persistedDeclaration: string | null; rowVersion?: s
       });
     }
     if (sql.includes("package_name")) return Promise.resolve({ rows: [{ package_name: PKG }] });
-    if (sql.includes("owner_level")) {
-      return Promise.resolve({ rows: [{ owner_level: "organization", owner_id: "org-a" }] });
+    if (sql.includes("obo_ceiling")) {
+      return Promise.resolve({ rows: [{ obo_ceiling: '[{"tier":"organization","id":"org-a"}]' }] });
     }
-    if (sql.includes("project_id")) return Promise.resolve({ rows: [{ project_id: null }] });
     return Promise.resolve({ rows: [] });
   });
 }

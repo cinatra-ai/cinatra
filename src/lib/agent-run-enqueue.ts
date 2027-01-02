@@ -65,6 +65,12 @@ export type AgentRunEnqueueOptions = Pick<
    */
   softPreflight?: boolean;
   /**
+   * For a start of its own that uses the run's fixed job id: a finished job of an
+   * earlier start makes room, or the queue would drop this one in silence. A run
+   * with a stated time can end such a job back at its schedule step (cinatra#7454).
+   */
+  overwriteIfStale?: boolean;
+  /**
    * Agent package identity so the LLM-provider availability preflight
    * (cinatra#1062) can read the agent's declared OAS `metadata.cinatra.llm`
    * requirement from the runtime mount and gate the run on provider
@@ -115,7 +121,7 @@ export class ConnectorNotConfiguredError extends Error {
   readonly settingsHref: string;
   readonly reason?: string;
 
-  constructor(packageId: string, reason?: string) {
+  constructor(packageId: string, reason?: string, settingsHref?: "/connectors") {
     super(
       `Agent run blocked: ${packageId} is not configured for this actor` +
         (reason ? ` (${reason})` : ""),
@@ -153,7 +159,7 @@ export class ConnectorNotConfiguredError extends Error {
       const first = packageId.replace(/^@[^/]+\//, "").split(/[/?#]/)[0];
       name = isSafeConnectorSegment(first) ? first : "unknown";
     }
-    this.settingsHref = `/connectors/${vendor}/${name}/setup`;
+    this.settingsHref = settingsHref ?? `/connectors/${vendor}/${name}/setup`;
   }
 }
 
@@ -167,31 +173,6 @@ export type ConnectorPreflightResult = {
    * dependent step is skipped-and-audited; the run still proceeds. */
   skippedOptional: SkippedOptionalConnector[];
 };
-
-/**
- * Whether a connector the catalog does not list is installed and active for the
- * run's organization, read from its live install row by the reader the setup and
- * action surfaces use (`resolveActiveInstallIdForActor`). An archived row, no row
- * and an unreadable store all answer `false`: the authority below then refuses
- * by name, as for any connector that is not there.
- */
-async function isInstalledUnlistedConnector(packageId: string, actor: ActorContext): Promise<boolean> {
-  const { getConnectorRegistryEntryByPackageId } = await import("@/lib/connectors-registry.server");
-  if (getConnectorRegistryEntryByPackageId(packageId)) return false;
-  try {
-    const { resolveActiveInstallIdForActor } = await import("@/lib/extension-install-resolution");
-    // Without the platform-wide standing, which would also find an install that
-    // belongs to another organization.
-    return (await resolveActiveInstallIdForActor(packageId, { ...actor, platformRole: undefined })) !== null;
-  } catch (err) {
-    console.warn(
-      "[agent-run-enqueue] the install of connector %s could not be read; the start is refused:",
-      packageId,
-      err instanceof Error ? err.message : String(err),
-    );
-    return false;
-  }
-}
 
 async function auditInstalledUnlistedConnector(packageId: string, actor: ActorContext): Promise<void> {
   const { logAuditEvent } = await import("@/lib/authz/audit");
@@ -209,6 +190,25 @@ async function auditInstalledUnlistedConnector(packageId: string, actor: ActorCo
   });
 }
 
+/** The required connectors every install of which is archived. The card names
+ *  them, so the start refuses them (cinatra#7168). An unreadable status refuses
+ *  nothing, as on the card. */
+async function archivedRequiredConnectors(
+  connectorDependencies: ConnectorDependencyMap,
+): Promise<ReadonlySet<string>> {
+  const required = Object.entries(connectorDependencies)
+    .filter(([, value]) => typeof value === "string" || value.requirement === "required")
+    .map(([packageId]) => packageId);
+  if (required.length === 0) return new Set();
+  try {
+    const { readEffectiveStatusByPackageNames } = await import("@cinatra-ai/extensions/canonical-store");
+    const statuses = await readEffectiveStatusByPackageNames(required);
+    return new Set(required.filter((packageId) => statuses.get(packageId) === "archived"));
+  } catch {
+    return new Set();
+  }
+}
+
 export async function runConnectorPreflight(
   connectorDependencies: ConnectorDependencyMap | undefined,
   actor: ActorContext | undefined,
@@ -216,6 +216,7 @@ export async function runConnectorPreflight(
 ): Promise<ConnectorPreflightResult> {
   const skippedOptional: SkippedOptionalConnector[] = [];
   if (!connectorDependencies) return { skippedOptional };
+  const archived = await archivedRequiredConnectors(connectorDependencies);
   for (const [packageId, rawValue] of Object.entries(connectorDependencies)) {
     // cinatra#1056 threaded the projected edge's requirement through instead of
     // hardcoding "required"; a bare-string (legacy) value normalizes to
@@ -226,12 +227,22 @@ export async function runConnectorPreflight(
     //     the run proceeds without that connector's dependent step.
     const requirement: "required" | "optional" =
       typeof rawValue === "string" ? "required" : rawValue.requirement;
+    let unlisted = false;
+    if (requirement === "required") {
+      const { getConnectorRegistryEntryByPackageId } = await import("@/lib/connectors-registry.server");
+      unlisted = !getConnectorRegistryEntryByPackageId(packageId);
+    }
+    const refusal = (reason?: string) =>
+      new ConnectorNotConfiguredError(packageId, reason, unlisted ? "/connectors" : undefined);
     if (actor) {
       // cinatra#4107: a connector outside the catalog has no connection of its
       // own to ask for, so being installed is what the start can require of it.
-      if (requirement === "required" && mode === "use" && (await isInstalledUnlistedConnector(packageId, actor))) {
-        await auditInstalledUnlistedConnector(packageId, actor);
-        continue;
+      if (unlisted && mode === "use") {
+        const { isConnectorInstalledForOrganization } = await import("@/lib/extension-install-resolution");
+        if (await isConnectorInstalledForOrganization(packageId, actor)) {
+          await auditInstalledUnlistedConnector(packageId, actor);
+          continue;
+        }
       }
       // Run-start connector authority. Route through the canonical helper so
       // every connector decision emits a structured audit event carrying the
@@ -242,12 +253,12 @@ export async function runConnectorPreflight(
         if (decision.skipped) {
           skippedOptional.push({ packageId, reason: decision.reason });
         } else {
-          throw new ConnectorNotConfiguredError(packageId, decision.reason);
+          throw refusal(decision.reason);
         }
       }
       if (decision.allowed && requirement === "required" && mode === "use") {
         const { hasRequiredConnectorConnectionForUse } = await import("@/lib/connection-use-gate");
-        if (!await hasRequiredConnectorConnectionForUse({packageId,actor})) throw new ConnectorNotConfiguredError(packageId,"no_usable_connection");
+        if (!await hasRequiredConnectorConnectionForUse({ packageId, actor })) throw refusal("no_usable_connection");
       }
     } else {
       // No actor to attribute — un-audited synchronous gate. With a non-empty
@@ -262,10 +273,12 @@ export async function runConnectorPreflight(
         if (requirement === "optional") {
           skippedOptional.push({ packageId, reason: decision.reason ?? "no_actor" });
         } else {
-          throw new ConnectorNotConfiguredError(packageId, decision.reason);
+          throw refusal(decision.reason);
         }
       }
     }
+    // Last, so a refusal the checks above give keeps its own reason.
+    if (archived.has(packageId)) throw refusal("archived");
   }
   return { skippedOptional };
 }

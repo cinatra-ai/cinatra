@@ -2,6 +2,9 @@ import type { Metadata } from "next";
 
 import { TimezoneControlFixture } from "./run-controls-fixture";
 
+import { AgentsTabNav } from "@/components/agents-tab-nav";
+import { EntityScopeTabs } from "@/components/entity-scope-tabs";
+import { PageContent } from "@/components/page-content";
 import { PageHeader } from "@/components/page-header";
 import { TabsListRow } from "@/components/tabs-list-row";
 import { Tabs, TabsTrigger, TabsContent } from "@/components/ui/tabs";
@@ -129,6 +132,37 @@ export default async function HeaderRuleFixturePage({
             marginTop: "14px",
           }}
         />
+      </section>
+
+      {/* The Agents tab of a scope: its own row stands under the row of the scope. */}
+      <section data-testid="fixture-scope-agents-tab">
+        <PageContent className="flex flex-col gap-6 pb-8">
+          <EntityScopeTabs
+            dashboardsHref="/teams/x"
+            assistantsHref="/teams/x/assistants"
+            agentsHref="/teams/x/agents"
+            artifactsHref="/teams/x/artifacts"
+            skillsHref="/teams/x/skills"
+            settingsHref="/teams/x/settings"
+            active="agents"
+          />
+          <AgentsTabNav activeTab="executions" scopeBase="/teams/x" />
+        </PageContent>
+      </section>
+
+      {/* The Settings tab of a scope: the chosen tab is the last of the row. */}
+      <section data-testid="fixture-scope-settings-tab">
+        <PageContent className="flex flex-col gap-6 pb-8">
+          <EntityScopeTabs
+            dashboardsHref="/teams/x"
+            assistantsHref="/teams/x/assistants"
+            agentsHref="/teams/x/agents"
+            artifactsHref="/teams/x/artifacts"
+            skillsHref="/teams/x/skills"
+            settingsHref="/teams/x/settings"
+            active="settings"
+          />
+        </PageContent>
       </section>
     </main>
   );

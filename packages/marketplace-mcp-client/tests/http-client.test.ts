@@ -41,6 +41,7 @@ import {
   resolveMarketplaceBaseUrl,
   MarketplacePublicCatalogTimeoutError,
   MARKETPLACE_BASE_URL,
+  whyNothingArrived,
 } from "../src/http-client";
 import { MARKETPLACE_CONNECT_FAILURE, MarketplaceMcpError } from "../src/client";
 
@@ -300,9 +301,9 @@ describe("createHttpMarketplaceMcpClient", () => {
     const fetchMock = vi.fn().mockResolvedValue(
       new Response(
         JSON.stringify({
-          name: "@cinatra-ai/web-research-agent",
-          scope: "cinatra-ai",
-          extension_name: "web-research-agent",
+          name: "@example/desk-research-agent",
+          scope: "example",
+          extension_name: "desk-research-agent",
           kind: "agent",
           latest_version: "0.1.16",
           description: "Research the web.",
@@ -315,16 +316,16 @@ describe("createHttpMarketplaceMcpClient", () => {
     vi.stubGlobal("fetch", fetchMock);
     try {
       const out = await fetchPublicMarketplaceExtensionDetail(
-        { packageName: "@cinatra-ai/web-research-agent" },
+        { packageName: "@example/desk-research-agent" },
         { baseUrl: "https://mk.test" },
       );
 
       const [url, init] = fetchMock.mock.calls[0] as [URL, RequestInit];
       expect(url.toString()).toBe(
-        "https://mk.test/wp-json/cinatra/v1/extensions/cinatra-ai/web-research-agent",
+        "https://mk.test/wp-json/cinatra/v1/extensions/example/desk-research-agent",
       );
       expect(init.headers).toEqual({ Accept: "application/json" });
-      expect(out.packageName).toBe("@cinatra-ai/web-research-agent");
+      expect(out.packageName).toBe("@example/desk-research-agent");
       expect(out.kind).toBe("agent");
       expect(out.latestVersion).toBe("0.1.16");
       expect(out.currentVisibility).toBe("public");
@@ -490,6 +491,104 @@ describe("createHttpMarketplaceMcpClient", () => {
     callToolMock.mockResolvedValue({ structuredContent: { submissions: [] } });
     await createHttpMarketplaceMcpClient({ baseUrl: "https://mk.test" }).extensionSubmissionListSelf();
     expect(callToolMock).toHaveBeenCalledWith({ name: "cinatra-extension-submission-list-self", arguments: {} });
+  });
+
+  it("extensionSubmissionListSelf passes state, date and link and cuts a refused attempt to what and when", async () => {
+    const submission = {
+      namespace: "@acme",
+      extension_name: "foo",
+      version: "1.0.0",
+      state: "online",
+      since: "2026-03-04 08:00:00",
+      url: "https://mk.test/product/foo/",
+    };
+    const sent = {
+      namespace: "@acme",
+      extension_name: "foo",
+      version: "1.1.0",
+      status: "rejected",
+      submitted_at: "2026-03-05 09:30:00",
+    };
+    callToolMock.mockResolvedValue({
+      structuredContent: {
+        submissions: [submission],
+        attempts: [{ ...sent, code: "c", sentence: "s", correction: "f", file: "p" }],
+      },
+    });
+    const out = await createHttpMarketplaceMcpClient({ baseUrl: "https://mk.test" }).extensionSubmissionListSelf();
+    expect(out).toStrictEqual({ submissions: [submission], attempts: [sent] });
+  });
+
+  it("extensionSubmissionListSelf passes on no attempts where the list of them is none", async () => {
+    callToolMock.mockResolvedValue({ structuredContent: { submissions: [], attempts: { sentence: "s" } } });
+    const out = await createHttpMarketplaceMcpClient({ baseUrl: "https://mk.test" }).extensionSubmissionListSelf();
+    expect(out).toStrictEqual({ submissions: [], attempts: null });
+  });
+
+  it("a refused submission carries where it is listed, as text only", async () => {
+    const refusalOf = async (refusal: object) => {
+      callToolMock.mockResolvedValue({
+        isError: true,
+        content: [{ type: "text", text: "no" }],
+        _meta: { "ai.cinatra/refusal": refusal },
+      });
+      const client = createHttpMarketplaceMcpClient({ baseUrl: "https://mk.test" });
+      return client.extensionSubmissionListSelf().then(
+        () => undefined,
+        (error: { refusal?: unknown }) => error.refusal,
+      );
+    };
+    const told = { state: "rejected", since: "2026-03-01 10:00:00", url: "https://mk.test/product/w/" };
+    expect(await refusalOf({ code: "cinatra.license_missing", ...told, sentence: "s" }))
+      .toStrictEqual({ code: "cinatra.license_missing", ...told });
+    expect(await refusalOf({ code: "cinatra.deps_invalid", deps: [], ...told }))
+      .toStrictEqual({ code: "cinatra.deps_invalid", deps: [], ...told });
+    expect(await refusalOf({ code: "cinatra.license_missing", state: 1, since: null, url: ["u"] }))
+      .toStrictEqual({ code: "cinatra.license_missing" });
+  });
+
+  describe("why nothing of a call arrived", () => {
+    const failure = async (where: "connect" | "call", error: unknown) => {
+      if (where === "connect") connectMock.mockRejectedValueOnce(error);
+      else callToolMock.mockRejectedValueOnce(error);
+      const client = createHttpMarketplaceMcpClient({ baseUrl: "https://mk.test" });
+      const thrown = await client.extensionSubmissionListSelf().then(
+        () => undefined,
+        (e: unknown) => e,
+      );
+      expect(thrown).toBe(error);
+      return whyNothingArrived(thrown);
+    };
+    const unbranded = () => new TypeError("fetch failed");
+    const branded = () => Object.assign(new TypeError("fetch failed"), { [MARKETPLACE_CONNECT_FAILURE]: true });
+    const http = (status: number) =>
+      new SdkHttpError(SdkErrorCode.ClientHttpNotImplemented, "refused", { status, statusText: "x" });
+    const timeout = () => new SdkError(SdkErrorCode.RequestTimeout, "Request timed out");
+    const probe = (cause: unknown) => new SdkError(SdkErrorCode.EraNegotiationFailed, "probe failed", { cause });
+
+    it.each([
+      ["no server answers", "connect" as const, branded()],
+      ["no server answers the probe", "connect" as const, probe(branded())],
+      ["a server fault before the call", "connect" as const, http(502)],
+      ["a timeout before the call", "connect" as const, timeout()],
+      ["a timeout of the probe", "connect" as const, probe(timeout())],
+    ])("is unreachable when %s", async (_what, where, error) => {
+      expect(await failure(where, error)).toBe("unreachable");
+    });
+
+    it.each([
+      ["a timeout after the call was sent", "call" as const, timeout()],
+      ["a connection lost after the call was sent", "call" as const, unbranded()],
+      ["a server fault on the call", "call" as const, http(502)],
+      ["a refusal of the token before the call", "connect" as const, http(401)],
+      ["an answer before the call that is no fault of the server", "connect" as const, new SyntaxError("not JSON")],
+    ])("names no reason after %s", async (_what, where, error) => {
+      expect(await failure(where, error)).toBeNull();
+    });
+
+    it("is the size when the server refuses the call with 413", async () => {
+      expect(await failure("call", http(413))).toBe("too-large");
+    });
   });
 
   it("extensionSubmissionListAdmin forwards status filter and defaults to empty input", async () => {
@@ -1371,5 +1470,204 @@ describe("public catalog reads are bounded (cinatra#2539)", () => {
     const [, init] = fetchMock.mock.calls[0] as [URL, RequestInit];
     expect(init.signal).toBeInstanceOf(AbortSignal);
     expect((init.signal as AbortSignal).aborted).toBe(false);
+  });
+});
+
+describe("the declared license of the public detail", () => {
+  it.each([
+    ["a declared one", { license: "MIT" }, "MIT"],
+    ["none declared", { license: null }, null],
+    ["an empty text", { license: " " }, null],
+    ["another type", { license: 7 }, null],
+    ["an answer without the field", {}, null],
+  ])("maps %s", async (_case, wire, expected) => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify({ name: "@vendor/x", ...wire }), { status: 200 })),
+    );
+    try {
+      const out = await fetchPublicMarketplaceExtensionDetail(
+        { packageName: "@vendor/x" },
+        { baseUrl: "https://mk.test" },
+      );
+      expect(out.license).toBe(expected);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe("the vendor's terms and privacy addresses of the public detail", () => {
+  const OTHER = "https://vendor.example/other";
+
+  async function read(wire: Record<string, unknown>) {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify({ name: "@vendor/x", ...wire }), { status: 200 })),
+    );
+    try {
+      return await fetchPublicMarketplaceExtensionDetail({ packageName: "@vendor/x" }, { baseUrl: "https://mk.test" });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  }
+
+  const FIELDS = [
+    ["terms_url", "termsUrl", "privacy_url", "privacyUrl"],
+    ["privacy_url", "privacyUrl", "terms_url", "termsUrl"],
+  ] as const;
+
+  describe.each(FIELDS)("%s", (wireKey, key, otherWireKey, otherKey) => {
+    it.each([
+      "https://vendor.example",
+      "https://vendor.example/terms",
+      "https://vendor.example:8443/terms?lang=en#top",
+      "HTTPS://Vendor.example/Terms",
+      "https://vendor.example/a@b",
+      "https://vendor.example?mail=a@b",
+    ])("is given as sent: %s", async (address) => {
+      const out = await read({ [wireKey]: address, [otherWireKey]: OTHER });
+      expect([out[key], out[otherKey]]).toEqual([address, OTHER]);
+    });
+
+    it.each([
+      ["null", null],
+      ["an empty text", ""],
+      ["a blank text", " "],
+      ["a number", 7],
+      ["a list", ["https://vendor.example"]],
+      ["http", "http://vendor.example/terms"],
+      ["another scheme", "ftp://vendor.example/terms"],
+      ["a script", "javascript:alert(1)"],
+      ["data", "data:text/plain,terms"],
+      ["a relative address", "/terms"],
+      ["no scheme", "//vendor.example/terms"],
+      ["no slashes", "https:vendor.example/terms"],
+      ["one slash", "https:/vendor.example/terms"],
+      ["three slashes", "https:///vendor.example/terms"],
+      ["no host", "https://"],
+      ["a user", "https://user@vendor.example/terms"],
+      ["a user and password", "https://user:secret@example.com/terms"],
+      ["an empty sign-in part", "https://@vendor.example/terms"],
+      ["backslashes", "https:\\\\vendor.example"],
+      ["a backslash before a sign", "https://vendor.example\\@evil.example"],
+      ["a leading space", " https://vendor.example/terms"],
+      ["a trailing newline", "https://vendor.example/terms\n"],
+      ["a space inside", "https://vendor.example/our terms"],
+      ["a backslash for a slash", "https://vendor.example\\terms"],
+      ["a newline after the host", "https://vendor.example\n"],
+      ["a tab inside the host", "https://vendor.ex\tample/terms"],
+      ["a text before it", "see https://vendor.example/terms"],
+      ["a port out of range", "https://vendor.example:99999/terms"],
+      ["a broken host", "https://[vendor/terms"],
+    ])("is not given for %s", async (_case, address) => {
+      const out = await read({ [wireKey]: address, [otherWireKey]: OTHER });
+      expect([out[key], out[otherKey]]).toEqual([null, OTHER]);
+    });
+
+    it("is not given by an older answer without the field", async () => {
+      const out = await read({ [otherWireKey]: OTHER });
+      expect([out[key], out[otherKey]]).toEqual([null, OTHER]);
+    });
+
+    it("keeps the typed shape of a camelCase answer", async () => {
+      const out = await read({ [key]: "https://vendor.example/terms" });
+      expect(out[key]).toBe("https://vendor.example/terms");
+    });
+  });
+});
+
+describe("the address of a vendor's own license text in the public detail", () => {
+  async function licenseUrlOf(wire: Record<string, unknown>) {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify({ name: "@vendor/x", ...wire }), { status: 200 })),
+    );
+    try {
+      const out = await fetchPublicMarketplaceExtensionDetail({ packageName: "@vendor/x" }, { baseUrl: "https://mk.test" });
+      return out.licenseUrl;
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  }
+
+  it.each(["license_url", "licenseUrl"])("gives the https address sent as %s", async (key) => {
+    const address = "https://vendor.example/license?v=2#text";
+    expect(await licenseUrlOf({ [key]: address })).toBe(address);
+  });
+
+  it.each([
+    ["an answer without the field", {}],
+    ["null", { license_url: null }],
+    ["an http address", { license_url: "http://vendor.example/license" }],
+    ["a script", { license_url: "javascript:alert(1)" }],
+    ["a user and password", { license_url: "https://user:secret@example.com/license" }],
+    ["a relative address", { license_url: "/license" }],
+    ["a number", { license_url: 7 }],
+  ])("gives no address for %s", async (_case, wire) => {
+    expect(await licenseUrlOf(wire)).toBeNull();
+  });
+});
+
+describe("one repeat of a call with the key of a connection", () => {
+  // Built from parts: the client only looks at how it begins.
+  const KEY = ["cmk", "connection", "part"].join("_");
+  const refused = (status: number, body: unknown, code: SdkErrorCode = SdkErrorCode.ClientHttpNotImplemented) =>
+    new SdkHttpError(code, `Error POSTing to endpoint (HTTP ${status})`, { status, text: JSON.stringify(body) });
+  const unknownSession = () => refused(404, { jsonrpc: "2.0", id: 1, error: { code: -32005, message: "Session not found" } });
+  const tryAgain = () => refused(503, { code: "cinatra.temporarily_unavailable", data: { status: 503 } });
+  const DONE = { structuredContent: { submission_id: "sub-1" } };
+
+  beforeEach(() => {
+    connectMock.mockReset().mockResolvedValue(undefined);
+    callToolMock.mockReset();
+  });
+
+  async function submit(token: string) {
+    const client = createHttpMarketplaceMcpClient({ baseUrl: "https://mk.test", token });
+    const outcome = await client
+      .extensionSubmitForReview({} as never)
+      .then(() => "sent", () => "failed");
+    return [outcome, connectMock.mock.calls.length, callToolMock.mock.calls.length];
+  }
+
+  it.each([
+    ["the session is not known", unknownSession],
+    ["the marketplace says to try again", tryAgain],
+  ])("repeats the call once when %s", async (_what, failure) => {
+    callToolMock.mockRejectedValueOnce(failure()).mockResolvedValue(DONE);
+    expect(await submit(KEY)).toEqual(["sent", 2, 2]);
+  });
+
+  it("repeats once when the server answers 503 while connecting, whatever it says", async () => {
+    connectMock.mockRejectedValueOnce(refused(503, "busy", SdkErrorCode.EraNegotiationFailed));
+    callToolMock.mockResolvedValue(DONE);
+    expect(await submit(KEY)).toEqual(["sent", 2, 1]);
+  });
+
+  it("repeats once only", async () => {
+    callToolMock.mockRejectedValue(tryAgain());
+    expect(await submit(KEY)).toEqual(["failed", 2, 2]);
+  });
+
+  it.each([
+    ["a 503 that is not the marketplace's word to try again", () => refused(503, { code: "bad_gateway" })],
+    ["a 503 without a body", () => new SdkHttpError(SdkErrorCode.ClientHttpNotImplemented, "503", { status: 503 })],
+    ["a 404 with another code", () => refused(404, { error: { code: -32601 } })],
+    ["another server fault", () => refused(502, { code: "cinatra.temporarily_unavailable" })],
+    ["a timeout", () => new SdkError(SdkErrorCode.RequestTimeout, "timed out")],
+  ])("does not repeat after %s", async (_what, failure) => {
+    callToolMock.mockRejectedValueOnce(failure()).mockResolvedValue(DONE);
+    expect(await submit(KEY)).toEqual(["failed", 1, 1]);
+  });
+
+  it("does not repeat a refusal of the tool itself", async () => {
+    callToolMock.mockResolvedValueOnce({ isError: true, content: [] }).mockResolvedValue(DONE);
+    expect(await submit(KEY)).toEqual(["failed", 1, 1]);
+  });
+
+  it("repeats nothing for another login", async () => {
+    callToolMock.mockRejectedValueOnce(unknownSession()).mockResolvedValue(DONE);
+    expect(await submit("another-login")).toEqual(["failed", 1, 1]);
   });
 });

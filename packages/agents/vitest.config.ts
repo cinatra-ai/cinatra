@@ -292,6 +292,10 @@ export default defineConfig({
         root,
         "packages/agent-ui-protocol/src/renderable-views/chart.ts",
       ),
+      "@cinatra-ai/agent-ui-protocol/renderable-views/trigger-schedule-proposal-view": path.join(
+        root,
+        "packages/agent-ui-protocol/src/renderable-views/trigger-schedule-proposal-view.ts",
+      ),
       "@cinatra-ai/agent-ui-protocol/renderable-views": path.join(
         root,
         "packages/agent-ui-protocol/src/renderable-views/index.ts",
@@ -315,14 +319,6 @@ export default defineConfig({
       "@cinatra-ai/agent-ui-protocol": path.join(
         root,
         "packages/agent-ui-protocol/src/index.ts",
-      ),
-      "@/lib/blog/mcp/handlers": path.join(
-        root,
-        "src/lib/blog/mcp/handlers.ts",
-      ),
-      "@/lib/blog/integration/register-object-types": path.join(
-        root,
-        "src/lib/blog/integration/register-object-types.ts",
       ),
       // Use the src DIRECTORY (not index.ts) so FLAT subpath imports resolve via
       // vite's natural extension resolution — same pattern + reason as
@@ -406,7 +402,11 @@ export default defineConfig({
   },
   test: {
     environment: "node",
-    setupFiles: [path.join(root, "vitest/setup-focus-scope-timer.ts")],
+    setupFiles: [
+      path.join(root, "vitest/setup-focus-scope-timer.ts"),
+      path.join(root, "tests/mock-extension-database-lock.ts"),
+      path.join(root, "tests/mock-ordinary-agent-run.ts"),
+    ],
     // Several suites do an in-body `await import("../mcp/handlers")` (deferred so
     // `vi.mock(...)` is set up first). That dynamic import pulls the heavy agents
     // MCP module graph; on a loaded CI runner the FIRST such import can exceed the

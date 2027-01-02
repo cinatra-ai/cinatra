@@ -274,11 +274,11 @@ describe("a refused /new run explains the refusal (cinatra#3961)", () => {
 describe("a start missing a required connection (cinatra#4041, section IV.4)", () => {
   // The core names the connector; the page reads whether THIS reader may open
   // its setup page, so the mocked result carries no setup address.
-  const connector = { packageId: "@cinatra-ai/apollo-connector", displayName: "Apollo" };
-  const setupHref = "/connectors/cinatra-ai/apollo-connector/setup";
+  const connector = { packageId: "@example/contact-source-connector", displayName: "ContactSource" };
+  const setupHref = "/connectors/example/contact-source-connector/setup";
   const actor = (orgRole: "admin" | "member" = "member", organizationId: string = ORG_A) =>
     ({ principalType: "HumanUser", principalId: "user-1", organizationId, orgRole, teamIds: [], projectGrants: [] });
-  const identity = (packageId = connector.packageId, displayName = "Apollo", isCatalog = true) =>
+  const identity = (packageId = connector.packageId, displayName = "ContactSource", isCatalog = true) =>
     ({ kind: "identity", packageId, displayName, isCatalog });
   function refuse(displayName = connector.displayName) {
     mocks.createAndTriggerRunWithContext.mockResolvedValue({ ok: false, error: "PRIVATE_BACKEND_DIAGNOSTIC", code: "CONNECTOR_NOT_CONFIGURED", connectorConfigurationRefusal: { ...connector, displayName } });
@@ -298,32 +298,32 @@ describe("a start missing a required connection (cinatra#4041, section IV.4)", (
     const panel = await drawn();
     expect(panel.getAttribute("data-conformance-id")).toBe("agent-start-needs-connection");
     expect(panel.textContent).toContain("Blog Idea Generator can't start");
-    expect(panel.textContent).toContain("It needs Apollo @cinatra-ai/apollo-connector, a connection that is not set up for you yet. Set it up, then start the agent again.");
+    expect(panel.textContent).toContain("It needs ContactSource @example/contact-source-connector, a connection that is not set up for you yet. Set it up, then start the agent again.");
     expect(panel.textContent).toContain("Set up connections first:");
-    expect(screen.getByRole("link", { name: "Apollo" }).getAttribute("href")).toBe(setupHref);
+    expect(screen.getByRole("link", { name: "ContactSource" }).getAttribute("href")).toBe(setupHref);
     expect(screen.getByRole("link", { name: "Back to Agents" }).getAttribute("href")).toBe("/agents");
     expect(panel.textContent).not.toContain("PRIVATE_BACKEND_DIAGNOSTIC");
     expect(screen.queryByRole("link", { name: "View requirements" })).toBeNull();
     expect(mocks.resolveConnectorRouteIdentity).toHaveBeenCalledExactlyOnceWith(
-      { vendor: "cinatra-ai", slug: "apollo-connector", subroute: "setup" },
+      { vendor: "example", slug: "contact-source-connector", subroute: "setup" },
       expect.objectContaining({ principalId: "user-1", organizationId: ORG_A }),
     );
   });
   it("gives a reader the setup page refuses the exact administrator recourse without a setup link or strip", async () => {
     refuse();
     const panel = await drawn();
-    expect(panel.textContent).toContain("Apollo @cinatra-ai/apollo-connector");
+    expect(panel.textContent).toContain("ContactSource @example/contact-source-connector");
     expect(panel.textContent).toContain("Ask a platform administrator to set it up for you, then start the agent again.");
     expect(panel.textContent).not.toContain("Set up connections first:");
-    expect(screen.queryByRole("link", { name: "Apollo" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "ContactSource" })).toBeNull();
   });
   it("does not link the setup page of another package", async () => {
-    refuse(); mocks.resolveConnectorRouteIdentity.mockResolvedValue(identity("@other/apollo-connector", "Another connector"));
+    refuse(); mocks.resolveConnectorRouteIdentity.mockResolvedValue(identity("@other/contact-source-connector", "Another connector"));
     const panel = await drawn();
-    expect(panel.textContent).toContain("Apollo @cinatra-ai/apollo-connector");
+    expect(panel.textContent).toContain("ContactSource @example/contact-source-connector");
     expect(panel.textContent).not.toContain("Set up connections first:");
     expect(panel.textContent).not.toContain("Another connector");
-    expect(screen.queryByRole("link", { name: "Apollo" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "ContactSource" })).toBeNull();
   });
   it("keeps the panel and grants no setup link when the setup reading fails", async () => {
     refuse(); mocks.resolveConnectorRouteIdentity.mockRejectedValue(new Error("private policy read error"));
@@ -333,11 +333,30 @@ describe("a start missing a required connection (cinatra#4041, section IV.4)", (
     expect(panel.textContent).not.toContain("Set up connections first:");
     expect(panel.textContent).not.toContain("private policy read error");
   });
-  it("names a trusted runtime-only connector by the name its setup page carries", async () => {
-    refuse(); mocks.resolveConnectorRouteIdentity.mockResolvedValue(identity(connector.packageId, "Runtime Apollo", false));
+  it("links a connector with no setup page to the page of all connectors", async () => {
+    const packageId = "@fixture-vendor/letters-connector";
+    mocks.createAndTriggerRunWithContext.mockResolvedValue({
+      ok: false, error: "blocked", code: "CONNECTOR_NOT_CONFIGURED", settingsHref: "/connectors",
+      connectorConfigurationRefusal: { packageId, displayName: "Letters" },
+    });
+    mocks.resolveConnectorRouteIdentity.mockResolvedValue({ kind: "refused", considerMarketplaceRedirect: true });
     const panel = await drawn();
-    expect(panel.textContent).toContain("It needs Runtime Apollo @cinatra-ai/apollo-connector, a connection that is not set up for you yet. Set it up, then start the agent again.");
-    expect(screen.getByRole("link", { name: "Runtime Apollo" }).getAttribute("href")).toBe(setupHref);
+    expect(panel.textContent).toContain("Set up connections first:");
+    expect(screen.getByRole("link", { name: "Letters" }).getAttribute("href")).toBe("/connectors");
+  });
+  it("links a connector without a vendor in its name to the page of all connectors", async () => {
+    mocks.createAndTriggerRunWithContext.mockResolvedValue({
+      ok: false, error: "blocked", code: "CONNECTOR_NOT_CONFIGURED", settingsHref: "/connectors",
+      connectorConfigurationRefusal: { packageId: "letters-connector", displayName: "Letters" },
+    });
+    await drawn();
+    expect(screen.getByRole("link", { name: "Letters" }).getAttribute("href")).toBe("/connectors");
+  });
+  it("names a trusted runtime-only connector by the name its setup page carries", async () => {
+    refuse(); mocks.resolveConnectorRouteIdentity.mockResolvedValue(identity(connector.packageId, "Runtime ContactSource", false));
+    const panel = await drawn();
+    expect(panel.textContent).toContain("It needs Runtime ContactSource @example/contact-source-connector, a connection that is not set up for you yet. Set it up, then start the agent again.");
+    expect(screen.getByRole("link", { name: "Runtime ContactSource" }).getAttribute("href")).toBe(setupHref);
   });
   it.each([
     ["an absent actor", undefined],
@@ -347,7 +366,7 @@ describe("a start missing a required connection (cinatra#4041, section IV.4)", (
     const panel = await drawn();
     expect(mocks.resolveConnectorRouteIdentity).not.toHaveBeenCalled();
     expect(panel.textContent).not.toContain("Set up connections first:");
-    expect(screen.queryByRole("link", { name: "Apollo" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "ContactSource" })).toBeNull();
   });
   it("keeps the scoped Back to Agents and escaped manifest name", async () => {
     refuse("<script>connector()</script>");

@@ -102,7 +102,7 @@ describe("readAgentsForSkillMatching", () => {
         id: "tpl-web-scrape",
         name: "Web Scrape Agent",
         description: "Crawls URLs and extracts structured rows.",
-        packageName: "@cinatra-ai/web-scrape-agent",
+        packageName: "@example/page-scrape-agent",
         status: "published",
       },
     ]);
@@ -111,8 +111,8 @@ describe("readAgentsForSkillMatching", () => {
     expect(result).toHaveLength(2);
     const packageIds = result.map((r) => r.packageId).sort();
     expect(packageIds).toEqual([
-      "@cinatra-ai/web-scrape-agent",
       "@example/outreach-agent",
+      "@example/page-scrape-agent",
     ]);
   });
 
@@ -200,7 +200,7 @@ describe("readAgentsForSkillMatching", () => {
         id: "tpl-installed",
         name: "Web Scrape Agent",
         description: "Real installed runnable agent.",
-        packageName: "@cinatra-ai/web-scrape-agent",
+        packageName: "@example/page-scrape-agent",
         status: "active",
       },
     ]);
@@ -210,6 +210,6 @@ describe("readAgentsForSkillMatching", () => {
     expect(packageIds).not.toContain("@cinatra-ai/agents");
     expect(packageIds).not.toContain("@cinatra-ai/llm");
     expect(packageIds).not.toContain("@cinatra-ai/skills");
-    expect(packageIds).toEqual(["@cinatra-ai/web-scrape-agent"]);
+    expect(packageIds).toEqual(["@example/page-scrape-agent"]);
   });
 });

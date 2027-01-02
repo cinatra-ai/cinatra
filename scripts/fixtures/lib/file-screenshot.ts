@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import { readAgentRunById } from "@cinatra-ai/agents/store";
 import { producesObjectTypeIdForExtension } from "@cinatra-ai/agents/artifact-binding";
-import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
 import { createSemanticArtifact } from "@/lib/artifacts/artifact-creation";
 import { isArtifactExtensionWriteAllowed } from "@/lib/artifacts/artifact-extension-access";
 import { resolveBoundArtifactTarget } from "@/lib/artifacts/resolve-bound-artifact-type";
@@ -42,7 +41,7 @@ export async function prepareScreenshotProducer(runId: string, orgId: string) {
     throw new Error("The screenshot extension is not writable in this organization");
   }
   if (!resolved.target.acceptedFileMimeTypes.includes("image/png")) throw new Error("The screenshot type must accept PNG");
-  const ownership = await resolveRunScopeOwnership({ templateId: run.templateId, runId, orgId });
+  const ownership = await resolveRunScopeOwnership({ runId, orgId });
 
   return async (capture: CapturedScreenshot, outputId: string, title: string) => {
     assertScreenshotFixtureRuntime();
@@ -59,14 +58,11 @@ export async function prepareScreenshotProducer(runId: string, orgId: string) {
     if (claim.path !== undefined && claim.path !== "materialize_tool") throw new Error("Screenshot ledger identity belongs to a different materialization path");
     if (claim.kind === "finalized") return { ...claim, runId, contentHash, deduped: true };
     try {
-      // Preserve project inheritance just as the run worker does. The canonical
-      // writer validates the schema, writes real bytes and finalizes atomically.
-      const result = await mcpRequestContextStorage.run({
-        ...(run.projectId ? { projectContext: { projectId: run.projectId } } : {}),
-      }, () => createSemanticArtifact({
+      // The canonical writer validates the schema, writes real bytes and finalizes atomically.
+      const result = await createSemanticArtifact({
         orgId, objectType: resolved.target.objectTypeId,
         expectedAcceptMimes: resolved.target.acceptedFileMimeTypes,
-        createdBy: run.runBy, ...ownership, title: title.trim(),
+        createdBy: run.runBy, ...ownership, runScopeProjectId: ownership.projectId, title: title.trim(),
         declaredMime: "image/png", originKind: "agent_generated",
         stream: (async function* () { yield capture.bytes; })(),
         createdByRunId: runId, producerAssertionExtension: extension,
@@ -80,7 +76,7 @@ export async function prepareScreenshotProducer(runId: string, orgId: string) {
           schema: postgresSchema, orgId, objectType: resolved.target.objectTypeId, facts,
           artifactId: ids.artifactId, representationRevisionId: ids.representationRevisionId,
         })],
-      }));
+      });
       return { artifactId: result.artifactId, representationRevisionId: result.representationRevisionId, runId, contentHash, deduped: false };
     } catch (error) {
       if (isMaterializationFinalizeConflict(error)) {

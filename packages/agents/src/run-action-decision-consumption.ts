@@ -51,11 +51,11 @@
 // with a fixed code; a store failure is refused with a fixed code too and never
 // passes its own text on.
 //
-// It opens no outward call by itself: nothing in production calls it yet, and
-// `enforceMcpBoundary` still refuses every outward call on a run frame. The
-// guarded invocation that calls it before the effect is a later part.
+// After a person retried a failed run, a call that names an item the same publishing
+// node already used at the same version (`publishRevisionAt`) is refused, unless the
+// application recorded that it refused the earlier call before the handler ran (cinatra#7272).
 // ---------------------------------------------------------------------------
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, getTableColumns, inArray, isNull, lt, sql } from "drizzle-orm";
 import type { OrgWriteAuthority } from "@cinatra-ai/org-write-kernel";
 import { parseVerifiedExecutedRunSource, type VerifiedExecutedRunSource } from "@cinatra-ai/sdk-extensions";
 import { OUTWARD_BELONGS_TO_ARGUMENT } from "@cinatra-ai/mcp-server/capability-plan";
@@ -73,14 +73,16 @@ import {
   agentRuns,
   artifactReviewActionConsumptions,
 } from "./schema";
-import { CURRENT_ATTEMPT, decisionRevisionsCurrent, decodeStoredPublishDecision, lockDecisionArtifacts, publishDecisionItemsShown, publishRowItemsRecorded, publishRowItemsShown, type PublishDecisionRow } from "./publish-decision-store";
+import { ATTEMPT_GENERATION, CURRENT_ATTEMPT, decisionRevisionsCurrent, decodeReleasedItems, decodeStoredPublishDecision, lockDecisionArtifacts, publishDecisionItemsShown, publishRowItemsRecorded, publishRowItemsShown, type PublishDecisionRow } from "./publish-decision-store";
 import { cardItemsAdmittedByEarlierReviews } from "./declared-review-pause";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import type { ArtifactReviewGateSeam } from "./artifact-review-gate-seam";
 import { isHostPassthroughUrl } from "./artifact-binding";
-import { findOptionalDeclarationOnPath, findPublishingAncestor, forEachRunStep, readStepDataEdges } from "./validate-oas-runtime-invariants";
-import { db } from "./db";
-import { PUBLISH_LIST_ROW_ITEMS_MAX, drawnPublishText, isDrawnPublishRecord, publishDecisionCardRows, publishRowKind,
+import { FILED_ANSWER_TOOL, findOptionalDeclarationOnPath, findPublishingAncestor, forEachRunStep, isFilingStep, readFilingAnswer, readStepDataEdges } from "./validate-oas-runtime-invariants";
+import { agentBuilderPool, db } from "./db";
+import { GATE_DRAFTS_TO_FILE, type PausedDrafts } from "./gate-keys-not-from-run-inputs";
+import { PUBLISH_LIST_ROW_ITEMS_MAX, drawnPublishText, isDrawnPublishRecord, publishDecisionCardRows, publishRevisionAt, publishRowKind,
   type PublishListRowDeclaration, type PublishRowDeclaration } from "./publish-decision-card";
 import { normalizeReviewTargets } from "@/lib/artifacts/artifact-review-target";
 
@@ -139,6 +141,7 @@ export type ConsumeRunActionDecisionInput = {
 export type RunActionDecisionConsumption = {
   /** The consumption row's key: the decision's kind and id. */
   readonly consumptionKey: string;
+  readonly recordOutcome: () => Promise<void>;
   readonly decisionId: string;
   readonly decidedBy: string;
   /** The step that calls the tool (it declares the tool). */
@@ -160,7 +163,11 @@ export const PUBLISH_DECISION_ITEM_SEPARATOR = "/item/";
 /** The consumption key of one drawn item of a publish decision (cinatra#4860). */
 export function publishDecisionItemConsumptionKey(decisionId: string, subject: RunActionSubject): string {
   return `${PUBLISH_DECISION_CONSUMPTION_PREFIX}${decisionId}${PUBLISH_DECISION_ITEM_SEPARATOR}` +
-    JSON.stringify([subject.artifactId, subject.representationRevisionId]);
+    itemPair(subject);
+}
+
+function itemPair(subject: RunActionSubject): string {
+  return JSON.stringify([subject.artifactId, subject.representationRevisionId]);
 }
 
 const IDENTITY_FIELDS = ["toolName", "packageName", "version", "installId", "digest"] as const;
@@ -218,7 +225,7 @@ function rowsReleasingSubject(decision: PublishDecisionRow, subject: RunActionSu
  *  than one, or it declares no publication, and when the step declares `metadata.cinatra.optional` or sits inside a node
  *  that does (cinatra#6415: a step that acts outward is never one a run may carry on past when it fails; the compile
  *  refuses such a flow, and this is the call's own refusal of a bound graph that still holds one). */
-function readDecisionNode(source: string, stepId: string): string {
+export function readDecisionNode(source: string, stepId: string): string {
   let document: unknown;
   try { document = JSON.parse(source); } catch { return refuse("action_decision_node_unresolved"); }
   const ancestor = findPublishingAncestor(document, stepId);
@@ -227,6 +234,46 @@ function readDecisionNode(source: string, stepId: string): string {
   if (ancestor.kind !== "resolved" || !fieldValid(ancestor.nodeId)) return refuse("action_decision_node_unresolved");
   if (findOptionalDeclarationOnPath(document, stepId).kind === "declared") return refuse("action_decision_node_not_publishing");
   return ancestor.nodeId;
+}
+
+/** The item and the revision its call sends (`publishRevisionAt`), as key text. Both sides of the comparison below use it:
+ *  a corrected item is the same item only when the corrected revision is the one that was sent. */
+const sentItemPair = (item: RunActionSubject, released: PublishDecisionRow["releasedItems"]): string =>
+  itemPair({ artifactId: item.artifactId, representationRevisionId: publishRevisionAt(item.representationRevisionId, released) });
+
+/** The item and revision a recorded use named; null when the call named none. */
+function usedItem(identity: unknown): RunActionSubject | null {
+  const subject = isRecord(identity) ? ownValue(identity, "subject") : null;
+  if (!isRecord(subject)) return null;
+  const { artifactId, representationRevisionId } = subject;
+  return typeof artifactId === "string" && typeof representationRevisionId === "string"
+    ? { artifactId, representationRevisionId } : null;
+}
+
+/**
+ * The items this publishing node used before a person retried the failed run, each at the revision that was sent
+ * (`sentItemPair`, cinatra#7272). Only a use that named its item and revision counts, and not one the application refused
+ * before the handler ran. A use records the revision its decision recorded; what the card had corrected it to stands in
+ * that decision's release. The retry stamps every release that had no generation, so one without it belongs to the
+ * current attempt.
+ */
+async function itemsUsedBeforeRetry(reader: ItemsUsedReader, input: { orgId: string; runId: string; nodeId: string;
+  runGeneration: number }): Promise<Set<string>> {
+  const items = new Set<string>();
+  if (input.runGeneration < 1) return items; // The run was never retried.
+  const c = artifactReviewActionConsumptions;
+  const d = agentRunPublishDecisions;
+  const releases = (await reader.select({ id: d.id, releasedItems: d.releasedItems }).from(d)
+    .where(and(eq(d.runId, input.runId), eq(d.nodeId, input.nodeId), lt(d.runGeneration, input.runGeneration))))
+    .map((release) => ({ key: PUBLISH_DECISION_CONSUMPTION_PREFIX + release.id, released: decodeReleasedItems(release.releasedItems) }));
+  const uses = await reader.select({ gateId: c.gateId, outcome: c.outcome, toolIdentity: c.toolIdentity })
+    .from(c).where(and(eq(c.runId, input.runId), eq(c.orgId, input.orgId)));
+  for (const { gateId, outcome, toolIdentity } of uses) {
+    const item = outcome === "refused_before_run" ? null : usedItem(toolIdentity);
+    const release = item && releases.find(({ key }) => gateId === key || gateId.startsWith(key + PUBLISH_DECISION_ITEM_SEPARATOR));
+    if (item && release) items.add(sentItemPair(item, release.released));
+  }
+  return items;
 }
 
 /**
@@ -276,7 +323,7 @@ async function readCallDecision(tx: RunActionPolicyTx, input: { orgId: string; r
   // precision. All of them are locked.
   const rows = (await tx.select().from(agentRunPublishDecisions)
     .where(and(eq(agentRunPublishDecisions.runId, runId), eq(agentRunPublishDecisions.nodeId, decisionNodeId),
-      CURRENT_ATTEMPT))
+      isNull(agentRunPublishDecisions.heldCallsLeg), CURRENT_ATTEMPT))
     .orderBy(desc(agentRunPublishDecisions.createdAt), desc(agentRunPublishDecisions.id))
     .for("update")).filter((r) => r.runId === runId && r.nodeId === decisionNodeId);
   // The decision of the call's own visit: the one it names, else the node's only one. A named decision that is not
@@ -337,6 +384,8 @@ async function readCallDecision(tx: RunActionPolicyTx, input: { orgId: string; r
  *   - `action_subject_not_released`: the call's item and revision are not among the items the released decision
  *     surfaced;
  *   - `action_bound_item_not_drawn`: the card does not show that item any more (`publishRowItemsShown`, cinatra#4893);
+ *   - `action_already_used_in_run`: before a retry of the failed run, this node used the item at the revision this call
+ *     would send (the corrected one, where the card released a correction);
  *   - `action_person_decision_already_consumed`: it was used before (by this or any other action); for a call that
  *     is not per item, also when any of its items was used by a per-item call; for a per-item call, when the whole
  *     decision was used by a call that is not per item;
@@ -348,12 +397,14 @@ async function readCallDecision(tx: RunActionPolicyTx, input: { orgId: string; r
  *
  * Two consumptions of one run never interleave: both lock the run row FOR UPDATE first (`readCallDecision`), so the
  * second reads the first's committed consumption rows (READ COMMITTED). The primary key of the consumption row is a
- * second fence for the same key. A consumption is never given back: a tool that fails after it leaves it used.
+ * second fence for the same key. A consumption stays used under its own decision for every outcome.
+ * After a retry, a recorded refusal before the handler ran permits another call for the same item under a new decision.
  */
 export async function consumeRunActionDecision(input: ConsumeRunActionDecisionInput): Promise<RunActionDecisionConsumption> {
   const orgId = input?.orgId;
   const runId = input?.runId;
   if (!fieldValid(orgId) || !fieldValid(runId) || !input.authority) refuse("action_decision_input_invalid");
+  const authority = input.authority;
   const proof = parseVerifiedExecutedRunSource(input.proof);
   if (!proof) refuse("action_decision_input_invalid");
   const action = readActionIdentity(input.action);
@@ -367,7 +418,7 @@ export async function consumeRunActionDecision(input: ConsumeRunActionDecisionIn
   if (passthroughStep && (perItem || bound === undefined)) refuse("action_decision_input_invalid");
   const p = proof as VerifiedExecutedRunSource;
   try {
-    return await withRunActionPolicyTransaction({ orgId, runId, authority: input.authority, capability: "content.write" }, async (tx) => {
+    return await withRunActionPolicyTransaction({ orgId, runId, authority, capability: "content.write" }, async (tx) => {
       const { decision, decisionNodeId, runGeneration } = await readCallDecision(tx, { orgId, runId, proof: p,
         toolName: action.toolName, bound, passthroughStep });
       await lockDecisionArtifacts(tx, decision);
@@ -393,14 +444,17 @@ export async function consumeRunActionDecision(input: ConsumeRunActionDecisionIn
       // of this run, so the run's rows are read and compared by key: the whole decision used, or one of its items.
       const decisionKey = `${PUBLISH_DECISION_CONSUMPTION_PREFIX}${decision.id}`;
       const consumptionKey = perItem ? publishDecisionItemConsumptionKey(decision.id, subject as RunActionSubject) : decisionKey;
-      const used = (await tx.select({ gateId: artifactReviewActionConsumptions.gateId })
-        .from(artifactReviewActionConsumptions).where(eq(artifactReviewActionConsumptions.runId, runId)))
-        .map((u) => u.gateId);
+      const c = artifactReviewActionConsumptions;
+      const used = (await tx.select({ gateId: c.gateId }).from(c).where(eq(c.runId, runId))).map((u) => u.gateId);
       if (used.includes(decisionKey)) refuse("action_person_decision_already_consumed");
       if (perItem) {
         if (used.includes(consumptionKey)) refuse("action_bound_item_already_consumed");
       } else if (used.some((key) => typeof key === "string" && key.startsWith(decisionKey + PUBLISH_DECISION_ITEM_SEPARATOR))) {
         refuse("action_person_decision_already_consumed");
+      }
+      if (subject && (await itemsUsedBeforeRetry(tx, { orgId, runId, nodeId: decision.nodeId, runGeneration }))
+        .has(sentItemPair(subject, decision.releasedItems))) {
+        refuse("action_already_used_in_run");
       }
       const inserted = await tx.insert(artifactReviewActionConsumptions).values({
         gateId: consumptionKey, runId, orgId, stepId: p.stepId,
@@ -412,7 +466,17 @@ export async function consumeRunActionDecision(input: ConsumeRunActionDecisionIn
       if (inserted.length !== 1 || inserted[0]!.gateId !== consumptionKey) {
         refuse(perItem ? "action_bound_item_already_consumed" : "action_person_decision_already_consumed");
       }
-      return Object.freeze({ consumptionKey, decisionId: decision.id, decidedBy: decision.decidedBy as string,
+      // Capture only the trusted write coordinates. The handler runs outside
+      // both transactions and cannot choose which consumption to settle.
+      const recordOutcome = async () => {
+        await withRunActionPolicyTransaction({ orgId, runId, authority, capability: "content.write" }, async (writer) => {
+          const updated = await writer.update(artifactReviewActionConsumptions).set({ outcome: "refused_before_run" }).where(and(
+            eq(c.gateId, consumptionKey), eq(c.runId, runId), eq(c.orgId, orgId), isNull(c.outcome),
+          )).returning({ gateId: c.gateId });
+          if (updated.length !== 1) throw new Error("publish_outcome_not_recorded");
+        });
+      };
+      return Object.freeze({ consumptionKey, recordOutcome, decisionId: decision.id, decidedBy: decision.decidedBy as string,
         stepId: p.stepId, decisionNodeId, action });
     });
   } catch (err) {
@@ -454,8 +518,13 @@ export type ReadBoundRunActionValuesInput = {
 };
 
 /** cinatra#5649: how the host fills the call. `contentFromRevision`: the text the call sends is read from the item's
- *  pinned revision (`bind.revisionText`); see ConsumeRunActionDecisionInput.contentFromRevision. */
-export type ReadBoundRunActionValuesOptions = { readonly contentFromRevision?: boolean };
+ *  pinned revision (`bind.revisionText`); see ConsumeRunActionDecisionInput.contentFromRevision.
+ *  `onContentRevision` (cinatra#7468): told which revision of the item that text is read from: the one the card showed
+ *  when the Allow was given (a person's correction), else the recorded one. */
+export type ReadBoundRunActionValuesOptions = {
+  readonly contentFromRevision?: boolean;
+  readonly onContentRevision?: (representationRevisionId: string) => void;
+};
 
 const ownValue = (o: object, k: string): unknown =>
   Object.prototype.hasOwnProperty.call(o, k) ? (o as Record<string, unknown>)[k] : undefined;
@@ -623,6 +692,10 @@ export async function readBoundRunActionValues(input: ReadBoundRunActionValuesIn
       const fromRevision = options?.contentFromRevision === true;
       await assertBoundItemDrawn(tx, { orgId, runId, decision, subject, runGeneration, fromRevision });
       if (!fromRevision) assertNotReleasedOnEarlierReviews(decision);
+      else {
+        // cinatra#7468: the call keeps naming the recorded revision; the text it sends is of the released one.
+        options?.onContentRevision?.(publishRevisionAt(subject.representationRevisionId, decision.releasedItems));
+      }
       const source = Object.getOwnPropertyDescriptor(input, OUTWARD_BELONGS_TO_ARGUMENT);
       if (source && (!source.enumerable || !("value" in source) || source.value === undefined)) {
         return refuse("action_decision_input_invalid");
@@ -648,15 +721,11 @@ export async function readBoundRunActionValues(input: ReadBoundRunActionValuesIn
 // are read, after its `{# comments #}`: fixed text with `{{ name }}` for a text or a whole number, and JSON text with
 // `{{ name | tojson }}`. Every other form (a condition, a filter, an expression) is refused, never guessed at.
 //
-// Not every frozen value is drawn on the card. One that is not (a body too long for a row, the identity of the page's
-// state) is served only when the card shows the stored items it releases and the value comes from a step that calls
-// the host's own passthrough route: never from a model step, an agent, the start input or an echo of a step's input.
-// WHAT THIS CANNOT TELL: that such a step took the value out of the shown item unchanged. Only the agent's own code
-// knows how its item is written. The fixed texts of the flow are not shown either; they are the installed agent's.
+// The host serves fixed flow text and values drawn as text rows. For any other value it compares the frozen
+// value with a shown item's approved revision, either its full text or the matching input in cinatraCall.
+// The host does not draw cinatraCall. The artifact type's view must show the person what changes and where.
 type Json = Record<string, unknown>;
 const isRecord = (v: unknown): v is Json => v !== null && typeof v === "object" && !Array.isArray(v);
-const refOf = (v: unknown): string | null =>
-  isRecord(v) && typeof v.$component_ref === "string" ? v.$component_ref : null;
 
 /** The `data` of the bound flow's step `stepId` when every node of that id calls the host's passthrough route with
  *  exactly this tool, written as fixed text; refused otherwise (`passthrough_step_tool_not_listed`). */
@@ -674,20 +743,25 @@ export function assertPassthroughStepTool(source: string, stepId: string, toolNa
   return { flow, data: calls[0] as Json };
 }
 
-/** True when every data edge into this input of the top-level step comes from a step that calls the host's passthrough
- *  route and does not echo its own input. */
-function comesFromCodeSteps(flow: Json, stepId: string, input: string): boolean {
-  const refs = isRecord(flow.$referenced_components) ? flow.$referenced_components : {};
-  const edges = Array.isArray(flow.data_flow_connections) ? flow.data_flow_connections : [];
-  // An edge this cannot read could be one into the input, so it counts against it.
-  const into = edges.filter((e) => !isRecord(e) || refOf(e.destination_node) === null ||
-    (refOf(e.destination_node) === stepId && e.destination_input === input));
-  return into.length > 0 && into.every((e) => {
-    const from = isRecord(e) ? refOf(e.source_node) : null;
-    const node = from === null ? undefined : ownValue(refs, from);
-    return isRecord(node) && node.component_type === "ApiNode" && isHostPassthroughUrl(node.url) &&
-      isRecord(node.data) && !node.data.result_input_passthrough;
+/** The JSON of an approved item, or undefined when `JSON.parse` would hide a part of it: a repeated member name keeps
+ *  only its last value. A number counts only when the item writes it exactly as it would be sent; every other form
+ *  becomes a symbol, which equals no frozen value. */
+function parseAsWritten(text: string): unknown {
+  let members = -1; // The document itself is visited as one more member.
+  const document: unknown = JSON.parse(text, function (this: unknown, _key: string, value: unknown, context?: { source?: string }) {
+    if (!Array.isArray(this)) members += 1;
+    return typeof value !== "number" || context?.source === JSON.stringify(value) ? value : Symbol("other number form");
   });
+  const names = Array.from(text.matchAll(/"[^"\\]*(?:\\.[^"\\]*)*"(\s*:)?/g)).filter((string) => string[1] !== undefined);
+  return names.length === members ? document : undefined;
+}
+
+function revisionHolds(text: string, name: string, value: unknown): boolean {
+  if (isDeepStrictEqual(text, value)) return true;
+  let document: unknown;
+  try { document = parseAsWritten(text); } catch { return false; }
+  const call = isRecord(document) && ownValue(document, "cinatraCall");
+  return isRecord(call) && isDeepStrictEqual(ownValue(call, name), value);
 }
 
 // A comment, `{{ name }}` or `{{ name | tojson }}`, or the opening of any other template form.
@@ -738,21 +812,21 @@ function reviewedValue(written: unknown, sent: unknown, take: (name: string) => 
 
 /**
  * The arguments of a publishing call, built by the host from the bound flow's written step and the released decision's
- * frozen values (see the module note). `itemsShown`: the card shows every stored item it releases, at least one.
+ * frozen values. `contents` holds complete revision texts from shown items.
  * Refuses with `passthrough_step_argument_unreadable` (a form this cannot read), `passthrough_step_argument_not_released`
  * (an argument differs, is missing, is extra, or the card froze no value for it) or `passthrough_step_argument_not_shown`.
  */
 export function reviewedStepArguments(input: { source: string; stepId: string; toolName: string; sent: unknown;
-  declared: readonly PublishRowDeclaration[]; surfaced: Record<string, unknown>; itemsShown: boolean }): Json {
-  const { stepId, declared, surfaced, itemsShown } = input;
-  const { flow, data } = assertPassthroughStepTool(input.source, stepId, input.toolName);
+  declared: readonly PublishRowDeclaration[]; surfaced: Record<string, unknown>; contents: readonly string[] }): Json {
+  const { stepId, declared, surfaced, contents } = input;
+  const { data } = assertPassthroughStepTool(input.source, stepId, input.toolName);
   if (!isRecord(data.input)) return refuse("passthrough_step_argument_unreadable");
   return reviewedValue(data.input, input.sent, (name) => {
     const value = ownValue(surfaced, name);
     if (value === undefined) return refuse("passthrough_step_argument_not_released");
     const drawn = declared.some((row) => row.input === name && publishRowKind(row) === "text") &&
       (drawnPublishText(value) ?? "").trim() !== "";
-    if (!drawn && !(itemsShown && comesFromCodeSteps(flow, stepId, name))) refuse("passthrough_step_argument_not_shown");
+    if (!drawn && !contents.some((text) => revisionHolds(text, name, value))) refuse("passthrough_step_argument_not_shown");
     return value;
   }) as Json;
 }
@@ -780,10 +854,31 @@ export async function readReviewedStepArguments(input: { orgId: string; runId: s
       assertNotReleasedOnEarlierReviews(decision);
       const declared = Array.isArray(decision.declaredRows) ? decision.declaredRows : [];
       const surfaced = decision.surfacedValues;
-      // At least one row of stored items, and every one of them drawn (the card's and the release's one answer).
-      const itemsShown = declared.some((row) => publishRowKind(row) === "artifacts" && ownValue(surfaced, row.input) !== undefined) &&
-        (await publishDecisionItemsShown({ run: { id: runId, orgId }, decision, declared, executor: tx })).shown;
-      return reviewedStepArguments({ source, stepId: proof.stepId, toolName, sent, declared, surfaced, itemsShown });
+      const args = { source, stepId: proof.stepId, toolName, sent, declared, surfaced };
+      // Let the template reader decide whether any input needs an item, ignoring comments and unused values.
+      try {
+        return reviewedStepArguments({ ...args, contents: [] });
+      } catch (err) {
+        if (!(err instanceof RunStepToolPolicyRefusal) || err.code !== "passthrough_step_argument_not_shown") throw err;
+      }
+
+      const pins = new Map<string, RunActionSubject>();
+      for (const row of declared) {
+        if (publishRowKind(row) !== "artifacts" || !Object.hasOwn(surfaced, row.input)) continue;
+        const targets = normalizeReviewTargets(surfaced[row.input]);
+        if (!targets.ok) return refuse("passthrough_step_argument_not_shown");
+        for (const target of targets.targets) pins.set(target.representationRevisionId, target);
+      }
+      if (!pins.size || !(await publishDecisionItemsShown({ run: { id: runId, orgId }, decision, declared, executor: tx })).shown) {
+        return refuse("passthrough_step_argument_not_shown");
+      }
+      const seam = (globalThis as { __cinatraArtifactReviewGateSeam?: ArtifactReviewGateSeam }).__cinatraArtifactReviewGateSeam;
+      const contents: string[] = [];
+      for (const { artifactId, representationRevisionId } of pins.values()) {
+        const result = await seam?.readRevisionText({ orgId, artifactId, representationRevisionId });
+        if (result) contents.push(result.text);
+      }
+      return reviewedStepArguments({ ...args, contents });
     });
   } catch (err) {
     if (err instanceof RunStepToolPolicyRefusal) throw err;
@@ -797,9 +892,6 @@ export async function readReviewedStepArguments(input: { orgId: string; runId: s
 // The model bridge records, for the step it proved, a digest of each output that the bound flow hands to a step filing a
 // drafted agent's proposal. Which outputs those are is read from the flow the run is bound to, never from the request.
 // ---------------------------------------------------------------------------
-
-/** The tool whose call files a model step's answer under the run's owner. */
-const FILED_ANSWER_TOOL = "agent_creation_request_propose";
 
 /** A digest of an answer's value. JSON is compared as a value: the flow service hands an object on as its JSON text. */
 function answerDigest(value: unknown): string {
@@ -820,15 +912,15 @@ function answerDigest(value: unknown): string {
  * is refused.
  */
 export function filedAnswerOutputs(source: string, stepId: string): string[] {
+  if (!stepId) return [];
+  return [...new Set(filingEdges(source).filter(({ source: from }) => from.id === stepId).map(({ output }) => output))];
+}
+
+/** The written data edges that end at a filing step. */
+function filingEdges(source: string): ReturnType<typeof readStepDataEdges> {
   let flow: unknown;
   try { flow = JSON.parse(source); } catch { return []; }
-  if (!stepId) return [];
-  const names = new Set<string>();
-  for (const { source: from, output, destination: to } of readStepDataEdges(flow)) {
-    if (from.id === stepId && to.component_type === "ApiNode" && isHostPassthroughUrl(to.url) &&
-      isRecord(to.data) && to.data.tool === FILED_ANSWER_TOOL) names.add(output);
-  }
-  return [...names];
+  return readStepDataEdges(flow).filter(({ destination: to }) => isFilingStep(to));
 }
 
 /** Record what the model bridge answers the proven step in the record its invocation opened. `answer` is what the
@@ -841,6 +933,85 @@ export async function rememberFiledAnswer(input: { source: string; contextId: st
     const value = isRecord(input.answer) ? ownValue(input.answer, name) : undefined;
     return value === undefined ? [] : [[name, answerDigest(value)]];
   })));
+}
+
+// ---------------------------------------------------------------------------
+// Filing after a person's answer on a paused step (cinatra#6472).
+//
+// When the run pauses, the host stores with the pause what the model step answered for the filing step. The filing step
+// then files only that draft, after a person gave the answer the step declares, once per pause. What the question
+// showed is not read here: that the flow asks about its own draft is the flow's business, and an administrator decides
+// on the proposal itself.
+// ---------------------------------------------------------------------------
+
+/**
+ * The drafts a run that pauses now could file, by filing step. A step that declares no answer, or for which not exactly
+ * one recorded model answer stands, is left out.
+ */
+export async function readDraftsToFile(runId: string, orgId: string): Promise<PausedDrafts | undefined> {
+  const b = agentRunOutwardActionPolicies;
+  const [bound] = await db.select({ policy: b.policy, attempt: b.executionAttemptId }).from(b)
+    .where(and(eq(b.runId, runId), eq(b.orgId, orgId)));
+  if (!bound) return undefined;
+  const { source, contextId } = parseRunStepToolPolicy(bound.policy);
+  const found = new Map<string, Array<PausedDrafts["steps"][string]>>();
+  for (const { source: from, output, destination: to } of filingEdges(source)) {
+    const answer = readFilingAnswer(to);
+    if (!answer || typeof from.id !== "string" || typeof to.id !== "string") continue;
+    const { readModelStepAnswer } = await import("@cinatra-ai/a2a");
+    const digest = (await readModelStepAnswer(contextId, bound.attempt, from.id))?.get(output);
+    if (digest) found.set(to.id, [...(found.get(to.id) ?? []), { digest, ...answer }]);
+  }
+  const steps = Object.fromEntries([...found].flatMap(([id, drafts]) => (drafts.length === 1 ? [[id, drafts[0]!]] : [])));
+  return Object.keys(steps).length > 0 ? { attempt: bound.attempt, steps } : undefined;
+}
+
+type FilingQuery = (text: string, values?: unknown[]) => Promise<{ rows: unknown[] }>;
+type SentDraft = { orgId: string; runId: string; proof: VerifiedExecutedRunSource; draft: unknown };
+
+/** The code of a filing that no person's answer stands behind. */
+export const DRAFT_NOT_SENT = "proposal_needs_a_released_decision";
+
+const filingTable = (name: string) => `"${(process.env.SUPABASE_SCHEMA?.trim() || "cinatra").replaceAll('"', '""')}"."${name}"`;
+const sentDraftKey = (runId: string, pause: string) => `sent_draft:${runId}/${pause}`;
+
+/**
+ * The pause whose answer files this draft, or null: the record of the run's last pause fixed this draft for the calling step,
+ * and the last answer to that pause is a person's, holds the answer the step declares, and has filed nothing yet.
+ */
+async function pauseThatFiles(query: FilingQuery, { orgId, runId, proof, draft }: SentDraft): Promise<string | null> {
+  // The lock in a statement of its own. Storing an answer or a pause takes a key lock on the run's row, so the next
+  // statement reads what was committed before, and the deadline by the clock of that moment. The run's row names the task
+  // of its last pause, of every kind: when that pause has no record here (a review), no earlier answer counts.
+  await query(`SELECT 1 FROM ${filingTable("agent_runs")} WHERE id = $1 AND org_id = $2 FOR UPDATE`, [runId, orgId]);
+  const { rows } = await query(
+    `SELECT g.review_task_id AS pause, g.input_schema -> '${GATE_DRAFTS_TO_FILE}' AS drafts, p.submitted_values AS answer
+       FROM ${filingTable("agent_runs")} r
+       JOIN ${filingTable("agent_run_hitl_gates")} g ON g.run_id = r.id AND g.review_task_id = 'wayflow-' || r.a2a_task_id
+       JOIN LATERAL (SELECT submitted_values, answered_by FROM ${filingTable("agent_run_hitl_prompts")}
+         WHERE run_id = r.id AND 'wayflow-' || step_key = g.review_task_id ORDER BY captured_at DESC, id DESC LIMIT 1) p ON true
+      WHERE r.id = $1 AND r.org_id = $2 AND r.status = 'running' AND r.execution_attempt_id = $3 AND r.a2a_context_id = $4
+        AND r.execution_deadline_at > clock_timestamp() AND p.answered_by = 'person'
+        AND NOT EXISTS (SELECT 1 FROM ${filingTable("artifact_review_action_consumptions")} WHERE gate_id = $5 || g.review_task_id)`,
+    [runId, orgId, proof.executionAttemptId, proof.contextId, sentDraftKey(runId, "")]);
+  const row = rows[0] as { pause: string; drafts: PausedDrafts | null; answer: unknown } | undefined;
+  if (!row || row.drafts?.attempt !== proof.executionAttemptId || !isRecord(row.answer)) return null;
+  const fixed = ownValue(row.drafts.steps, proof.stepId) as PausedDrafts["steps"][string] | undefined;
+  return fixed && fixed.digest === answerDigest(draft) && ownValue(row.answer, fixed.field) === fixed.value ? row.pause : null;
+}
+
+/** Whether a person sent exactly this draft. It uses nothing up. */
+export async function draftSentByPerson(input: SentDraft): Promise<boolean> {
+  return (await pauseThatFiles((text, values) => agentBuilderPool.query(text, values), input)) !== null;
+}
+
+/** The same question inside the transaction that saves the proposal, and the answer used up there. Refuses otherwise. */
+export async function spendDraftSentByPerson(query: FilingQuery, input: SentDraft): Promise<void> {
+  const pause = (await pauseThatFiles(query, input)) ?? refuse(DRAFT_NOT_SENT);
+  await query(`INSERT INTO ${filingTable("artifact_review_action_consumptions")}
+      (gate_id, run_id, org_id, step_id, tool_identity, executed_source_sha256) VALUES ($1, $2, $3, $4, $5, $6)`,
+    [sentDraftKey(input.runId, pause), input.runId, input.orgId, input.proof.stepId,
+      JSON.stringify({ toolName: FILED_ANSWER_TOOL }), input.proof.executedSourceSha256]);
 }
 
 /**
@@ -867,6 +1038,9 @@ async function assertRowDrawn(tx: RunActionPolicyTx, input: { orgId: string; run
   const rows = Array.isArray(decision.declaredRows) ? decision.declaredRows : [];
   const shown = await publishRowItemsShown({ run: { id: runId, orgId }, decision, declared: rows,
     input: rowInput, executor: tx, item: input.subject,
+    // cinatra#7468: an item the release showed at a corrected revision is shown here only to a call whose text the host
+    // reads from that revision. Every other call would send the replaced one, so it stays refused.
+    ...(fromRevision && decision.releasedItems ? { versions: decision.releasedItems } : {}),
     // Without pinned text, both the release and the current approval must be the run's own.
     // Pinned text also permits earlier reviews, the only basis accepted for legacy releases.
     elsewhere: async () => {
@@ -898,7 +1072,7 @@ function assertNotReleasedOnEarlierReviews(decision: PublishDecisionRow): void {
 // caller names, and only in the run the caller is bound to.
 // ---------------------------------------------------------------------------
 
-/** One drawn item of the decision and whether it was used. `usedAt` only when used. */
+/** One drawn item of the decision and whether it was used. `usedAt` only when used under this release. */
 export type RunDecisionItemUse = {
   readonly artifactId: string;
   readonly representationRevisionId: string;
@@ -921,6 +1095,7 @@ type ItemsUsedReader = Pick<typeof db, "select">;
  *   - `run_decision_step_invalid`: the step id is not a name;
  *   - `run_decision_not_released`: the run's current attempt has no released decision of that step in the run's
  *     organization (a step that is not a publishing step has none).
+ * An item that the same step used before a person retried the failed run counts as used (cinatra#7272).
  * Read the released card in recorded order, including revisions replaced after use.
  * The card's item cap applies to each row.
  */
@@ -930,12 +1105,14 @@ export async function readRunDecisionItemsUsed(input: { orgId: string; runId: st
   if (!fieldValid(orgId) || !fieldValid(runId)) return refuse("run_decision_not_released");
   if (!fieldValid(stepId)) return refuse("run_decision_step_invalid");
   const d = agentRunPublishDecisions;
-  const [stored] = await executor.select().from(d)
-    .where(and(eq(d.runId, runId), eq(d.nodeId, stepId), eq(d.status, "released"), CURRENT_ATTEMPT))
+  const [stored] = await executor.select({ ...getTableColumns(d), attemptGeneration: ATTEMPT_GENERATION }).from(d)
+    .where(and(eq(d.runId, runId), eq(d.nodeId, stepId), isNull(d.heldCallsLeg), eq(d.status, "released"), CURRENT_ATTEMPT))
     .orderBy(desc(d.createdAt), desc(d.id))
     .limit(1);
   if (!stored) return refuse("run_decision_not_released");
   const decision = decodeStoredPublishDecision(stored);
+  // A current release may have no generation of its own. It then belongs to the run's current one, as in the call check.
+  const generation = decision.runGeneration ?? stored.attemptGeneration;
   if (decision.runId !== runId || decision.status !== "released" ||
       (decision.orgId !== null && decision.orgId !== orgId)) {
     return refuse("run_decision_not_released");
@@ -949,7 +1126,7 @@ export async function readRunDecisionItemsUsed(input: { orgId: string; runId: st
   for (const rowInput of drawn) {
     const shown = await publishRowItemsRecorded({ run: { id: runId, orgId }, decision, declared, input: rowInput,
       executor: executor as Parameters<typeof publishRowItemsRecorded>[0]["executor"],
-      elsewhere: () => cardItemsAdmittedByEarlierReviews({ runId, orgId, generation: decision.runGeneration, executor,
+      elsewhere: () => cardItemsAdmittedByEarlierReviews({ runId, orgId, generation, executor,
         requiredReview: decision.releaseBasis ?? "earlier_reviews",
         items: { releaser: decision.decidedBy, card: async () => ({ declared, surfacedValues: surfaced }) } }) });
     if (!shown.shown) continue;
@@ -968,12 +1145,15 @@ export async function readRunDecisionItemsUsed(input: { orgId: string; runId: st
   for (const row of used) {
     if (typeof row.gateId === "string" && row.consumedAt instanceof Date) usedAt.set(row.gateId, row.consumedAt);
   }
+  // An item used before the retry is refused under this release, so it reads as used, without a time.
+  const earlier = await itemsUsedBeforeRetry(executor, { orgId, runId, nodeId: decision.nodeId, runGeneration: generation });
   return Object.freeze({
     decisionUsedWhole: usedAt.has(wholeKey),
     items: Object.freeze(items.map(({ artifactId, representationRevisionId, key }) => {
+      const item = { artifactId, representationRevisionId };
       const at = usedAt.get(key);
-      return Object.freeze(at ? { artifactId, representationRevisionId, used: true, usedAt: at.toISOString() }
-        : { artifactId, representationRevisionId, used: false });
+      if (at) return Object.freeze({ ...item, used: true, usedAt: at.toISOString() });
+      return Object.freeze({ ...item, used: earlier.has(sentItemPair(item, decision.releasedItems)) });
     })),
   });
 }

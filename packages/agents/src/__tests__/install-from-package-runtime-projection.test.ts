@@ -35,18 +35,25 @@ afterEach(async () => {
 
 const EDGES = [
   {
-    packageName: "@cinatra-ai/wordpress-mcp-connector",
+    packageName: "@example/site-connector",
     kind: "connector",
     edgeType: "runtime",
     versionConstraint: { kind: "semver-range", range: "^1.0.0" },
     requirement: "required",
   },
   {
-    packageName: "@cinatra-ai/apollo-connector",
+    packageName: "@example/contact-source-connector",
     kind: "connector",
     edgeType: "runtime",
     versionConstraint: { kind: "semver-range", range: "^2.0.0" },
     requirement: "optional",
+  },
+  {
+    packageName: "@example/host-given-connector",
+    kind: "connector",
+    edgeType: "peer",
+    versionConstraint: { kind: "semver-range", range: "^1.0.0" },
+    requirement: "required",
   },
   {
     packageName: "@cinatra-ai/sub-agent",
@@ -65,8 +72,10 @@ const EDGES = [
 ];
 
 const EXPECTED_CONNECTOR = {
-  "@cinatra-ai/wordpress-mcp-connector": { range: "^1.0.0", requirement: "required" },
-  "@cinatra-ai/apollo-connector": { range: "^2.0.0", requirement: "optional" },
+  "@example/site-connector": { range: "^1.0.0", requirement: "required" },
+  "@example/contact-source-connector": { range: "^2.0.0", requirement: "optional" },
+  // A peer edge is never a presence requirement, so the start does not require it.
+  "@example/host-given-connector": { range: "^1.0.0", requirement: "optional" },
 };
 // cinatra#1058: REQUIRED agent edges project as a bare range string; OPTIONAL
 // agent edges now project as `{ range, requirement: "optional" }` so the

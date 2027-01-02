@@ -45,6 +45,22 @@ export const GATE_KEYS_NOT_FROM_RUN_INPUTS = "x-gate-keys-not-from-run-inputs";
  */
 export const GATE_OF_REVIEW_STEP = "x-gate-of-review-step";
 
+/**
+ * cinatra#7457: the gate node of a paused list step whose signed message `values.output` keeps. The host proved the node
+ * when the run paused and writes it into the stored record, so the list can be read as long as the record lives; the
+ * node's own claim is remembered for a few days only. `storedPauseSchema` is its only writer.
+ */
+export const GATE_SIGNED_CHOICE_NODE = "x-gate-signed-choice-node";
+
+/**
+ * cinatra#6472: the drafts a paused run could file, as they stood when it paused. Only the host writes it, into the stored
+ * record (`storedPauseSchema`), and only the filing reads it there; a schema read back for a screen does not carry it.
+ */
+export const GATE_DRAFTS_TO_FILE = "x-gate-drafts-to-file";
+
+/** By filing step: the digest of its draft and the answer that files it. All of one attempt of the run. */
+export type PausedDrafts = { attempt: string; steps: Record<string, { digest: string; field: string; value: string }> };
+
 /** The string entries of a list, or none when the value is not a list. */
 export function readKeyList(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
@@ -109,4 +125,59 @@ export function withoutKeys(
 export function withoutGateKeysList(schema: Record<string, unknown>): Record<string, unknown> {
   if (!Object.prototype.hasOwnProperty.call(schema, GATE_KEYS_NOT_FROM_RUN_INPUTS)) return schema;
   return withoutKeys(schema, [GATE_KEYS_NOT_FROM_RUN_INPUTS]);
+}
+
+const FIELD_ORDER = "x-declared-field-order";
+
+// jsonb keeps array order but reorders object keys.
+export function storeGateSchema(schema: Record<string, unknown>): Record<string, unknown> {
+  return mapGateSchema(schema, true);
+}
+
+/**
+ * The schema of a pause as its record stores it. Both writers of that record use this, for every kind of pause: the list
+ * step and the drafts come from the host's own fields beside the schema, and a schema that brings such a key loses it.
+ */
+export function storedPauseSchema(pause: { inputSchema?: Record<string, unknown>; signedChoiceNode?: string;
+  draftsToFile?: PausedDrafts }): Record<string, unknown> {
+  return {
+    ...withoutKeys(storeGateSchema(pause.inputSchema ?? {}), [GATE_SIGNED_CHOICE_NODE, GATE_DRAFTS_TO_FILE]),
+    ...(pause.signedChoiceNode === undefined ? {} : { [GATE_SIGNED_CHOICE_NODE]: pause.signedChoiceNode }),
+    ...(pause.draftsToFile === undefined ? {} : { [GATE_DRAFTS_TO_FILE]: pause.draftsToFile }),
+  };
+}
+
+export function restoreGateSchema(schema: Record<string, unknown>): Record<string, unknown> {
+  return withoutKeys(mapGateSchema(schema, false), [GATE_DRAFTS_TO_FILE]);
+}
+
+function mapGateSchema(schema: Record<string, unknown>, writing: boolean): Record<string, unknown> {
+  const result = { ...schema };
+  delete result[FIELD_ORDER];
+  const visit = (value: unknown): unknown =>
+    value && typeof value === "object" && !Array.isArray(value)
+      ? mapGateSchema(value as Record<string, unknown>, writing) : value;
+
+  const properties = schema.properties;
+  if (properties && typeof properties === "object" && !Array.isArray(properties)) {
+    const names = Object.keys(properties);
+    if (writing) result[FIELD_ORDER] = names;
+    const order = writing ? null : readStoredKeyList(schema[FIELD_ORDER]);
+    // Only a list of exactly these fields, each once, gives the order.
+    const fits = order !== null && order.length === names.length && new Set(order).size === names.length
+      && order.every(name => Object.hasOwn(properties, name));
+    const keys = fits ? order : names;
+    const fields: Record<string, unknown> = {};
+    for (const name of keys) {
+      Object.defineProperty(fields, name, {
+        value: visit((properties as Record<string, unknown>)[name]),
+        enumerable: true, writable: true, configurable: true,
+      });
+    }
+    result.properties = fields;
+  }
+  if (Object.hasOwn(schema, "items")) {
+    result.items = Array.isArray(schema.items) ? schema.items.map(visit) : visit(schema.items);
+  }
+  return result;
 }

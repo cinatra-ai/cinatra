@@ -296,9 +296,9 @@ export type TriggerScreenClientProps = {
   /**
    * A schedule the person already stated, when the surface knows one — the
    * decision's other input. The conversation's held schedule is the carrier that
-   * knows one and its own card fills it into these same rows; the run page's
-   * scheduling step is reached only by a run with no trigger row, so it has none
-   * to pass.
+   * knows one and its own card fills it into these same rows; a run keeps the
+   * time stated at its start, and the run page passes it while no schedule is on
+   * file (cinatra#7454).
    */
   statedSchedule?: ProposedSchedule | null;
   durationEstimate?: DurationEstimate | null;
@@ -428,7 +428,7 @@ export function TriggerScreenClient(props: TriggerScreenClientProps) {
   const timezone = watch("timezone");
 
   // ONE resolution for both Timezone controls (cinatra#3142). The value handed
-  // to a control is always a member of the list rendered beneath it — including
+  // to a control is, when it is a zone, a member of the list beneath it — including
   // when the platform's zone list could not be read, and including a bound
   // value of the empty string, which `??` never coalesced.
   const timezoneField = useMemo(

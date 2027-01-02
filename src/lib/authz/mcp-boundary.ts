@@ -15,15 +15,18 @@
  * short-circuits to `allowed: true` (audit notes the bypass).
  */
 import "server-only";
+import { EARLIER_RELEASE, SETTLED_ITEM } from "@cinatra-ai/agents/run-status";
 
-import { lookupPrimitiveClassification, type EnforcementStatus, type PrimitiveClassification } from "./inventory-augment";
+import { allowedInTestAgentRun, lookupPrimitiveClassification, type EnforcementStatus, type PrimitiveClassification } from "./inventory-augment";
 import { lookupClassification } from "./registry";
 import {
   effectiveExtensionToolAccessClass,
   extensionToolChatClass,
   extensionToolRegistrationFor,
   getEffectiveExtensionMcpTool,
+  observeOutwardCall,
   type ExtensionToolTarget,
+  type ObserveCall,
 } from "@/lib/extension-mcp-registry";
 import {
   evaluateDelegatedChatAdmission,
@@ -33,6 +36,7 @@ import type { PlannedPrimitive } from "@cinatra-ai/mcp-server/capability-plan";
 import { findCarveOut, type BoundaryPerimeter } from "./carve-out";
 import { logAuditEvent } from "./audit";
 import { can } from "./enforce";
+import { TEST_RUN_REFUSED, TEST_RUN_REFUSED_SENTENCE, isTestAgentRun, packageJobAgentRun, runOfCall, type PackageJobAgentRun } from "./test-agent-run";
 import type { ActorContext } from "./actor-context";
 import type { OboCeilingChain, OboCeilingTier } from "@cinatra-ai/mcp-server/obo-ceiling";
 
@@ -185,9 +189,10 @@ export function needsRecordedDecision(
   return declaresOutward === true && ctx?.runId !== undefined && ctx?.runId !== null;
 }
 
-export type McpBoundaryDecision =
+export type McpBoundaryDecision = { observeCall?: ObserveCall } & (
   | { allowed: true; reason?: never; shouldBlock?: never }
-  | { allowed: false; reason: string; shouldBlock: boolean };
+  | { allowed: false; reason: string; message?: string; shouldBlock: boolean }
+);
 
 export type McpBoundaryRequest = {
   primitiveName: string;
@@ -337,7 +342,7 @@ export async function enforceMcpBoundary(req: McpBoundaryRequest): Promise<McpBo
     try { code = refusalCodeOf(err); } catch { code = null; }
     const reason = `${RECORDED_DECISION_REQUIRED_REASON}:${code ?? "action_admission_unavailable"}`;
     await audit(req, "agent_run", "denied", { mode: "enforced", boundary: perimeter, reason });
-    return { allowed: false, reason, shouldBlock: true };
+    return { allowed: false, reason, shouldBlock: true, ...(code === EARLIER_RELEASE ? { message: SETTLED_ITEM } : {}) };
   };
   try {
     const host = await import("@/lib/extension-host-context");
@@ -348,6 +353,16 @@ export async function enforceMcpBoundary(req: McpBoundaryRequest): Promise<McpBo
     // The boundary's other rules; a call they refuse never uses the decision up.
     const decision = await decideMcpBoundary(req, true);
     if (!decision.allowed && decision.shouldBlock) return decision;
+    // cinatra#6470: a held call of this run that a person confirmed carries its own release, for exactly this tool
+    // and these arguments, once. It stands in the place of the recorded decision below.
+    const { takeOutwardHoldRelease } = await import("@/lib/connector-instance-pending-call-store");
+    const releasedCallId = takeOutwardHoldRelease(req.primitiveName, req.toolArguments, req.ctx?.runId ?? undefined);
+    if (releasedCallId !== null) {
+      await audit(req, "agent_run", "allowed", {
+        mode: "enforced", boundary: perimeter, via: "held_call_release", pendingCallId: releasedCallId,
+      });
+      return decision;
+    }
     // 3: the person's decision, consumed once before the effect.
     const consumption = await host.consumeOutwardRunAction(checked);
     // 4: this one call is admitted.
@@ -355,25 +370,12 @@ export async function enforceMcpBoundary(req: McpBoundaryRequest): Promise<McpBo
       mode: "enforced", boundary: perimeter, via: "recorded_decision",
       consumptionKey: consumption.consumptionKey, stepId: consumption.stepId,
     });
-    return decision;
+    const owner = req.outwardOwner?.kind;
+    if (owner !== "extension-default" && owner !== "extension-versioned") return decision;
+    return { ...decision, observeCall: observeOutwardCall(consumption.recordOutcome) };
   } catch (err) {
     return refused(err);
   }
-}
-
-type PackageJobAgentRun = Readonly<{ runId: string; orgId: string; publishDecisionId: string | null }>;
-
-/**
- * cinatra#6459: the agent run the running package job was queued from, read
- * from the package-job worker frame (`extension-job-dispatch.ts`) by its
- * globalThis key, with no import edge; undefined when no package job runs or
- * the job was not queued from a run.
- */
-function packageJobAgentRun(): PackageJobAgentRun | undefined {
-  const frame = (globalThis as unknown as Record<symbol, { getStore(): unknown } | undefined>)[
-    Symbol.for("@cinatra-ai/host:package-job-worker-frame")
-  ]?.getStore() as { agentRun?: PackageJobAgentRun } | undefined;
-  return frame?.agentRun;
 }
 
 /**
@@ -415,7 +417,8 @@ async function decideJobCarriedDecision(req: McpBoundaryRequest, jobRun: Package
     }
   })();
   if (code !== null) return refuse(code);
-  const decision = await decideMcpBoundary(req, false);
+  // The person's decision admits the call, as on a run frame.
+  const decision = await decideMcpBoundary(req, true);
   if (decision.allowed) {
     await audit(auditReq, "agent_run", "allowed", {
       mode: "enforced", boundary: "package_job", via: "job_carried_decision",
@@ -443,6 +446,10 @@ function admittedToDelegatedChat(req: McpBoundaryRequest, packageName: string): 
   if (req.primitiveName !== req.primitiveName.toLowerCase()) return false;
   const registration = extensionToolRegistrationFor(req.primitiveName, packageName, target);
   if (!registration) return false;
+  // cinatra#6880: an admission is an install's. The image's copy of the package has no installed version, so the
+  // record an install of the same version wrote never covers it.
+  if (target.kind === "extension-default" &&
+      (registration as { resolvedVersion?: string | null }).resolvedVersion !== target.version) return false;
   const planned = {
     name: req.primitiveName,
     registeredName: req.primitiveName,
@@ -534,6 +541,21 @@ async function decideMcpBoundary(req: McpBoundaryRequest, outwardAdmitted: boole
       reason: RECORDED_DECISION_REQUIRED_REASON,
     });
     return { allowed: false, reason: RECORDED_DECISION_REQUIRED_REASON, shouldBlock: true };
+  }
+
+  // cinatra#6310: a test run is served only what reads, or writes nothing but its
+  // own records, as the tool's inventory row says; any other call needs a person's
+  // release. A package job that the run queued is limited as the run is. Only a
+  // call that would be refused looks the run up. Before the carve-outs, the
+  // shadow step and every role short-circuit, as the rule above.
+  const runId = runOfCall(req.ctx?.runId);
+  if (!outwardAdmitted && runId && !allowedInTestAgentRun(classification) && (await isTestAgentRun(runId))) {
+    await audit({ ...req, ctx: { ...req.ctx, runId } }, classification.resourceType, "denied", {
+      mode: "enforced",
+      boundary: req.delegatedRestricted ? "delegated_chat_token" : "mcp_handler_dispatch",
+      reason: TEST_RUN_REFUSED,
+    });
+    return { allowed: false, reason: TEST_RUN_REFUSED, message: TEST_RUN_REFUSED_SENTENCE, shouldBlock: true };
   }
 
   // ── W4 (#1053): cannot-express surfaces under agent-run OBO ───────────────

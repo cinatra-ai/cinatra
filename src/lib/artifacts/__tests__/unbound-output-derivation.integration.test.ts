@@ -110,9 +110,9 @@ async function seedTemplateAndRun(input: {
     [templateId, input.templateName ?? "Test Agent", ORG, input.packageName ?? `@test/${templateId}`],
   );
   await client.query(
-    `INSERT INTO "${S()}"."agent_runs" (id, template_id, input_params, status, org_id)
-     VALUES ($1, $2, '{}', 'completed', $3)`,
-    [runId, templateId, ORG],
+    `INSERT INTO "${S()}"."agent_runs" (id, template_id, input_params, status, org_id, obo_ceiling)
+     VALUES ($1, $2, '{}', 'completed', $3, $4)`,
+    [runId, templateId, ORG, JSON.stringify([{ tier: "organization", id: ORG }])],
   );
   return { templateId, runId };
 }

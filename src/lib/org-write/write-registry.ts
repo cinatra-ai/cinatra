@@ -302,6 +302,16 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
 
   // — agent-run lifecycle (canonical CAS entry point + delegated meta writer) —
   {
+    module: "packages/agents/src/run-transition.ts",
+    exportName: "resumeStoppedRun",
+    capability: "run.execute",
+    orgIdExtractor: "authority.orgId (org-scoped run CAS)",
+    storageReferences: ["agent_runs", "agent_run_outward_action_policies", "artifact_review_resume_outbox"],
+    cascadeOwnership: "inert-history",
+    importBanned: true,
+    allowedImporters: ["packages/agents/src/orchestrator-actions.ts"],
+  },
+  {
     module: "packages/agents/src/store.ts",
     exportName: "transitionRunStatus",
     // The writer's DEFINING capability is dispatch (run.execute); terminal edges
@@ -326,11 +336,9 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
       // cinatra#2928 — the coordinator releases a parked run through its
       // advance entry, and states the moment before the run moves.
       "packages/agents/src/lifecycle-coordinator.ts",
-      "packages/agents/src/actions.ts",
       "packages/agents/src/execution.ts",
       "packages/agents/src/index.ts",
       "packages/agents/src/run-resume-under-claim.ts",
-      "packages/agents/src/orchestrator-actions.ts",
       "packages/agents/src/orchestrator-execution.ts",
       "packages/agents/src/run-actions.ts",
       // cinatra#2790 (epic #2784 S9f) — the run-START dispatcher itself. The
@@ -381,7 +389,6 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
       // end goes through the ordinary handler in execution.ts), under the sweep's own send fence and the resume-delivery
       // loop's system dispatch authority, handed in. It mints no authority.
       "packages/agents/src/run-dead-sender-sweep.ts",
-      "src/lib/host-content-editor-dispatch.ts",
       // opaque store.ts / agents-barrel accessors (also on updateAgentRunStatus):
       "src/app/plugins-registry.tsx",
       "src/lib/agent-run-enqueue.ts",
@@ -1369,7 +1376,7 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
     // Same family/axis as its siblings above: same table, same nullable org
     // axis, same 1939 exemption. It writes exactly ONE column pair on a row
     // whose ownership + org are re-asserted in the statement's WHERE clause.
-    module: "src/lib/assistant-thread-store.ts",
+    module: "src/lib/assistant-thread-snapshot.ts",
     exportName: "repairImplicitDefaultThreadBinding",
     capability: "content.write",
     orgIdExtractor: "thread row's org_id (binding repair, re-asserted in the UPDATE predicate)",
@@ -1393,6 +1400,24 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
     // outrun it.
     module: "src/lib/assistant-thread-store.ts",
     exportName: "bindThreadContainerIfUnbound",
+    capability: "content.write",
+    orgIdExtractor: "thread row's org_id (container bind, re-asserted in the UPDATE predicate)",
+    storageReferences: ["assistant_threads"],
+    cascadeOwnership: "inert-history",
+    importBanned: false,
+    importBanExemption: {
+      issue: 1939,
+      reason:
+        "org axis is nullable by design (ambient threads) — converts with the chat-thread family ruling",
+    },
+  },
+  {
+    // cinatra#7877: the same conditional bind as a STATEMENT, which the save of a chat
+    // (`upsertChatThreadInDatabase`) runs in its own transaction. The conditions of its
+    // sibling above stand in the same WHERE clause: an unbound chat of this person, without
+    // a team, and without an organization or in the one the person acts in.
+    module: "src/lib/assistant-thread-store.ts",
+    exportName: "buildThreadHomeQuery",
     capability: "content.write",
     orgIdExtractor: "thread row's org_id (container bind, re-asserted in the UPDATE predicate)",
     storageReferences: ["assistant_threads"],
@@ -1470,10 +1495,40 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
   },
   {
     module: "src/lib/assistant-thread-store.ts",
+    exportName: "answerWaitingMention",
+    capability: "content.write",
+    orgIdExtractor: "thread row's org_id (the answer is keyed by thread id and the waiting mark of its message)",
+    storageReferences: ["assistant_threads", "assistant_turns"],
+    cascadeOwnership: "inert-history",
+    importBanned: false,
+    importBanExemption: {
+      issue: 1939,
+      reason:
+        "org axis is nullable by design (ambient threads) — converts with the chat-thread family ruling",
+    },
+  },
+  {
+    module: "src/lib/assistant-thread-store.ts",
     exportName: "updateAssistantTurn",
     capability: "content.write",
     orgIdExtractor: "thread row's org_id (turn UPDATE keyed by turn id)",
     storageReferences: ["assistant_turns"],
+    cascadeOwnership: "inert-history",
+    importBanned: false,
+    importBanExemption: {
+      issue: 1939,
+      reason:
+        "org axis is nullable by design (ambient threads) — converts with the chat-thread family ruling",
+    },
+  },
+  {
+    // cinatra#7807: the rename. Title only, and only while the thread is whose it was
+    // when the caller checked it. Same family, axis and exemption as its siblings.
+    module: "src/lib/assistant-thread-store.ts",
+    exportName: "renameAssistantThread",
+    capability: "content.write",
+    orgIdExtractor: "thread row's org_id (title-only UPDATE keyed by thread id)",
+    storageReferences: ["assistant_threads"],
     cascadeOwnership: "inert-history",
     importBanned: false,
     importBanExemption: {

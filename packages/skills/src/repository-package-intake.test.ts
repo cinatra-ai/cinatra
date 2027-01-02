@@ -29,14 +29,14 @@ import {
 } from "@cinatra-ai/extension-types";
 
 import {
-  GITHUB_INTAKE_KINDS,
-  GITHUB_INTAKE_ENTRY_CAP,
-  GITHUB_INTAKE_ENTRY_BYTES_CAP,
-  GITHUB_INTAKE_TOTAL_BYTES_CAP,
-  previewGitHubSuppliedPackage,
-  resolveGitHubCommitSha,
-  stageGitHubRepositoryTree,
-  type GitHubTreeClient,
+  REPOSITORY_INTAKE_KINDS,
+  REPOSITORY_INTAKE_ENTRY_CAP,
+  REPOSITORY_INTAKE_ENTRY_BYTES_CAP,
+  REPOSITORY_INTAKE_TOTAL_BYTES_CAP,
+  previewRepositorySuppliedPackage,
+  resolveRepositoryCommitSha,
+  stageRepositoryTree,
+  type RepositoryTreeClient,
 } from "./repository-package-intake";
 
 const COMMIT = "a".repeat(40);
@@ -66,7 +66,7 @@ function makeClient(input: {
   /** getCommit echoes THIS sha instead of the one asked for (mismatch case). */
   echoSha?: string;
   blobEncoding?: string;
-}): GitHubTreeClient & { calls: string[] } {
+}): RepositoryTreeClient & { calls: string[] } {
   const calls: string[] = [];
   const commitSha = input.commitSha ?? COMMIT;
   const treeSha = input.treeSha ?? TREE;
@@ -145,7 +145,7 @@ function makeClient(input: {
       },
     },
   };
-  return client as unknown as GitHubTreeClient & { calls: string[] };
+  return client as unknown as RepositoryTreeClient & { calls: string[] };
 }
 
 /** One minimal, real package per kind — the same four shapes leg 1 fixtures use. */
@@ -184,7 +184,7 @@ describe("the repository intake, one per kind (criteria 6, 7, 8 — criterion 30
     it(`resolves a ${kind.toUpperCase()} from the manifest, pins the ref to a commit sha, and applies the containment policy`, async () => {
       // 6 — the kind comes from the repository's own manifest.
       const client = makeClient({ entries: fixtureFor(kind), tags: { "release-a": { type: "commit", sha: COMMIT } } });
-      const preview = await previewGitHubSuppliedPackage({
+      const preview = await previewRepositorySuppliedPackage({
         client,
         owner: "owner",
         repo: "repo",
@@ -216,7 +216,7 @@ describe("the repository intake, one per kind (criteria 6, 7, 8 — criterion 30
         tags: { "release-a": { type: "commit", sha: COMMIT } },
       });
       await expect(
-        previewGitHubSuppliedPackage({ client: withSubmodule, owner: "owner", repo: "repo", ref: "release-a" }),
+        previewRepositorySuppliedPackage({ client: withSubmodule, owner: "owner", repo: "repo", ref: "release-a" }),
       ).rejects.toThrow(/submodule/i);
     });
   }
@@ -238,7 +238,7 @@ describe("the repository intake, one per kind (criteria 6, 7, 8 — criterion 30
       ],
       tags: { "release-a": { type: "commit", sha: COMMIT } },
     });
-    const preview = await previewGitHubSuppliedPackage({
+    const preview = await previewRepositorySuppliedPackage({
       client,
       owner: "owner",
       repo: "repo",
@@ -259,18 +259,18 @@ describe("the kind predicate is SHARED with the archive reader (criterion 6)", (
     // Identity, not equality: the intake exposes the SAME frozen list the
     // archive reader resolves through, so a kind can never be added on one road
     // and forgotten on the other.
-    expect(GITHUB_INTAKE_KINDS).toBe(SUPPLIED_PACKAGE_KINDS);
-    expect([...GITHUB_INTAKE_KINDS]).toEqual(["agent", "skill", "connector", "artifact"]);
+    expect(REPOSITORY_INTAKE_KINDS).toBe(SUPPLIED_PACKAGE_KINDS);
+    expect([...REPOSITORY_INTAKE_KINDS]).toEqual(["agent", "skill", "connector", "artifact"]);
   });
 
   it("reuses the archive caps rather than declaring its own numbers", () => {
-    expect(GITHUB_INTAKE_ENTRY_CAP).toBe(MAX_SUPPLIED_TREE_ENTRIES);
-    expect(GITHUB_INTAKE_ENTRY_BYTES_CAP).toBe(MAX_SUPPLIED_ENTRY_BYTES);
-    expect(GITHUB_INTAKE_TOTAL_BYTES_CAP).toBe(MAX_SUPPLIED_TREE_BYTES);
+    expect(REPOSITORY_INTAKE_ENTRY_CAP).toBe(MAX_SUPPLIED_TREE_ENTRIES);
+    expect(REPOSITORY_INTAKE_ENTRY_BYTES_CAP).toBe(MAX_SUPPLIED_ENTRY_BYTES);
+    expect(REPOSITORY_INTAKE_TOTAL_BYTES_CAP).toBe(MAX_SUPPLIED_TREE_BYTES);
   });
 
   const preview = (entries: StubEntry[]) =>
-    previewGitHubSuppliedPackage({
+    previewRepositorySuppliedPackage({
       client: makeClient({ entries, branches: { main: COMMIT } }),
       owner: "owner",
       repo: "repo",
@@ -317,27 +317,27 @@ describe("the kind predicate is SHARED with the archive reader (criterion 6)", (
 describe("the ref is pinned to ONE immutable commit sha (criterion 7)", () => {
   it("resolves an ANNOTATED tag through its tag object to the commit sha", async () => {
     const client = makeClient({ entries: fixtureFor("skill"), tags: { "v2": { type: "tag", sha: "tagobject" } } });
-    const pin = await resolveGitHubCommitSha({ client, owner: "owner", repo: "repo", ref: "v2" });
+    const pin = await resolveRepositoryCommitSha({ client, owner: "owner", repo: "repo", ref: "v2" });
     expect(pin.resolvedSha).toBe(COMMIT);
     expect(client.calls).toContain("git.getTag:tagobject");
   });
 
   it("resolves a BRANCH to the commit sha, not to the tree sha", async () => {
     const client = makeClient({ entries: fixtureFor("skill"), branches: { release: OTHER_COMMIT } });
-    const pin = await resolveGitHubCommitSha({ client, owner: "owner", repo: "repo", ref: "release" });
+    const pin = await resolveRepositoryCommitSha({ client, owner: "owner", repo: "repo", ref: "release" });
     expect(pin.resolvedSha).toBe(OTHER_COMMIT);
     expect(pin.resolvedSha).not.toBe(TREE);
   });
 
   it("expands a SHORT sha to the full 40-character commit sha", async () => {
     const client = makeClient({ entries: fixtureFor("skill"), tags: {}, branches: {}, echoSha: COMMIT });
-    const pin = await resolveGitHubCommitSha({ client, owner: "owner", repo: "repo", ref: COMMIT.slice(0, 7) });
+    const pin = await resolveRepositoryCommitSha({ client, owner: "owner", repo: "repo", ref: COMMIT.slice(0, 7) });
     expect(pin.resolvedSha).toBe(COMMIT);
   });
 
   it("falls back to the DEFAULT branch when no ref was submitted, and says which one", async () => {
     const client = makeClient({ entries: fixtureFor("skill"), defaultBranch: "trunk" });
-    const preview = await previewGitHubSuppliedPackage({ client, owner: "owner", repo: "repo" });
+    const preview = await previewRepositorySuppliedPackage({ client, owner: "owner", repo: "repo" });
     expect(preview.ref).toBe("trunk");
     expect(preview.resolvedSha).toBe(COMMIT);
   });
@@ -345,28 +345,28 @@ describe("the ref is pinned to ONE immutable commit sha (criterion 7)", () => {
   it("refuses a ref that resolves to something that is not a 40-character commit sha", async () => {
     const client = makeClient({ entries: fixtureFor("skill"), branches: { main: "short" } });
     await expect(
-      resolveGitHubCommitSha({ client, owner: "owner", repo: "repo", ref: "main" }),
+      resolveRepositoryCommitSha({ client, owner: "owner", repo: "repo", ref: "main" }),
     ).rejects.toThrow(/immutable 40-character commit sha/);
   });
 
   it("refuses a ref that resolves against nothing at all", async () => {
     const client = makeClient({ entries: fixtureFor("skill"), tags: {}, branches: {} });
     await expect(
-      resolveGitHubCommitSha({ client, owner: "owner", repo: "repo", ref: "nope" }),
+      resolveRepositoryCommitSha({ client, owner: "owner", repo: "repo", ref: "nope" }),
     ).rejects.toThrow(/could not be resolved against owner\/repo/);
   });
 
   it("REFUSES to stage at anything but a pinned commit sha", async () => {
     const client = makeClient({ entries: fixtureFor("skill") });
     await expect(
-      stageGitHubRepositoryTree({ client, owner: "owner", repo: "repo", commitSha: "main" }),
+      stageRepositoryTree({ client, owner: "owner", repo: "repo", commitSha: "main" }),
     ).rejects.toThrow(/refusing to stage/i);
   });
 
   it("refuses when the commit object comes back under a DIFFERENT sha", async () => {
     const client = makeClient({ entries: fixtureFor("skill"), echoSha: OTHER_COMMIT });
     await expect(
-      stageGitHubRepositoryTree({ client, owner: "owner", repo: "repo", commitSha: COMMIT }),
+      stageRepositoryTree({ client, owner: "owner", repo: "repo", commitSha: COMMIT }),
     ).rejects.toThrow(new RegExp(`${COMMIT}[\\s\\S]*${OTHER_COMMIT}`));
   });
 });
@@ -377,7 +377,7 @@ describe("the ref is pinned to ONE immutable commit sha (criterion 7)", () => {
 
 describe("the repository road's containment policy (criterion 8)", () => {
   const stage = (entries: StubEntry[], over: Parameters<typeof makeClient>[0] | null = null) =>
-    stageGitHubRepositoryTree({
+    stageRepositoryTree({
       client: makeClient({ entries, ...(over ?? {}) }),
       owner: "owner",
       repo: "repo",
@@ -417,7 +417,7 @@ describe("the repository road's containment policy (criterion 8)", () => {
       ],
     });
     await expect(
-      stageGitHubRepositoryTree({ client, owner: "owner", repo: "repo", commitSha: COMMIT, entryCap: 3 }),
+      stageRepositoryTree({ client, owner: "owner", repo: "repo", commitSha: COMMIT, entryCap: 3 }),
     ).rejects.toThrow(/more than 3 entries/);
     expect(client.calls.filter((c) => c.startsWith("git.getBlob"))).toEqual([]);
   });
@@ -425,7 +425,7 @@ describe("the repository road's containment policy (criterion 8)", () => {
   it("REFUSES an entry over the per-entry byte cap, BEFORE any blob is fetched", async () => {
     const client = makeClient({ entries: [...fixtureFor("skill"), { path: "huge.bin", content: "x", size: 999 }] });
     await expect(
-      stageGitHubRepositoryTree({ client, owner: "owner", repo: "repo", commitSha: COMMIT, entryBytesCap: 100 }),
+      stageRepositoryTree({ client, owner: "owner", repo: "repo", commitSha: COMMIT, entryBytesCap: 100 }),
     ).rejects.toThrow(/"huge\.bin".*100-byte per-file limit/);
     expect(client.calls.filter((c) => c.startsWith("git.getBlob"))).toEqual([]);
   });
@@ -433,7 +433,7 @@ describe("the repository road's containment policy (criterion 8)", () => {
   it("REFUSES a tree over the total byte cap, BEFORE any blob is fetched", async () => {
     const client = makeClient({ entries: [...fixtureFor("skill"), { path: "a.bin", content: "x", size: 90 }] });
     await expect(
-      stageGitHubRepositoryTree({ client, owner: "owner", repo: "repo", commitSha: COMMIT, totalBytesCap: 100 }),
+      stageRepositoryTree({ client, owner: "owner", repo: "repo", commitSha: COMMIT, totalBytesCap: 100 }),
     ).rejects.toThrow(/over the 100-byte/);
     expect(client.calls.filter((c) => c.startsWith("git.getBlob"))).toEqual([]);
   });
@@ -483,7 +483,7 @@ describe("the pin ladder follows a tag chain to the COMMIT (criterion 7)", () =>
         tagB: { type: "commit", sha: COMMIT },
       },
     });
-    const pin = await resolveGitHubCommitSha({ client, owner: "owner", repo: "repo", ref: "release" });
+    const pin = await resolveRepositoryCommitSha({ client, owner: "owner", repo: "repo", ref: "release" });
     // A tag object's sha is forty hexadecimal characters too, so stopping at the
     // first hop yields an immutable sha that is NOT the commit being installed.
     expect(pin.resolvedSha).toBe(COMMIT);
@@ -498,7 +498,7 @@ describe("the pin ladder follows a tag chain to the COMMIT (criterion 7)", () =>
       tagObjects: { tagA: { type: "blob", sha: OTHER_COMMIT } },
     });
     await expect(
-      resolveGitHubCommitSha({ client, owner: "owner", repo: "repo", ref: "blobtag" }),
+      resolveRepositoryCommitSha({ client, owner: "owner", repo: "repo", ref: "blobtag" }),
     ).rejects.toThrow(/not a commit/);
   });
 
@@ -509,7 +509,7 @@ describe("the pin ladder follows a tag chain to the COMMIT (criterion 7)", () =>
       tagObjects: { tagA: { type: "tag", sha: "tagA" } },
     });
     await expect(
-      resolveGitHubCommitSha({ client, owner: "owner", repo: "repo", ref: "loop" }),
+      resolveRepositoryCommitSha({ client, owner: "owner", repo: "repo", ref: "loop" }),
     ).rejects.toThrow(/not a commit/);
   });
 });
@@ -519,7 +519,7 @@ describe("every Git LFS pointer version the specification supports is refused (c
     const pointer = "version https://hawser.github.com/spec/v1\noid sha256:" + "0".repeat(64) + "\nsize 12345\n";
     const client = makeClient({ entries: [...fixtureFor("skill"), { path: "big.bin", content: pointer }] });
     await expect(
-      stageGitHubRepositoryTree({ client, owner: "owner", repo: "repo", commitSha: COMMIT }),
+      stageRepositoryTree({ client, owner: "owner", repo: "repo", commitSha: COMMIT }),
     ).rejects.toThrow(/"big\.bin".*Git LFS/);
   });
 });

@@ -19,7 +19,9 @@ import { PaginatedTable } from "@/components/ui/paginated-table";
 import { Main } from "@/components/layout/main";
 import { PageHeader } from "@/components/page-header";
 import { PageContent } from "@/components/page-content";
-import { Alert, AlertDescription } from "@/components/ui/alert";
+import { FormActions } from "@/components/form-actions";
+import { AlertDescription } from "@/components/ui/alert";
+import { StatusAlert } from "@/components/status-alert";
 import { ScopeBadge } from "@/components/scope-badge";
 import { DeleteItemForm } from "@/components/data-safety/delete-item-form";
 import { SearchParamToast, type SearchParamToastConfig } from "@cinatra-ai/sdk-ui/search-param-toast";
@@ -370,16 +372,19 @@ export async function SkillDetailPage({ params }: SkillDetailPageProps) {
         title={skill.name}
         description="Skill administration"
         actions={
-          <div className="flex flex-wrap gap-2">
+          <FormActions
+            main={
+              <Button asChild>
+                <Link href={`/skills/${encodeURIComponent(skill.id)}/create`}>Create new skill from this</Link>
+              </Button>
+            }
+          >
             {ownsPersonalSkill ? (
               <Button asChild variant="outline">
                 <Link href={`/skills/${encodeURIComponent(skill.id)}/edit`}>Edit</Link>
               </Button>
             ) : null}
-            <Button asChild>
-              <Link href={`/skills/${encodeURIComponent(skill.id)}/create`}>Create new skill from this</Link>
-            </Button>
-          </div>
+          </FormActions>
         }
       />
       <PageContent className="flex flex-col gap-6 pb-8">
@@ -389,11 +394,11 @@ export async function SkillDetailPage({ params }: SkillDetailPageProps) {
         </Link>
 
         {skill.level === "system" && (
-          <Alert variant="default">
+          <StatusAlert>
             <AlertDescription>
               This is a system skill — it cannot be edited or deleted. Use <strong>Create new skill from this</strong> to make a customized copy.
             </AlertDescription>
-          </Alert>
+          </StatusAlert>
         )}
 
         <Card className="border-line bg-surface backdrop-blur-none p-6">

@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import { pgSchema, text, integer, doublePrecision, bigint, boolean, timestamp, index, uniqueIndex, primaryKey, jsonb, check } from "drizzle-orm/pg-core";
+import type { AgentInstallPlace } from "./auth-policy-types";
 
 // ---------------------------------------------------------------------------
 // Extension registry origin coordinates.
@@ -90,6 +91,14 @@ export const agentTemplates = cinatraSchema.table("agent_templates", {
   // the scope picker. Nullable for rows that have not been backfilled yet.
   ownerLevel:     text("owner_level"),
   ownerId:        text("owner_id"),
+  // The place chosen at the install (cinatra#7661), written with the access or
+  // by the registry install. A later change of the access leaves it.
+  // NULL: no place was chosen, and the owner tier above says whose agent it is.
+  installedFor:   jsonb("installed_for").$type<AgentInstallPlace>(),
+  // The id of the proposal's request this agent is tried out for (cinatra#6310).
+  // Written by the INSERT of the row only, no update touches it. Its runs are
+  // limited (src/lib/authz/test-agent-run.ts). NULL: an ordinary agent.
+  testOfRequest:  text("test_of_request"),
   // first_run_at is set by an AFTER-INSERT trigger on agent_runs
   // (drizzle-store.ts migration block). Used by updateAgentTemplate to gate
   // ownership reassignment: once non-null, owner_level/owner_id are locked.
@@ -491,6 +500,14 @@ export const agentRuns = cinatraSchema.table("agent_runs", {
   // assignmentScopeSnapshot above (which scopes assignments, not addresses).
   // Migration: src/lib/drizzle-store.ts entry + core__0102.
   launchScopeAnchor: jsonb("launch_scope_anchor"),
+  // Whom the run belongs to, and its second limit (cinatra#7661), decided once
+  // when the run is created (decideRunOwner); a trigger refuses a change. All four
+  // NULL: no stored owner. limit_level is `workspace_admins` (no id) or `team`.
+  // DDL: agentRunOwnerSchemaQueries + core__0172.
+  ownerLevel: text("owner_level"),
+  ownerId: text("owner_id"),
+  limitLevel: text("limit_level"),
+  limitId: text("limit_id"),
   // WHAT STARTED THIS RUN (cinatra#3450, epic #3248): the producer key the
   // launch fence received, from the inventory `RUN_PRODUCERS` records. Written
   // ONCE at creation by the one creation entry every product road goes
@@ -502,6 +519,8 @@ export const agentRuns = cinatraSchema.table("agent_runs", {
   // row is the shipped signal for "no schedule chosen yet".
   // Migration: src/lib/drizzle-store.ts entry + core__0107.
   launchProducer: text("launch_producer"),
+  // The time a person stated for this run. It sets nothing: only a trigger row does.
+  statedSchedule: jsonb("stated_schedule"),
   // Persisted agent-run OBO scope-ceiling chain (JSON-as-text). Derived at run
   // creation from the LOCKED template owner anchor + org + project launch, and
   // re-derived + containment-checked at MCP-token mint. NULL only for a corrupt
@@ -811,12 +830,16 @@ export const artifactReviewAudit = cinatraSchema.table("artifact_review_audit", 
   artifactId:               text("artifact_id").notNull(),
   representationRevisionId: text("representation_revision_id").notNull(),
   disposition:              text("disposition").notNull(),
+  // cinatra#7947 (core__0167): the keys of the rows the person left ticked in this version; null = no ticks were sent.
+  tickedRows:               jsonb("ticked_rows").$type<string[]>(),
   // HOST-derived renderer provenance (re-resolved from the artifact TYPE at
   // submit; never a client claim). digest only for a runtime (dynamic) load.
   rendererKind:             text("renderer_kind").notNull(),
   rendererPackage:          text("renderer_package"),
   rendererDigest:           text("renderer_digest"),
   createdAt:                timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  // cinatra#7513 (core__0171): the reviewer's words; null = none written, or a row older than the column.
+  note:                     text("note"),
 }, (t) => ({
   rowUniq: uniqueIndex("artifact_review_audit_row_uniq")
     .on(t.gateId, t.decisionFingerprint, t.artifactId, t.representationRevisionId),
@@ -1072,7 +1095,7 @@ export const agentRunPublishDecisions = cinatraSchema.table("agent_run_publish_d
   declaredRows:   text("declared_rows"),
   // The run's reset_generation at the park (core__0133): the decision belongs to the run's current attempt only while
   // this equals agent_runs.reset_generation. -1 = an attempt already ended (a park of a run not held at a gate, or a
-  // legacy row the migration found stale); null = a row written by code older than the column, read as generation 0.
+  // legacy row the migration found stale); null = a row written by code older than the column, read as the run's current attempt.
   runGeneration:  integer("run_generation"),
   // The run's pause_generation at which the Allow released this decision (core__0134), written in the releasing UPDATE.
   // A run still pending_approval at this generation waits at the very pause released here; any other generation means
@@ -1093,6 +1116,13 @@ export const agentRunPublishDecisions = cinatraSchema.table("agent_run_publish_d
   // completed (the call may have failed, timed out or been cut off). null = no publishing call was ever started under
   // it, or every call under it was started by code older than the column. Nothing reads it yet.
   firstCallAt:    timestamp("first_call_at", { withTimezone: true }),
+  // cinatra#7468 (core__0166): the recorded items the card showed at another revision when it was allowed, a JSON object
+  // of recorded revision id to shown revision id, written in the releasing UPDATE and never changed. The send reads the
+  // shown revision's text. null = every item was allowed at its recorded revision, or not released.
+  releasedItems:  text("released_items"),
+  // cinatra#6469: set only on the decision of a stop for the calls an AI step left for a person: the leg of the run that
+  // stopped. null = the decision of a publishing step. Only this tells the two apart: names and values can be an author's.
+  heldCallsLeg:   integer("held_calls_leg"),
 }, (t) => ({
   parkUniq: uniqueIndex("agent_run_publish_decisions_park_uniq").on(t.runId, t.nodeId, t.gateTaskId),
   dueIdx:   index("agent_run_publish_decisions_due_idx").on(t.expiresAt).where(sql`status = 'parked'`),
@@ -1350,8 +1380,8 @@ export const agentRunStepSnapshots = cinatraSchema.table("agent_run_step_snapsho
 }));
 
 /** cinatra#5989 (core__0144): the paused conversation of a run that waits at a
- * question, as the flow runtime serialized it, encrypted. Kept only while the
- * run waits (waiting-conversation-store.ts); removed with the run. */
+ * question, as the flow runtime serialized it, encrypted. An unanswered pause
+ * can survive Stop. Deleting the run removes the row. */
 export const agentRunWaitingConversations = cinatraSchema.table("agent_run_waiting_conversations", {
   runId:      text("run_id").primaryKey().references(() => agentRuns.id, { onDelete: "cascade" }),
   orgId:      text("org_id").notNull(),
@@ -1491,46 +1521,10 @@ export const agentRunHitlPrompts = cinatraSchema.table("agent_run_hitl_prompts",
   submittedValues: jsonb("submitted_values").$type<Record<string, unknown> | null>(),
   schemaSnapshot: jsonb("schema_snapshot").$type<Record<string, unknown> | null>(),
   dispatchReceipt: jsonb("dispatch_receipt").$type<Record<string, unknown> | null>(),
+  // cinatra#6472 — who gave the answer, set by the entry it came in through. Null counts as no person.
+  answeredBy: text("answered_by").$type<"person" | "service">(),
 }, (t) => ({
   runIdAgentIdx: index("agent_run_hitl_prompts_run_id_agent_idx").on(t.runId, t.agentId),
-}));
-
-// ---------------------------------------------------------------------------
-// agent_run_test_sends — durable per-action idempotency + crash ledger of the
-// former run-scoped test-delivery send primitive (#1625, DESIGN-V3 contract (4)).
-// The primitive is gone (cinatra#4513): nothing reads or writes the table, which
-// stays, with its rows, until a migration drops it.
-//
-// One row per gate-submission send action. The dedupe identity is
-// (run_id, submission_id) where submission_id is the trusted per-resume WayFlow
-// task id (a transport retry of the SAME resume reuses the row; a genuine second
-// send is a NEW gate re-entry ⇒ new task ⇒ new submission_id ⇒ new row). `seq` is
-// the monotonic-per-run ordinal parse_action reads for the maxGateVisits halt
-// guard. `selected_draft_ids` pins the phase-1 plan BEFORE any outbound send so a
-// crash between claim and update reconciles against a durable expected batch
-// (never rerandomized). NO FK-outliving churn concern here — the run FK cascades.
-// ---------------------------------------------------------------------------
-
-export const agentRunTestSends = cinatraSchema.table("agent_run_test_sends", {
-  id:              text("id").primaryKey(),
-  runId:           text("run_id").notNull().references(() => agentRuns.id, { onDelete: "cascade" }),
-  submissionId:    text("submission_id").notNull(),
-  seq:             integer("seq").notNull(),
-  // 'sending' (claimed, outbound in flight) | 'sent' | 'failed'
-  status:          text("status").notNull().default("sending"),
-  recipientEmail:  text("recipient_email"),
-  // The pinned concrete draft-id set resolved at phase-1 (random_initial resolved
-  // ONCE) — the authoritative expected batch for crash reconciliation.
-  selectedDraftIds: jsonb("selected_draft_ids").$type<string[]>().notNull(),
-  // The typed discriminated send result ({ok,...}); null while 'sending'.
-  resultJson:      jsonb("result_json").$type<Record<string, unknown> | null>(),
-  claimedAt:       timestamp("claimed_at", { withTimezone: true }).notNull().defaultNow(),
-  leaseExpiresAt:  timestamp("lease_expires_at", { withTimezone: true }).notNull(),
-  createdAt:       timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-  updatedAt:       timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
-}, (t) => ({
-  runSubmissionUniq: uniqueIndex("agent_run_test_sends_run_id_submission_id_uniq").on(t.runId, t.submissionId),
-  runIdIdx:          index("agent_run_test_sends_run_id_idx").on(t.runId),
 }));
 
 // ---------------------------------------------------------------------------
@@ -1972,6 +1966,7 @@ export const agentRunOutwardActionPolicies = cinatraSchema.table("agent_run_outw
 // A durable burned gate is never removed by gate/run deletion. No CASCADE and
 // no stored argument/parallel approval. Remote effect failure does not refund it.
 export const artifactReviewActionConsumptions = cinatraSchema.table("artifact_review_action_consumptions", {
+  outcome: text("outcome").$type<"refused_before_run">(),
   gateId: text("gate_id").primaryKey(), runId: text("run_id").notNull(), orgId: text("org_id").notNull(),
   stepId: text("step_id").notNull(), toolIdentity: jsonb("tool_identity").notNull(),
   executedSourceSha256: text("executed_source_sha256").notNull(),
