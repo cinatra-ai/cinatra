@@ -266,7 +266,10 @@ describe("scanSkillExtensions — strict completeness (cinatra#2398)", () => {
         slugs: ["do-thing"],
       });
       const choice = { strict: true, choiceCheck: true };
-      const found = async () => (await scanSkillExtensions(choice)).map((e) => e.pkgDirName);
+      const found = () => scanSkillExtensions(choice).then(
+        (all) => all.map((e) => e.pkgDirName),
+        (err: Error) => err.message,
+      );
       const noVendor = path.join(tmpDir, "extensions", "lost+found");
       const vendor = path.join(tmpDir, "extensions", "other-vendor");
       await mkdir(noVendor, { mode: 0o000 });
@@ -275,7 +278,7 @@ describe("scanSkillExtensions — strict completeness (cinatra#2398)", () => {
         // A caller that retires rows is answered as before.
         await expect(scanSkillExtensions({ strict: true })).rejects.toThrow("EACCES");
         await mkdir(vendor, { mode: 0o000 });
-        await expect(found()).rejects.toThrow("EACCES");
+        expect(await found()).toContain("EACCES");
       } finally {
         await chmod(noVendor, 0o700);
         await chmod(vendor, 0o700).catch(() => {});

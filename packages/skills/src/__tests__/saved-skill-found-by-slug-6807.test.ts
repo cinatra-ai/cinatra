@@ -196,6 +196,7 @@ describe("the skill saved from a person's review answers", () => {
     expect(await found(FULL)).toBe(saved().id);
     expect(await found(SLUG)).toBe(saved().id);
   });
+  // red-first-pin: is found by the slug beside an unreadable folder of the agent mount
   it("is found by the slug beside an unreadable folder of the agent mount", async () => {
     holdAnUnreadableFolder();
     expect(await found(SLUG)).toBe(saved().id);
@@ -292,6 +293,7 @@ describe("the skill the person made on the skills page", () => {
     expect(vi.mocked(runResolvedDeterministicLlmTask).mock.calls[0]![0].user).toContain("Mine.");
     expect(await found(SLUG)).toBe(made.id);
   });
+  // red-first-pin: is updated by the autosave beside an unreadable folder of the agent mount
   it("is updated by the autosave beside an unreadable folder of the agent mount", async () => {
     const made = await saveOnThePage(SLUG);
     holdAnUnreadableFolder();
