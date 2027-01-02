@@ -1475,6 +1475,7 @@ async function compensateHandlerFailureAfterFinalize(input: {
           detail: `re-install of the prior version ${input.capturedPriorVersion} did not finalize (${res.reason ?? "unknown"})`,
         };
       }
+      await input.registerReplaced?.();
       return { ok: true };
     } catch (err) {
       return {
@@ -2079,7 +2080,7 @@ class ExtensionRegistryImpl {
     //      handler never leaves a live-but-non-anchorable row.
     try {
       if (op === "update") {
-        await handler.update(ref, actor, ...(options?.rowOwnership ? [{ rowOwnership: rowAnchor }] : []));
+        await handler.update(ref, actor, { rowOwnership: rowAnchor });
       } else {
         await handler.install(ref, actor, options);
       }
@@ -2105,7 +2106,9 @@ class ExtensionRegistryImpl {
                     actor,
                     options,
                   )
-              : undefined,
+              : typeId === "skill" && capturedPriorVersion
+                ? () => handler.update({ ...ref, version: capturedPriorVersion! }, actor, { rowOwnership: rowAnchor })
+                : undefined,
           actor,
         });
         if (!comp.ok) {

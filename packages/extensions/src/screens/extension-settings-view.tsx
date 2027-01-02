@@ -177,7 +177,7 @@ export function ExtensionSettingsView({
           <div className="flex min-w-0 flex-1 flex-col gap-2">
             <h1
               data-slot="extension-settings-name"
-              className="font-display text-modal-title font-extrabold italic text-foreground"
+              className="font-sans text-page-title-md font-semibold tracking-normal text-foreground"
             >
               {displayName}
             </h1>

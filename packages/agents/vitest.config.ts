@@ -79,6 +79,7 @@ export default defineConfig({
       // bare-skills alias below cannot resolve it naturally. MUST come
       // before the bare-skills alias so vite's prefix matcher picks the
       // more specific entry first.
+      "@cinatra-ai/skills/run-skill": path.join(root, "packages/skills/src/run-skill.ts"),
       "@cinatra-ai/skills/mcp-client": path.join(
         root,
         "packages/skills/src/mcp/client/deterministic-client.ts",

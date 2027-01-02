@@ -1,13 +1,33 @@
 // §V "Extension settings" bidirectional-conformance assertions.
 //
-// Node-env (no jsdom render — the repo proves UI via Playwright + the seeded
-// fixtures, and asserts structural invariants against source here, mirroring
-// extensions-marketplace-screen-registry-link.test.ts). Each assertion pins a
-// §V spec sentence to the shipped surface so a regression that drops or
-// mis-wires an element fails the suite.
-import { describe, expect, it } from "vitest";
+// Node-env. The title is read from the markup that the view draws. The other
+// assertions read the source (the repo proves UI via Playwright + the seeded
+// fixtures), mirroring extensions-marketplace-screen-registry-link.test.ts.
+// Each assertion pins a §V spec sentence to the shipped surface so a
+// regression that drops or mis-wires an element fails the suite.
+import { createElement } from "react";
+import { JSDOM } from "jsdom";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import * as path from "node:path";
+
+import { ExtensionSettingsView, type ExtensionSettingsActions } from "../extension-settings-view";
+
+// The title needs neither the module that reads the installed extensions nor
+// the buttons and dialogs of the groups below it.
+vi.mock("../installed-rows", () => ({ KIND_LABEL: { agent: "Agent" } }));
+vi.mock("../marketplace-install-form", () => ({ MarketplaceInstallForm: () => null, MarketplaceInstallSubmit: () => null }));
+vi.mock("../extension-settings-actions", () => {
+  const nothing = () => null;
+  return {
+    ArchiveActionForm: nothing,
+    ConfirmActionButton: nothing,
+    DisabledActionButton: nothing,
+    ForceDeleteDialog: nothing,
+    RecoveryActionForm: nothing,
+  };
+});
 
 const read = (rel: string): string =>
   readFileSync(path.resolve(__dirname, rel), "utf8");
@@ -27,10 +47,36 @@ describe("§V — narrow column + §II detail header (nothing top-right)", () =>
     expect(VIEW).toContain("rounded-[15px]");
     expect(VIEW).toContain("extensionKindEmblem");
   });
-  it("binds the human displayName (never the package slug) in the italic display title", () => {
-    expect(VIEW).toContain("text-modal-title");
-    expect(VIEW).toContain("italic");
-    expect(VIEW).toContain("{displayName}");
+  it("draws the human displayName (never the package slug) in the upright 24px title", () => {
+    const page = new JSDOM(
+      renderToStaticMarkup(
+        createElement(ExtensionSettingsView, {
+          kind: "agent",
+          packageName: "@acme/research-agent",
+          displayName: "Research Agent",
+          vendor: "Acme Corp",
+          updateRow: { enabled: false, description: "up to date", disabledReason: "up to date" },
+          archiveDisabled: null,
+          activateDisabled: null,
+          reinstallDisabled: null,
+          forceDeleteDisabled: null,
+          isRegisteredVendor: true,
+          canPublish: false,
+          permissions: null,
+          actions: {} as ExtensionSettingsActions,
+        }),
+      ),
+    ).window.document;
+    const titles = [...page.querySelectorAll("h1")];
+    expect(titles.map((title) => title.textContent)).toEqual(["Research Agent"]);
+    expect(titles[0]!.getAttribute("data-slot")).toBe("extension-settings-name");
+    expect([...titles[0]!.classList]).toEqual([
+      "font-sans",
+      "text-page-title-md",
+      "font-semibold",
+      "tracking-normal",
+      "text-foreground",
+    ]);
   });
   it("renders the '{Kind} by {Vendor}' byline", () => {
     expect(VIEW).toContain("KIND_LABEL[kind]");
@@ -83,7 +129,6 @@ describe("§V — Permissions: 'Who can access this extension?'", () => {
 });
 
 describe("§V — Marketplace: Publish goes to review, vendor-gated", () => {
-  // red-first-expect: publish returns the refusal before redirecting on success
   it("returns the submission message on failure and redirects on success", () => {
     const publish = SCREEN.slice(
       SCREEN.indexOf("async function publishAction"),
@@ -99,7 +144,6 @@ describe("§V — Marketplace: Publish goes to review, vendor-gated", () => {
     expect(VIEW).toContain("action={actions.publish}");
   });
 
-  // red-first-expect: confirm toasts the returned refusal
   it("shows a returned refusal in the confirmation form", () => {
     const confirm = ACTIONS.slice(
       ACTIONS.indexOf("export function ConfirmActionButton"),

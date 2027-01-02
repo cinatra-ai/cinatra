@@ -220,6 +220,9 @@ describe("agent-run skill-usage ledger snapshot (#848)", () => {
     expect(skillLedgerMock.getAssignedSkillIdsForAgent).toHaveBeenCalledTimes(1);
     expect(skillLedgerMock.getAssignedSkillIdsForAgent).toHaveBeenCalledWith(
       "@cinatra-ai/blog-pipeline",
+      undefined,
+      undefined,
+      { runOrgId: run.orgId ?? null },
     );
 
     // The writer is invoked with the run id + the resolved skills, kind=installed.

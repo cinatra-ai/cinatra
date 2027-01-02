@@ -71,6 +71,7 @@ const RUN = {
   id: "run-1",
   runBy: "user-1",
   orgId: "org-a",
+  oboCeiling: [{ tier: "organization", id: "org-a" }],
   templateId: "tpl-1",
   packageVersion: "1.2.3",
 };

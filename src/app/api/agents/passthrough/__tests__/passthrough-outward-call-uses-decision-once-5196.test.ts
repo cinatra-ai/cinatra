@@ -189,7 +189,7 @@ const CTX = "ctx-run-1";
 const NODE = "flow-step-node-1";
 const ATTEMPT = "attempt-1";
 const DECISION = "decision-2";
-const RUN = { id: "run-1", orgId: "org-1", runBy: "user-1", templateId: "tpl-1", packageVersion: null, oboCeiling: null };
+const RUN = { id: "run-1", orgId: "org-1", runBy: "user-1", templateId: "tpl-1", packageVersion: null, oboCeiling: [{ tier: "organization", id: "org-1" }] };
 // The fixture's sending tool: an admitted run-scoped tool whose registration is made to state that it acts outward (the mock above).
 // No real tool on this road uses its release itself today; the route's generic road for one stays held here.
 const SEND = "agent_run_hitl_prompts_exclude";

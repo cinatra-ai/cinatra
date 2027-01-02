@@ -1,3 +1,4 @@
+import { uploadEnabledIds } from "./run-skill";
 import { revalidatePath } from "next/cache";
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "fs";
 import { mkdir, writeFile, rm } from "fs/promises";
@@ -220,7 +221,7 @@ export type PersistedSkill = {
   content: string;
   packageId: string;
   packageName: string;
-  packageSlug: string;
+  packageSlug: string; extensionPackage?: string; // the extension a start of the application registered this row for
   sourceUrl?: string;
   sourcePath?: string;
   /**
@@ -845,7 +846,7 @@ export function normalizeStoredSkill(record: Record<string, unknown>): Persisted
     content: record.content,
     packageId: record.packageId,
     packageName: record.packageName,
-    packageSlug: record.packageSlug,
+    packageSlug: record.packageSlug, extensionPackage: typeof record.extensionPackage === "string" ? record.extensionPackage : undefined,
     sourceUrl: typeof record.sourceUrl === "string" ? record.sourceUrl : undefined,
     sourcePath: typeof record.sourcePath === "string" ? record.sourcePath : undefined,
     source: isSkillSource(record.source) ? record.source : undefined,
@@ -1131,7 +1132,7 @@ export async function upsertSkill(input: {
   bundleFiles?: readonly UpsertBundleFile[];
   // EXTENSION REGISTRATION (cinatra#2398): an extension package's co-located
   // skill, not a user-authored one. Passed ONLY by register-extension-skill.ts.
-  extensionRegistered?: boolean; ownerOnly?: boolean; guardWrite?: () => Promise<Array<{ text: string; values?: unknown[] }>>; // guardWrite: called last before the write, under whose lock its statements run
+  extensionRegistered?: boolean; extensionPackage?: string; ownerOnly?: boolean; guardWrite?: () => Promise<Array<{ text: string; values?: unknown[] }>>; // guardWrite: called last before the write, under whose lock its statements run
 }): Promise<PersistedSkill> {
   const [unmoved, existingCatalog] = input.guardWrite ? [await readSkillCatalogUnmovedGuard(), await readSkillsCatalogSnapshot()] : [[], await readSkillsCatalog()]; // guarded: snapshot read after its token
   const updatedAt = new Date().toISOString();
@@ -1299,7 +1300,7 @@ export async function upsertSkill(input: {
     content: input.content,
     packageId,
     packageName: packageRecord.name,
-    packageSlug: packageRecord.slug,
+    packageSlug: packageRecord.slug, extensionPackage: input.extensionPackage ?? existingSkill?.extensionPackage,
     sourcePath: skillFilePath,
     // Dual-write: populate the SkillSource descriptor on every
     // upsertSkill write. `revision` carries the sha256 of the current content
@@ -1920,6 +1921,8 @@ export async function upsertRepositoryBackedSkillPackage(input: {
    * owner/repo road) does not pass it and is unchanged.
    */
   extensionRegistered?: boolean;
+  /** The installation these skills belong to. Every other installation keeps its own. */
+  installId?: string;
 }) {
   const existingCatalog = await readSkillsCatalog();
 
@@ -1936,7 +1939,10 @@ export async function upsertRepositoryBackedSkillPackage(input: {
   const readmePath = path.join(repositoryPath, "README.md");
   const licensePath = path.join(repositoryPath, "LICENSE");
 
+  const previous = existingCatalog.skillPackages.find((p) => p.id === input.packageId);
   const packageRecord: PersistedSkillPackage = {
+    accessPolicy: previous?.accessPolicy,
+    installedByUserId: previous?.installedByUserId,
     id: input.packageId,
     packageId: input.packageId,
     name: input.name,
@@ -1962,22 +1968,7 @@ export async function upsertRepositoryBackedSkillPackage(input: {
     isCustom: true,
   };
 
-  // The per-skill Anthropic-upload flag is admin-set,
-  // DB-only, and NEVER from the repo/SKILL.md. A package reinstall replaces all
-  // of this package's skill rows with freshly scanned ones (which never carry
-  // the flag), so without this preservation a reinstall would silently clobber
-  // an admin's `allowAnthropicUpload=true` back to excluded. Carry only the
-  // strict primitive `true` forward (fail-closed otherwise).
-  const preservedAnthropicUploadSkillIds = new Set<string>();
-  for (const entry of existingCatalog.skills) {
-    if (
-      entry.packageId === input.packageId &&
-      (entry as { allowAnthropicUpload?: unknown }).allowAnthropicUpload === true &&
-      typeof entry.id === "string"
-    ) {
-      preservedAnthropicUploadSkillIds.add(entry.id);
-    }
-  }
+  const preservedAnthropicUploadSkillIds = uploadEnabledIds(existingCatalog.skills, input.packageId);
 
   // The catalog skill ID prefix defaults to packageId for backward-compat with
   // the GitHub backend (which
@@ -2002,8 +1993,11 @@ export async function upsertRepositoryBackedSkillPackage(input: {
     const description = attributes.description || `${name} skill from ${input.name}.`;
 
     const sourcePath = discoveredSkill.skillFilePath;
+    const id = `${catalogIdPrefix}:${discoveredSkill.slug}`;
+    const prior = existingCatalog.skills.find((s) => s.id === id && s.packageId === input.packageId);
     return {
-      id: `${catalogIdPrefix}:${discoveredSkill.slug}`,
+      id,
+      accessPolicy: prior?.accessPolicy,
       name,
       slug: discoveredSkill.slug,
       description,
@@ -2022,7 +2016,8 @@ export async function upsertRepositoryBackedSkillPackage(input: {
       ...(input.extensionRegistered === true
         ? {
             isCustom: false,
-            level: "workspace" as const,
+            level: prior?.level ?? "workspace",
+            scope: prior?.scope,
             source: buildSkillSourceForWrite({
               packageId: input.packageId,
               packageName: input.name,
@@ -2044,14 +2039,20 @@ export async function upsertRepositoryBackedSkillPackage(input: {
     };
   });
 
+  // A skill that comes with the application keeps its text for everyone without an installation.
+  const shipped = new Set(existingCatalog.skills
+    .filter((entry) => entry.packageId !== input.packageId && isExtensionRegisteredSkill(entry))
+    .map((entry) => entry.id));
+
   replaceSkillCatalogInDatabase({
+    installation: input.installId ? { installId: input.installId, skills: scannedSkills } : undefined,
     skillPackages: sortCatalog([
       ...existingCatalog.skillPackages.filter((entry) => entry.id !== input.packageId),
       packageRecord,
     ]),
     skills: sortCatalog([
       ...existingCatalog.skills.filter((entry) => entry.packageId !== input.packageId),
-      ...scannedSkills,
+      ...scannedSkills.filter((entry) => !shipped.has(entry.id)),
     ]),
   });
 
@@ -2308,6 +2309,7 @@ export async function uninstallSkillPackage(packageId: string) {
     await deleteExtensionPermissions("skill_package", packageId);
 
     replaceSkillCatalogInDatabase({
+      ...(packageId.startsWith("verdaccio:") && { installation: { removePackage: packageId.slice("verdaccio:".length) } }),
       skillPackages: existingCatalog.skillPackages.filter((p) => p.id !== packageId),
       skills: existingCatalog.skills.filter((s) => s.packageId !== packageId),
     });

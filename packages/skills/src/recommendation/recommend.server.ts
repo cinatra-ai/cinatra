@@ -13,6 +13,7 @@
  * server-only: reads the DB. The scoring itself is the pure
  * `@cinatra-ai/skills/recommendation` core.
  */
+import { missingRunSkillIds } from "../run-skill";
 import "server-only";
 
 import { readSkillMatchesByAgent } from "../llm-matching/skill-matches-store";
@@ -36,6 +37,7 @@ import {
 
 
 export interface RecommendSkillsForAgentInput {
+  runOrgId?: string | null;
   agentId: string;
   intent: RunIntent;
   /** Restrict candidates to these skill ids (e.g. the agent's assigned set).
@@ -178,8 +180,10 @@ async function buildEligibleCandidates(
   // cut is taken here at all: a cut in skill-id order decides which rows are
   // even scored, so the best match in the pool can be removed before anything
   // looks at it.
-  const eligible = skills
-    .filter((s) => (restrict ? restrict.has(s.id) : matchBySkill.has(s.id)))
+  const pool = skills.filter(s => restrict ? restrict.has(s.id) : matchBySkill.has(s.id));
+  const missing = input.runOrgId === undefined ? null : await missingRunSkillIds(pool, input.runOrgId);
+  const eligible = pool
+    .filter(s => !missing?.has(s.id))
     .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   eligiblePoolCount = eligible.length;
 

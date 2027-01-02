@@ -1,10 +1,9 @@
-import { eq, notInArray } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 // SQL-TEXT-ONLY driver (cinatra#104): pg-proxy builds queries WITHOUT importing `pg`,
 // so this module + every static importer up to database.ts stays SYNC (a `pg` import goes async via Turbopack's dynamic import() and breaks the sync `require()`
 // composition; real pg in extension-destinations-store.ts; enforced by postgres-sync-leaf-imports.test.ts).
 import { drizzle } from "drizzle-orm/pg-proxy";
 import { jsonb, pgSchema, text, timestamp } from "drizzle-orm/pg-core";
-
 import {
   capabilityOwnershipGrantSchemaQueries,
   dependencyEdgeSchemaQueries,
@@ -20,7 +19,7 @@ import { assistantRegistrySchemaQueries, assistantPauseSchemaQueries } from "@/l
 import { orgWriteSchemaQueries } from "@/lib/org-write-schema";
 import { extensionUpdateReadModelSchemaQueries, extensionCreationRequestSchemaQueries } from "@/lib/extension-update-read-model-schema"; import { connectorInstanceToolPolicySchemaQueries } from "@/lib/connector-instance-tool-policy-schema"; import { connectorInstanceServerSchemaQueries } from "@/lib/connector-instance-server-schema"; import { connectorInstancePendingCallSchemaQueries } from "@/lib/connector-instance-pending-call-schema"; import { connectorInstanceConfirmationPolicySchemaQueries } from "@/lib/connector-instance-confirmation-policy-schema"; import { connectorInstanceNativeInjectionSchemaQueries } from "@/lib/connector-instance-native-injection-schema"; import { reviewIslandGrantSchemaQueries } from "@/lib/review-island-grant-schema"; import { lentActionGrantSchemaQueries } from "@/lib/lent-action-grant-schema"; import { everyNewProcess, type SchemaStatement, setupRecordSchemaQueries, agentRunCreatedAtSchemaQueries, agentRunStartedBySchemaQueries, agentRunPauseClaimSchemaQueries, agentRunConnectorInstanceBindingSchemaQueries, agentRunPauseSendAliveSchemaQueries, agentRunExecutionSecondsLeftSchemaQueries, agentRunWaitingConversationSchemaQueries, agentRunOptionalStepFailureSchemaQueries, agentRunModelSchemaQueries } from "@/lib/agent-run-created-at-schema"; import { agentRunLifecycleMomentSchemaQueries } from "@/lib/agent-run-lifecycle-moment-schema"; import { memoryPromotionRequestSchemaQueries } from "@/lib/objects/memory-promotion-request-schema"; import { agentRunAssignmentScopeSchemaQueries, agentRunWriteConsentSchemaQueries } from "@/lib/assignment-scope"; import { agentAssignedContextSchemaQueries } from "@/lib/agent-assigned-context-schema"; import { agentTemplateRunGateSchemaQueries } from "@/lib/extension-grant-schema"; // cinatra#2754 — the island credential's NET-NEW single-use ledger, born in its leaf; the import RIDES this line because the file-size ratchet's ceiling may only shrink
 import { agentRunOwnerSchemaQueries } from "@/lib/agent-run-created-at-schema";
-import { skillLifecycleSchemaQueries, skillEfficacySchemaQueries, skillBundleSchemaQueries, skillUploadConsentSchemaQueries, agentAssignedSkillsSchemaQueries, skillMatchRunContextDdl } from "@/lib/skill-lifecycle-schema";
+import { skillLifecycleSchemaQueries, skillInstallationSchemaQueries, skillEfficacySchemaQueries, skillBundleSchemaQueries, skillUploadConsentSchemaQueries, agentAssignedSkillsSchemaQueries, skillMatchRunContextDdl } from "@/lib/skill-lifecycle-schema";
 import { chatCaptureSchemaQueries } from "@/lib/chat-capture-schema";
 import {
   artifactClaimSchemaQueries,
@@ -2750,7 +2749,7 @@ EXCEPTION WHEN duplicate_object THEN NULL; END $$`,
     // above — a fresh DB is born at the post-core__0025 shape; an upgraded DB
     // converges through the leaf's guarded DO block). Lives in the same
     // pure-strings leaf module (`dependencyEdgeSchemaQueries`).
-    ...dependencyEdgeSchemaQueries(schemaName),
+    ...dependencyEdgeSchemaQueries(schemaName), ...skillInstallationSchemaQueries(schemaName),
     { text: `CREATE INDEX IF NOT EXISTS installed_extension_kind_status_idx
   ON "${schemaName.replaceAll('"', '""')}"."installed_extension" (kind, status)` },
     { text: `CREATE INDEX IF NOT EXISTS installed_extension_package_name_idx
@@ -4321,34 +4320,6 @@ export function buildDeleteJsonRowQuery(
   const table = getPayloadTable(store.tables, tableName);
   return toQueryInput(
     store.db.delete(table).where(eq(table.id, id)),
-  );
-}
-
-/**
- * DELETE every row whose `id` is NOT in the given
- * keep set. Used by `replaceSkillCatalogInDatabase()` to drop catalog rows
- * that vanished from the new catalog without wiping rows that are still
- * present (the latter would cascade-/restrict-delete sibling tables like
- * `skill_package_co_owners`).
- *
- * If `keepIds` is empty, deletes every row in the table.
- *
- * The DELETE is one statement; with FK ON DELETE RESTRICT, the database
- * rejects (and the entire transaction rolls back) any DELETE that would
- * orphan a sibling-table row — surfacing a clear error to the caller.
- */
-export function buildDeleteRowsNotInQuery(
-  schemaName: string,
-  tableName: Exclude<TableName, "metadata" | "extension_lifecycle_audit" | "extension_destinations">,
-  keepIds: ReadonlyArray<string>,
-): QueryInput {
-  const store = getStore(schemaName);
-  const table = getPayloadTable(store.tables, tableName);
-  if (keepIds.length === 0) {
-    return toQueryInput(store.db.delete(table));
-  }
-  return toQueryInput(
-    store.db.delete(table).where(notInArray(table.id, keepIds as string[])),
   );
 }
 

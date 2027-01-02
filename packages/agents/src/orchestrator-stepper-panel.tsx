@@ -72,7 +72,7 @@ import { LoadingSpinner } from "@cinatra-ai/sdk-ui";
 
 import { classifyMidRunHitl, hasMidRunOutputBinding } from "./orchestrator-mid-run-hitl";
 import { useRuntimeFieldRendererBindings } from "./use-runtime-field-renderer-bindings";
-import { useRunWindowScreen } from "./run-window-screen-context";
+import { RunWindowWithheldContext, useRunWindowScreen } from "./run-window-screen-context";
 import { useRunWindowConversation } from "./use-run-window-conversation";
 import { followRunAfterItsEnd, useAgUiRunStream } from "./use-ag-ui-run-stream";
 import {
@@ -117,7 +117,9 @@ import {
 import { ensureOrCheckRunNameAction } from "./run-name-actions";
 import { approveReviewTask, readListAgain } from "./hitl-actions";
 // cinatra#6267: the one mount of a paused step's A2UI choice surface.
-import { GateSurfaceMount, selectGateSurface, type GateSurfaceSend } from "./agent-hitl-screen-card";
+import { DecidedGateSurface, GateSurfaceMount, selectGateSurface, type GateSurfaceSend } from "./agent-hitl-screen-card";
+import { a2uiGateSurfaceId, readA2UiFrame } from "@cinatra-ai/agent-ui-protocol";
+import { translateFormStepToA2Ui } from "@cinatra-ai/agent-ui-protocol/choice-translator";
 import { GateBoxContext, GateContinueHoldContext, readGateBox, SchemaOnlyFloorRenderer, useGateBoxSlot } from "./schema-field-renderer";
 // Wrap the legacy `userResponse` text with the WayFlow `user_envelope`
 // shape when paperclip attachments are pending. Refs persist attachments
@@ -152,6 +154,7 @@ import {
   wrapPrimitiveSetupPayload,
   type GateValidityStore,
   readSchemaFieldGate,
+  readSchemaFieldGateForm,
   nameTypedText,
 } from "./hitl-gate-submit";
 import { readPassthroughStepRefusal } from "./run-status";
@@ -179,6 +182,7 @@ import {
   ARTIFACT_REVIEW_REDIRECT_RENDERER_ID,
   SCHEMA_FIELD_FALLBACK_RENDERER_ID,
 } from "./agent-builder-ids";
+import { visibleReplayEntries } from "./run-surface-rail-step";
 import type { RunStepRailEntry } from "./run-step-rail";
 // DOES THE RUN SURFACE'S FRAME ALREADY DRAW THE RAIL (cinatra#3478)? Asked of
 // the composition itself, so this column and the frame's can never both draw.
@@ -191,6 +195,7 @@ import {
   RUN_PAGE_RAIL_TITLE_COLOUR_CLASS,
   splitRailExtrasAtSpine,
   useRunSurfaceRailFrame,
+  useRunStepSelection,
 } from "./run-step-rail-extra-entry";
 
 // Inlined to avoid importing ./orchestrator-execution (server-only chain:
@@ -346,6 +351,8 @@ export type OrchestratorStepperPanelProps = {
    * this states — the same handover `embedMode` makes, for the same reason.
    */
   railDrawsTheFrame?: boolean;
+  /** The finished steps the page's rail opens, by selection key (cinatra#7474). */
+  stepReplays?: Record<string, DeclaredStepReplay>;
 };
 
 // ---------------------------------------------------------------------------
@@ -2225,7 +2232,16 @@ function StepperColumn({
 // Copy strings are LOCKED — do not edit without design sign-off.
 // ---------------------------------------------------------------------------
 
-function ReadOnlyHitlReplay(props: {
+/** The stored answer or result of one finished step, ready to draw (cinatra#7474). */
+export type DeclaredStepReplay = {
+  submittedValues: Record<string, unknown>;
+  replayFacts?: Record<string, string>;
+  schema: Record<string, unknown> | undefined;
+  xRenderer: string | undefined;
+};
+
+export function ReadOnlyHitlReplay(props: {
+  replayFacts?: Record<string, string>;
   submittedValues: Record<string, unknown> | null;
   xRenderer: string | undefined;
   schema: Record<string, unknown> | undefined;
@@ -2234,6 +2250,7 @@ function ReadOnlyHitlReplay(props: {
   runId: string;
   templateId: string;
 }) {
+  useRuntimeFieldRendererBindings(Boolean(props.xRenderer && props.schema));
   if (props.isLoading) {
     return (
       <div
@@ -2259,6 +2276,30 @@ function ReadOnlyHitlReplay(props: {
         No captured submission for this step
       </div>
     );
+  }
+
+  const form = readSchemaFieldGateForm({
+    schema: props.schema,
+    values: props.replayFacts ?? {},
+    replayAnswers: props.submittedValues,
+    reviewTaskId: "replay",
+  });
+  const decision = form?.fields.find(field => field.kind === "decision");
+  if (form && decision) {
+    const answer = props.submittedValues[decision.name];
+    const messages = translateFormStepToA2Ui(a2uiGateSurfaceId(props.runId, "replay"), form);
+    if (messages && typeof answer === "string" && decision.options.some(option => option.value === answer)) {
+      return (
+        <Card>
+          <CardContent className="flex flex-col gap-4 p-6">
+            <DecidedGateSurface
+              frames={messages.map(message => readA2UiFrame(message, props.runId))}
+              decision={answer}
+            />
+          </CardContent>
+        </Card>
+      );
+    }
   }
 
   // schema_snapshot is persisted. Use the field-renderer path (mode="view"
@@ -2307,7 +2348,8 @@ function ReadOnlyHitlReplay(props: {
                 // snapshot's schema title, then to a neutral label.
                 fieldName={HITL_PLACEHOLDER_FIELD_NAME}
                 schema={renderSchema}
-                value={props.submittedValues}
+                // A text shown for reading was not sent back, so it comes from the question.
+                value={{ ...props.submittedValues, ...props.replayFacts }}
                 disabled={true}
                 mode="view"
                 // Nothing is sent from an answered question, so no renderer
@@ -2325,10 +2367,7 @@ function ReadOnlyHitlReplay(props: {
 
   // Fallback: key-value summary for older submissions (schema_snapshot IS NULL)
   // or when no renderer is registered for this xRenderer.
-  const INTERNAL_KEYS = new Set(["approved", "approvedAt", "stepNumber", "approvalNote"]);
-  const displayEntries = Object.entries(props.submittedValues).filter(
-    ([k]) => !INTERNAL_KEYS.has(k),
-  );
+  const displayEntries = visibleReplayEntries(props.submittedValues);
 
   if (displayEntries.length === 0) {
     return (
@@ -2417,8 +2456,12 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
     canRespondInWindow,
     inputStepInRail = false,
     railDrawsTheFrame = false,
+    stepReplays,
     launchBase,
   } = props;
+  // The step the reader opened on the page's rail, when it has a stored answer.
+  const chosenStep = useRunStepSelection()?.selected;
+  const openedStep = chosenStep ? stepReplays?.[chosenStep] : undefined;
 
   // THE RAIL THIS PANEL DRAWS, AND WHEN IT DOES NOT (cinatra#3478).
   //
@@ -2986,9 +3029,17 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
   // ---------------------------------------------------------------------------
   // Pause / Resume wiring
   // ---------------------------------------------------------------------------
-  // isPaused is local — survives only the current session; page refresh
-  // shows CancelledCard for a stopped run regardless. Acceptable for v1.
-  const [isPaused, setIsPaused] = useState(false);
+  // What a Pause or a Resume of this page leaves on it belongs to the run as it was then: a start that follows a stop
+  // ends it (cinatra#7462). So it is kept with the restarts read by then and only compared, and no order of frames,
+  // renders and answers can leave it standing. No transitions: React ends all that are under way together.
+  // It is local: after a reload a stopped run shows CancelledCard.
+  const { restarts } = stream;
+  const [pause, setPause] = useState<{ restarts: number; answered: boolean } | null>(null);
+  const [resume, setResume] = useState<{ restarts: number } | null>(null);
+  const ownPause = pause !== null && pause.restarts === restarts ? pause : null;
+  const isPaused = ownPause !== null && ownPause.answered;
+  const isPausing = ownPause !== null && !ownPause.answered && status !== "stopped";
+  const isResuming = resume !== null && resume.restarts === restarts;
 
   // cinatra#7462: the server says whether this stopped run can be resumed, by the check the resume itself makes. Both
   // stopped cards use this one answer: null until it is there, false when it cannot be read.
@@ -3013,46 +3064,33 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
       ? toDisplayIndex(highestStepNumberRef.current) + 1
       : activeStep;
 
-  // Reset isPaused when the run transitions back to running (after resume).
-  useEffect(() => {
-    if (status === "running") setIsPaused(false);
-  }, [status]);
-
-  const [isPausing, startPause] = useTransition();
-  const [isResuming, startResume] = useTransition();
-
-  const handlePause = () => {
-    startPause(async () => {
-      try {
-        const r = await cancelOrchestratorAction(runId);
-        if (!r.ok) {
-          toast.error("Could not pause this run. Try again.");
-        } else {
-          setIsPaused(true);
-        }
-      } catch {
-        toast.error("Could not pause this run. Try again.");
-      }
-    });
+  const handlePause = async () => {
+    const sent = { restarts, answered: false };
+    setPause(sent);
+    const ok = await cancelOrchestratorAction(runId).then((r) => r.ok, () => false);
+    setPause((now) => (now !== sent ? now : ok ? { restarts, answered: true } : null));
+    if (!ok) toast.error("Could not pause this run. Try again.");
   };
 
-  const handleResume = () => {
-    startResume(async () => {
-      try {
-        const r = await followRunAfterItsEnd(runId, () => resumeStoppedOrchestratorAction(runId));
-        if (!r.ok) {
-          if (r.error === "no-context") {
-            toast.error("This run can't be resumed — no checkpoint found.");
-          } else {
-            toast.error(resumeErrorMessage(r.error));
-          }
+  const handleResume = async () => {
+    const sent = { restarts };
+    setResume(sent);
+    try {
+      const r = await followRunAfterItsEnd(runId, () => resumeStoppedOrchestratorAction(runId));
+      if (!r.ok) {
+        if (r.error === "no-context") {
+          toast.error("This run can't be resumed — no checkpoint found.");
         } else {
-          setIsPaused(false);
+          toast.error(resumeErrorMessage(r.error));
         }
-      } catch {
-        toast.error("Could not resume this run. Try again or start fresh.");
+      } else {
+        // The pause it was pressed on, never a later one.
+        setPause((now) => (now === pause ? null : now));
       }
-    });
+    } catch {
+      toast.error("Could not resume this run. Try again or start fresh.");
+    }
+    setResume((now) => (now === sent ? null : now));
   };
 
   // ---------------------------------------------------------------------------
@@ -3749,6 +3787,7 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
         // One step's answer never stands in the fields of another's.
         key={replayStepIndex}
         submittedValues={entry?.submittedValues ?? null}
+        replayFacts={entry?.replayFacts}
         xRenderer={typeof drawnWith === "string" ? drawnWith : stepperEntry?.xRenderer}
         schema={entry?.schemaSnapshot ?? undefined}
         isLoading={replayLoading && !liveSubmissionMap.has(replayStepIndex)}
@@ -3766,21 +3805,29 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
   // else — the same handover `embedMode` and the step-less branch above already
   // make, for the same reason: the chrome belongs to whoever draws the frame.
   //
-  // AND WHAT DOES NOT TRAVEL WITH THE ROWS, WRITTEN DOWN WHERE IT IS LOST.
-  // The rows come back in the frame's column from the page-level rail, which is
-  // SERVER-rendered and reaches the frame as a fixed node — so on this branch
-  // the rail no longer carries this column's client affordances: the
-  // completed-step replay click, the active-step exit-replay click, the dev
-  // stepper click, the per-step tooltip, the pause glyph, and a highlight that
-  // follows the live run stream (it follows the server's `activeOrdinal`, i.e.
-  // the next server render). Carrying them across would mean the rail's rows
-  // becoming client-fed data rather than a node the frame is handed — a change
-  // to the rail's own composition, which cinatra#3478 does not ask for. Every
-  // branch where the frame draws no rows keeps this column exactly as
-  // cinatra#2739 left it, and the gates stay reachable on both (their rows are
-  // deep links, drawn by the same shared row component).
+  // The frame opens stored steps and returns to the current step. Its rows
+  // follow the server render. Dev controls, tooltips and the pause glyph
+  // stay in the local column.
   if (railFrameDrawsTheRail) {
-    return <div className="flex min-w-0 flex-1 flex-col gap-6">{rightColumn}</div>;
+    return (
+      <div className="flex min-w-0 flex-1 flex-col gap-6">
+        {openedStep ? (
+          <ReadOnlyHitlReplay
+            key={chosenStep}
+            {...openedStep}
+            isLoading={false}
+            error={null}
+            runId={runId}
+            templateId={templateId}
+          />
+        ) : null}
+        {/* The live question stays mounted, so an answer not yet sent is kept. */}
+        {/* Nothing under an opened step may act through the window. */}
+        <RunWindowWithheldContext.Provider value={Boolean(openedStep)}>
+          <div className={openedStep ? "hidden" : "contents"}>{rightColumn}</div>
+        </RunWindowWithheldContext.Provider>
+      </div>
+    );
   }
 
   return (

@@ -288,9 +288,25 @@ async function filed(id: string): Promise<Filed> {
   return [rows[0].owner_level, rows[0].owner_id, rows[0].visibility, rows[0].project_id];
 }
 
+/** A later step of the run adds a revision to an artifact: its number, or why it was refused. */
+async function revise(runId: string, artifactId: string): Promise<number | string> {
+  const { rows: [base] } = await client.query(
+    `SELECT id FROM "${SCHEMA}".representation WHERE artifact_id = $1 ORDER BY revision DESC LIMIT 1`, [artifactId]);
+  const { appendArtifactRevision } = await import("@/lib/artifacts/artifact-revision-append");
+  const result = await appendArtifactRevision({
+    orgId: ORG, runId, nodeId: "revise", artifactId, baseRepresentationRevisionId: base.id,
+    content: `revised ${randomUUID()}`, mime: MIME, createdBy: STARTER, extension: EXTENSION,
+  });
+  return result.ok ? result.revision : result.reason;
+}
+
+/** Every writer files for the expected owner, and the same run can revise what it filed. */
 async function expectFiled(runId: string, expected: Filed) {
   for (const [writer, write] of Object.entries(WRITERS)) {
-    expect([writer, ...await filed(await write(runId))]).toEqual([writer, ...expected]);
+    const id = await write(runId);
+    expect([writer, ...await filed(id)]).toEqual([writer, ...expected]);
+    expect([writer, await revise(runId, id)]).toEqual([writer, 2]);
+    expect([writer, ...await filed(id)]).toEqual([writer, ...expected]);
   }
 }
 
@@ -439,6 +455,16 @@ describe.skipIf(!HAS_DB)("a run belongs to the place it was started from (cinatr
       ["admins", toTheAdmin],
     ] as [Agent, Filed][]) {
       await expectFiled(await start(agent, null, { projectId: PROJECT }), expected);
+    }
+  });
+
+  it("a run in a project revises what it filed for the team, and no longer once it was moved", async () => {
+    const runId = await start("team", null, { projectId: PROJECT });
+    for (const moved of [["team", OTHER_TEAM, null], ["team", TEAM, UNTIED_PROJECT], ["user", PROJECT_MEMBER, null]]) {
+      const id = await emit(runId);
+      expect(await filed(id)).toEqual(toTheTeam);
+      await client.query(`UPDATE "${SCHEMA}".objects SET owner_level = $2, owner_id = $3, project_id = $4 WHERE id = $1`, [id, ...moved]);
+      expect([moved, await revise(runId, id)]).toEqual([moved, "artifact_not_found"]);
     }
   });
 

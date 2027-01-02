@@ -1060,6 +1060,16 @@ export async function resolveRunScopeOwnership(input: {
   runId: string;
   orgId: string;
 }): Promise<ScopeDerivedOwnership> {
+  const ownership = await findRunScopeOwnership(input);
+  if (!ownership) throw new Error("the scope of the run does not hold for its result; nothing was stored");
+  return ownership;
+}
+
+/** As `resolveRunScopeOwnership`, and null where a run has no place for its results. */
+export async function findRunScopeOwnership(input: {
+  runId: string;
+  orgId: string;
+}): Promise<ScopeDerivedOwnership | null> {
   ensurePostgresSchema();
   const s = postgresSchema.replaceAll('"', '""');
   const { rows } = await pool().query(
@@ -1123,7 +1133,7 @@ export async function resolveRunScopeOwnership(input: {
     const sameOrganization = scope.every(({ tier, id }) => tier !== "organization" || id === input.orgId);
     if (ofStarter && sameOrganization) return ofStarter;
   }
-  throw new Error("the scope of the run does not hold for its result; nothing was stored");
+  return null;
 }
 
 /** Whether a place lies in the organization of the run. A team and a project name their own. */

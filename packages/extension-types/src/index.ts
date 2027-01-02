@@ -393,8 +393,8 @@ export interface ExtensionTypeHandler {
       };
     },
   ): Promise<void>;
-  /** `rowOwnership`: the place of the row that is updated, where it is not the
-   *  actor's own (cinatra#9267). The finalized files stand there. */
+  /** `rowOwnership`: the anchor of the installation that is updated, which is not always the actor's organization.
+   *  The finalized files stand there. */
   update(
     ref: PackageRef,
     actor: Actor,

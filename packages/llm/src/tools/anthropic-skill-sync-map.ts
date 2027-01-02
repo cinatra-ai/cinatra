@@ -42,6 +42,7 @@ export type AnthropicSyncedSkillRef = {
    * revision (cinatra#6534).
    */
   revisionId?: string | null;
+  bundleDigest?: string | null;
 };
 
 /**
@@ -159,4 +160,13 @@ export function resetAnthropicSkillSyncMap(): void {
   delete (globalThis as unknown as Record<symbol, unknown>)[
     Symbol.for(ANTHROPIC_SYNC_MAP_REGISTERED_FLAG_KEY)
   ];
+}
+
+/** True when the uploaded version holds exactly the files of this installation's skill folder. */
+export async function uploadMatchesInstallation(sourcePath: string, ref: AnthropicSyncedSkillRef | null) {
+  if (!ref?.bundleDigest || ref.version === "latest") return false;
+  const { assertSkillFilePathInsideRoot } = await import("@cinatra-ai/skills");
+  assertSkillFilePathInsideRoot(sourcePath);
+  const { bundleDigestForFiles, readSkillDirectoryAsBundleFiles } = await import("@/lib/skill-bundle-store");
+  return bundleDigestForFiles(await readSkillDirectoryAsBundleFiles(sourcePath)) === ref.bundleDigest;
 }
