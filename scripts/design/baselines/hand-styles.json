@@ -1,11 +1,11 @@
 {
   "_doc": "The hand-style inventory (cinatra#6724): for each script file the places where a component writes a type size, capitals or letter spacing, a corner, a shadow, a whole card frame or a circle itself, or gives a stock component another look. Shrink-only: `node scripts/design/scan-hand-styles.mjs --check` fails when a count grows and when this file is stale; `--write` refreshes it after a cleanup. The counting method is in the script header.",
   "totals": {
-    "size": 24,
+    "size": 23,
     "letters": 77,
     "corner": 37,
     "shadow": 9,
-    "frame": 232,
+    "frame": 231,
     "round": 34,
     "restyle": 584
   },
@@ -389,10 +389,6 @@
     "packages/sdk-ui/src/connection-status-badge.tsx": {
       "size": 1,
       "round": 1
-    },
-    "packages/sdk-ui/src/connection-status-card.tsx": {
-      "size": 1,
-      "frame": 1
     },
     "packages/sdk-ui/src/connections-list.tsx": {
       "size": 1,
