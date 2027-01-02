@@ -1522,7 +1522,29 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
     },
   },
   {
-    // cinatra#7964: the end of an answer, written by its run.
+    // cinatra#7964: the running answer of a conversation: its claim, its lease and its end.
+    module: "src/lib/assistant-answer-store.ts",
+    exportName: "claimAnswer",
+    capability: "content.write",
+    orgIdExtractor:
+      "none at the store boundary (thread-scoped INSERT; the thread row carries the org axis, and the claim checks its owner and team)",
+    storageReferences: ["assistant_turns"],
+    cascadeOwnership: "inert-history",
+    importBanned: true,
+    allowedImporters: ["src/lib/assistant-runtime/answer-run.ts"],
+  },
+  {
+    module: "src/lib/assistant-answer-store.ts",
+    exportName: "renewAnswer",
+    capability: "content.write",
+    orgIdExtractor:
+      "none at the store boundary (run-scoped renewal of the lease; the caller is the run itself)",
+    storageReferences: ["assistant_turns"],
+    cascadeOwnership: "inert-history",
+    importBanned: true,
+    allowedImporters: ["src/lib/assistant-runtime/answer-run.ts"],
+  },
+  {
     module: "src/lib/assistant-answer-store.ts",
     exportName: "endAnswer",
     capability: "content.write",

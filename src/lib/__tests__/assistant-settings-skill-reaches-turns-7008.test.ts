@@ -170,8 +170,11 @@ vi.mock("@/lib/postgres-sync", () => ({
     }),
 }));
 
-// The end of an answer on the chat road (cinatra#7964).
+// An answer on the chat road (cinatra#7964): its place is free.
 vi.mock("@/lib/assistant-answer-store", () => ({
+  ANSWER_RENEW_MS: 3_000,
+  claimAnswer: async () => ({ kind: "started", runId: "run-row", turnId: "turn-row" }),
+  renewAnswer: async () => true,
   endAnswer: async ({ status }: { status: string }) => state.ended.push(status) > 0,
 }));
 
@@ -486,6 +489,7 @@ async function offeredInChatTurn(threadId: string): Promise<string[]> {
     scopeActor: actorContext,
     mirrorOrgId: authz.mirrorOrgId,
     needsStructuredRow: authz.needsStructuredRow,
+    checked: authz.checked,
     userId: ME,
     isAdmin: false,
     container: { assistantPackage: BUILT_IN, instanceId: null },

@@ -1,10 +1,18 @@
 import "server-only";
 /**
- * One answer of an assistant, from its first word to its stored end (cinatra#7964).
+ * One answer of an assistant, from its claim to its stored end (cinatra#7964).
  *
- * THE RUN OWNS ITS END. It writes what the assistant says into the durable log of the
- * run, and it stores the end: state, text and cards. The response to the page only reads
- * the log. However that reading goes, the answer is stored.
+ * THE RUN OWNS THE ANSWER. It claims the place in the conversation and renews it, writes
+ * what the assistant says into the durable log of the run, and stores the end: state, text
+ * and cards. The response to the page only reads the log. However that reading goes, the
+ * answer is stored.
+ *
+ * A PAGE THAT GOES AWAY tells the assistant to stop. The answer gives up its place at once,
+ * so that an assistant that does not listen holds up no other question, and is stored when
+ * its assistant ends.
+ *
+ * AN ANSWER THAT WAS CLOSED, because its server stood still for too long, ends at once like
+ * one whose log broke. It cannot write into its row any more.
  *
  * NOBODY HEARS OF A GOOD END BEFORE IT IS STORED. The word for it goes into the log after
  * the row is written. When the row does not have it, readers hear an error in its place.
@@ -14,7 +22,7 @@ import "server-only";
  */
 import { expireRunStream, xaddRunEvent } from "@cinatra-ai/a2a";
 import type { AgUiEvent } from "@cinatra-ai/agent-ui-protocol";
-import { endAnswer } from "@/lib/assistant-answer-store";
+import { ANSWER_RENEW_MS, type AnswerClaim, claimAnswer, endAnswer, renewAnswer } from "@/lib/assistant-answer-store";
 import { createAgUiSinkAdapter } from "@/lib/assistant-runtime/ag-ui-sink-adapter";
 import { classifyAssistantRuntimeError } from "@/lib/assistant-runtime/ports";
 
@@ -23,6 +31,9 @@ import { classifyAssistantRuntimeError } from "@/lib/assistant-runtime/ports";
 const LOG_EVENT_MS = 10_000;
 /** The limit is counted in steps of this length. */
 const STEP_MS = 1_000;
+/** When a renewal got no reply for this time, the next one does not wait for it. The pool
+ *  waits longer than a place is kept. */
+const RENEW_REPLY_MS = 5_000;
 /** How often an end is given to a database that cannot be reached, and the pause before the
  *  next time. */
 const END_TRIES = 3;
@@ -46,6 +57,7 @@ export type AnswerProducer = (
   turnIdentity: { turnId: string; runId: string },
 ) => Promise<void>;
 
+const STREAM_FAILED = "The assistant stream failed. Please try again.";
 export const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /**
@@ -74,7 +86,7 @@ export const streamFailed = (threadId: string, runId: string): AgUiEvent => ({
   type: "RUN_ERROR",
   threadId,
   runId,
-  message: "The assistant stream failed. Please try again.",
+  message: STREAM_FAILED,
   timestamp: Date.now(),
 });
 
@@ -84,10 +96,15 @@ export const streamFailed = (threadId: string, runId: string): AgUiEvent => ({
  *  surfaces the failure instead of swallowing it. No reply in time is a failure too. */
 async function publishToRunLog(runId: string, event: AgUiEvent): Promise<void> {
   let stopClock = (): void => {};
-  const limit = new Promise<never>((_, reject) => {
-    stopClock = logTooLong(() => reject(new Error("The log of the run did not reply.")));
-  });
   const written = xaddRunEvent(runId, { channel: "ag-ui", ...(event as unknown as Record<string, unknown>) });
+  const limit = new Promise<never>((_, reject) => {
+    stopClock = logTooLong(() => {
+      // The log can still take it, after the end of this answer. Then it is told again how
+      // long to keep a log that this event may have begun.
+      written.then(() => expireRunStream(runId)).catch(() => {});
+      reject(new Error("The log of the run did not reply."));
+    });
+  });
   await Promise.race([written, limit]).finally(stopClock);
 }
 
@@ -118,23 +135,64 @@ async function storeEnd(end: Parameters<typeof endAnswer>[0]): Promise<boolean> 
 }
 
 /**
- * Let the assistant answer, for the row and the log that the caller made.
- *
- * `abort` tells the assistant to stop, for a page that went away. The answer still ends when
- * its assistant does. `ended` settles after the end is stored and in the log, and never
- * rejects. `logComplete` is false when the log broke: its readers wait for an end that will
- * not come.
+ * Renew the place of an answer until `stop`, and call `closed` when the answer does not run
+ * any more. `leave` gives up the place now, and each later renewal says it again, so it is
+ * no loss when one of them fails.
  */
-export function runAnswer({ threadId, turnId, runId, produce }: {
-  threadId: string;
-  turnId: string;
-  runId: string;
+function keepPlace(runId: string, closed: () => void): { leave: () => void; stop: () => void } {
+  let left = false;
+  /** When the last renewal was sent; null after a reply. */
+  let waitsSince: number | null = null;
+  const renew = (): void => {
+    waitsSince = performance.now();
+    renewAnswer(runId, { left })
+      .then((runs) => { if (!runs) closed(); })
+      .catch((err) => console.error(`[assistants/chat] run ${runId} was not renewed:`, err instanceof Error ? err.message : err))
+      .finally(() => { waitsSince = null; });
+  };
+  const timer = setInterval(() => {
+    if (waitsSince === null || performance.now() - waitsSince >= RENEW_REPLY_MS) renew();
+  }, ANSWER_RENEW_MS);
+  return {
+    leave: () => {
+      if (left) return;
+      left = true;
+      renew();
+    },
+    stop: () => clearInterval(timer),
+  };
+}
+
+/**
+ * Claim the answer of a conversation and let the assistant give it. When nothing starts,
+ * the claim says why.
+ *
+ * `leave` says that the page went away. `ended` settles after the end is stored and in the
+ * log, and never rejects. `logComplete` is false when the log broke: its readers wait for an
+ * end that will not come.
+ */
+export async function startAnswer({ produce, ...asked }: Omit<Parameters<typeof claimAnswer>[0], "leaseMs"> & {
   produce: AnswerProducer;
-}): { ended: Promise<{ logComplete: boolean }>; abort: (reason: Error) => void } {
+}): Promise<
+  | Exclude<AnswerClaim, { kind: "started" }>
+  | { kind: "started"; runId: string; ended: Promise<{ logComplete: boolean }>; leave: (reason: Error) => void }
+> {
+  const claim = await claimAnswer(asked);
+  if (claim.kind !== "started") return claim;
+  const { runId, turnId } = claim;
+  const { threadId } = asked;
+
   const abort = new AbortController();
+  // The page can go away during the look that got the place.
+  if (asked.signal.aborted) abort.abort(asked.signal.reason);
   let logBroke = false;
   let leaveAssistant = (): void => {};
-  const left = new Promise<void>((resolve) => { leaveAssistant = resolve; });
+  const cutOff = new Promise<void>((resolve) => { leaveAssistant = resolve; });
+  /** End the answer without its assistant. */
+  const cut = (reason: string): void => {
+    abort.abort(new Error(reason));
+    leaveAssistant();
+  };
   const breakLog = (err: unknown): void => {
     logBroke = true;
     console.error(`[assistants/chat] durable publish failed for run ${runId}:`, err);
@@ -152,14 +210,20 @@ export function runAnswer({ threadId, turnId, runId, produce }: {
     onPublishFailure: (err) => {
       // Stop the runtime (don't burn work onto a dead wire), and do not wait for it.
       breakLog(err);
-      abort.abort(new Error("assistant chat durable publish failed"));
-      leaveAssistant();
+      cut("assistant chat durable publish failed");
     },
+  });
+
+  const place = keepPlace(runId, () => {
+    // The end is said first: whatever the assistant says about it is ignored.
+    adapter.ensureTerminal(STREAM_FAILED);
+    cut("assistant answer closed");
   });
 
   const produced = (async () => {
     adapter.start();
     try {
+      abort.signal.throwIfAborted();
       await produce(adapter.send, abort.signal, { turnId, runId });
       adapter.ensureTerminal();
     } catch (err) {
@@ -177,7 +241,7 @@ export function runAnswer({ threadId, turnId, runId, produce }: {
   })();
 
   const ended = (async () => {
-    await Promise.race([produced, left]);
+    await Promise.race([produced, cutOff]);
     // Each event has its own limit, so this has none. The first failure ends the queue.
     await adapter.drain().catch(() => {});
     // The durable per-turn content (cinatra#1037 P5.6) goes with the state, so the
@@ -189,6 +253,7 @@ export function runAnswer({ threadId, turnId, runId, produce }: {
       status: logBroke || adapter.outcome !== "completed" ? "error" : "completed",
       ...(content !== null ? { content } : {}),
     });
+    place.stop();
     if (goodEnd !== null) {
       await publishToRunLog(runId, stored ? goodEnd : streamFailed(threadId, runId)).catch(breakLog);
     }
@@ -197,5 +262,13 @@ export function runAnswer({ threadId, turnId, runId, produce }: {
     return { logComplete: !logBroke };
   })();
 
-  return { ended, abort: (reason) => abort.abort(reason) };
+  return {
+    kind: "started",
+    runId,
+    ended,
+    leave: (reason) => {
+      place.leave();
+      abort.abort(reason);
+    },
+  };
 }
