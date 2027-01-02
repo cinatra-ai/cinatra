@@ -48,6 +48,43 @@ describe("the shared renderer's shape fixes", () => {
     expect(drawn).toContain(">Here it is:</p>");
   });
 
+  it("begins the line behind a table on its own line, and keeps an empty line there", () => {
+    expect(normalizeCoreMarkdown("a | b\nc | d\ntext")).toBe("\n| a | b |\n| --- | --- |\n| c | d |\ntext");
+    expect(normalizeCoreMarkdown("a | b\nc | d\n\ntext")).toBe("\n| a | b |\n| --- | --- |\n| c | d |\n\ntext");
+    expect(renderRunWindowMarkdown("a | b\nc | d\n\nThe text.")).toMatch(/<\/table>.*<p [^>]*>The text\.<\/p>$/s);
+  });
+
+  it("gives each cell of a row longer than the header a column", () => {
+    const drawn = renderRunWindowMarkdown("a | b\nc | d | e\nf | g");
+    expect((drawn.match(/<th /g) ?? []).length).toBe(3);
+    expect(drawn).toContain(">e</td>");
+  });
+
+  it("puts one separator into a table whose rows a line without a pipe parts", () => {
+    const drawn = renderRunWindowMarkdown("a | b\nc | d\ntext\ne | f | g\nh | i");
+    expect((drawn.match(/<table/g) ?? []).length).toBe(1);
+    expect(drawn).not.toContain("---");
+    expect(drawn).toContain(">g</td>");
+  });
+
+  it("gives a row longer than the header a column in a table with its separator too", () => {
+    expect(normalizeCoreMarkdown("| a | b |\n| --- | --- |\n| c | d \\| e | f |")).toBe(
+      "| a | b |  |\n| --- | --- | --- |\n| c | d \\| e | f |",
+    );
+    const fits = "| a | b |\n| :-- | --: |\n| c | d \\| e |\n| f |";
+    expect(normalizeCoreMarkdown(fits)).toBe(fits);
+  });
+
+  it("finds the table behind a row that stands right above its header", () => {
+    const drawn = renderRunWindowMarkdown("1. | one\n   two |  |\n   | --- | --- |\n   | c | d |\n   | e |  | f");
+    expect(drawn).toContain(">f</td>");
+  });
+
+  it("leaves the rows in a fenced code block as they were written", () => {
+    const text = "```\na | b\nc | d | e\n```\n\nThe text.";
+    expect(normalizeCoreMarkdown(text)).toBe(text);
+  });
+
   it("leaves a run of lines that is not a table exactly as it was written", () => {
     // The header holds one cell once the blanks are dropped, so the block is
     // not a table and not one character of it may be rewritten.

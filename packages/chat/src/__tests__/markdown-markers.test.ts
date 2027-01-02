@@ -234,6 +234,30 @@ describe("a prepared part over several lines", () => {
   });
 });
 
+describe("the text behind a table without a separator line", () => {
+  const ROWS = [
+    ["a formula over two lines", "Name | Formula\nArea | $$a\nb$$ in metres", "in metres"],
+    ["a link label over two lines", "Name | Link\nPlan | [Autumn\nplan](/campaigns/7) in metres", "in metres"],
+    ["ordinary text on the next line", "Name | Size\nArea | 7\nin metres", "in metres"],
+    ["ordinary text behind an empty line", "Name | Size\nArea | 7\n\nin metres", "in metres"],
+  ];
+
+  // red-first-pin: the text behind a table without a separator line is there once: a formula over two lines, LF
+  // red-first-pin: the text behind a table without a separator line is there once: a formula over two lines, CR LF
+  // red-first-pin: the text behind a table without a separator line is there once: a link label over two lines, LF
+  // red-first-pin: the text behind a table without a separator line is there once: a link label over two lines, CR LF
+  // red-first-pin: the text behind a table without a separator line is there once: ordinary text behind an empty line, LF
+  // red-first-pin: the text behind a table without a separator line is there once: ordinary text behind an empty line, CR LF
+  it.each(ROWS.flatMap(([name, text, words]) => [
+    [`${name}, LF`, text, words],
+    [`${name}, CR LF`, text.replaceAll("\n", "\r\n"), words],
+  ]))("is there once: %s", (_name, text, words) => {
+    const box = draw(text);
+    expect(box.querySelectorAll("table")).toHaveLength(1);
+    expect(box.textContent?.split(words)).toHaveLength(2);
+  });
+});
+
 describe("a formula with a character that markdown reads", () => {
   // red-first-pin: a formula with a character that markdown reads is drawn with a bar in a table cell
   // red-first-pin: a formula with a character that markdown reads is drawn with a line with an equals sign
