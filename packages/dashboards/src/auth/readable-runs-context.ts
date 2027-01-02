@@ -1,7 +1,7 @@
 import "server-only";
 import type { SecurityContext } from "@cinatra-ai/sdk-dashboard";
 
-import { readUserIsPlatformAdmin } from "@/lib/better-auth-db";
+import { readUserIsPlatformAdminStrict } from "@/lib/better-auth-db";
 import { readRunIdsForDashboard } from "@/lib/dashboards/readable-run-ids";
 import { getRuntimeCubeRegistration } from "../cubes/runtime-cube-registry";
 
@@ -17,7 +17,8 @@ async function resolveReadableRunIds(ctx: SecurityContext) {
       source: "ui",
       userId: ctx.userId,
       orgId: ctx.organizationId,
-      platformRole: await readUserIsPlatformAdmin(ctx.userId) ? "platform_admin" : "member",
+      // A failed read of the role is an error, not "no administrator".
+      platformRole: await readUserIsPlatformAdminStrict(ctx.userId) ? "platform_admin" : "member",
     },
     organizationIds: ctx.accessibleOrgIds,
   });
