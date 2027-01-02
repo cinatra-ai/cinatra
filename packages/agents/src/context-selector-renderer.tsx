@@ -33,7 +33,8 @@ import { humanizeFieldName } from "./humanize-field-name";
 //   - Override/accumulate manifest mode is displayed in the header.
 //   - readableOnly is reserved for a capability-registry gate; the
 //     renderer reads the flag for a UI label only.
-//   - `resolutionMode === "override"` → radio-style single-pick.
+//   - `resolutionMode === "override"` → radio-style single-pick; the pick
+//     can be taken away when the slot needs no item (`minItems` 0).
 //     `resolutionMode === "accumulate"` → checkbox-style multi-pick
 //     bounded by `minItems` / `maxItems`.
 //
@@ -232,8 +233,10 @@ export function ContextSelectorRenderer({
     const key = refKey(ref);
     let nextSelected: ContextSelectorCandidate[];
     if (isOverride) {
-      // Single-pick: replace selection with the clicked ref.
-      nextSelected = [ref];
+      // Single-pick: replace selection with the clicked ref. A click on the
+      // picked ref takes it away, unless the slot needs an item (finalize
+      // refuses an empty answer then).
+      nextSelected = selectedKeys.has(key) && minItems === 0 ? [] : [ref];
     } else {
       const already = selectedKeys.has(key);
       if (already) {

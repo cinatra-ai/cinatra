@@ -22,6 +22,7 @@ import {
 } from "../context-selector-renderer";
 import { fieldRendererRegistry } from "../field-renderer-registry";
 import { ensureDefaultFieldRenderersRegistered } from "../register-default-renderers";
+import { withContextSelectorEnvelope } from "../hitl-gate-submit";
 
 afterEach(cleanup);
 
@@ -266,6 +267,70 @@ describe("ContextSelectorRenderer — override mode (single-pick)", () => {
     expect(onChange).toHaveBeenCalledTimes(1);
     expect(onChange.mock.calls[0][0].selectedRefs).toHaveLength(1);
     expect(onChange.mock.calls[0][0].selectedRefs[0].artifactId).toBe("art-org");
+  });
+
+  /** The card with its host's buffer; `sent` is what Continue forwards to finalize. */
+  function openOverrideCard(opened: ContextSelectorCandidate[], minItems?: number) {
+    const values: ContextSelectorValue = {
+      candidates: [CANDIDATE_USER],
+      selectedRefs: opened,
+      slotMeta: {
+        slotId: "offeringContext",
+        resolutionMode: "override",
+        selectionMode: "interactive",
+        minItems,
+        acceptedArtifactExtensions: ["@example/buyer-profile-artifact"],
+      },
+    };
+    let buffered: Record<string, unknown> = {};
+    function Host() {
+      const [buffer, setBuffer] = React.useState<Record<string, unknown>>({});
+      buffered = buffer;
+      return (
+        <ContextSelectorRenderer
+          fieldName="offeringContext"
+          schema={{} as never}
+          value={{ ...values, ...buffer }}
+          onChange={(next) => setBuffer((b) => ({ ...b, ...(next as object) }))}
+          context={{ connectedApps: [] }}
+        />
+      );
+    }
+    render(<Host />);
+    const box = () => screen.getByRole("checkbox");
+    return {
+      click: () => fireEvent.click(box()),
+      isTicked: () => box().getAttribute("aria-checked") === "true",
+      sent: () =>
+        JSON.parse(
+          withContextSelectorEnvelope("@example/context-agent:context-selector", values, buffered)
+            .userResponse as string,
+        ).selectedRefs,
+    };
+  }
+
+  it("a second click takes the tick away, and Continue then sends no item", () => {
+    const card = openOverrideCard([]);
+    card.click();
+    expect(card.isTicked()).toBe(true);
+    card.click();
+    expect(card.isTicked(), "the tick is gone").toBe(false);
+    expect(card.sent()).toEqual([]);
+  });
+
+  it("an item that is ticked when the card opens can be taken away", () => {
+    const card = openOverrideCard([CANDIDATE_USER]);
+    expect(card.sent(), "untouched, the item is sent").toHaveLength(1);
+    card.click();
+    expect(card.isTicked(), "the tick is gone").toBe(false);
+    expect(card.sent()).toEqual([]);
+  });
+
+  it("keeps the tick when the slot needs an item", () => {
+    const card = openOverrideCard([CANDIDATE_USER], 1);
+    card.click();
+    expect(card.isTicked()).toBe(true);
+    expect(card.sent()).toHaveLength(1);
   });
 
   it("header shows 'Pick one (override)'", () => {

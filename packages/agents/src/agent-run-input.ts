@@ -47,7 +47,7 @@ export function statedTimeRefusal(
 
 /**
  * The refusal of chosen context items this caller cannot pass (cinatra#7756), or null.
- * The context card shows them ticked to a person, who can change them, so a person
+ * The context card shows them ticked to a person, who confirms them there, so a person
  * has to be present. Each run of a repeating schedule is started by the schedule.
  */
 export function contextItemsRefusal(
@@ -56,7 +56,7 @@ export function contextItemsRefusal(
 ): { error: string } | null {
   if (!contextItems?.length) return null;
   if (!personPresent) {
-    return { error: "`contextItems` needs a person who can change them on the context card, and none is present. Nothing was started." };
+    return { error: "`contextItems` needs a person who confirms them on the context card, and none is present. Nothing was started." };
   }
   return schedule?.kind === "recurring"
     ? { error: "The runs of a repeating schedule take no `contextItems`. Nothing was started." }
