@@ -18,6 +18,7 @@ import {
   DependencyPlanError,
   type DependencyPlanDeps,
   type MemberSummary,
+  type RowOwnership,
 } from "@/lib/extension-dependency-plan";
 import type { ExtensionDependency, InstalledExtension } from "@cinatra-ai/extensions/canonical-types";
 import { parseManifestDependencyEdges } from "@cinatra-ai/extensions/manifest-dependencies";
@@ -205,7 +206,7 @@ describe("classifyInstalledVersionConflict — dedupe-upward eligibility (#1039)
 });
 
 // The planner-level integration: the same evidence lands in the refusal.
-type Pkg = { version: string; kind?: "connector"; dependencies?: ExtensionDependency[] };
+type Pkg = { version: string; kind?: string; dependencies?: ExtensionDependency[] };
 function makeDeps(
   registry: Record<string, Pkg>,
   installed: InstalledExtension[],
@@ -481,6 +482,31 @@ describe("planDependencyInstall — INSTALLED_VERSION_CONFLICT carries dedupe ev
       .then(({ alreadyInstalled, action, updateAt }) => (alreadyInstalled ? "is there" : { action, updateAt }))
       .catch((error: DependencyPlanError) => error.code);
     expect(result).toEqual(end);
+  });
+
+  // An install at the platform would find the bundled row there and count it as done.
+  const org = { ownerLevel: "organization", ownerId: "org-1", organizationId: "org-1" };
+  const workspace = { ownerLevel: "workspace", ownerId: "__platform__", organizationId: null };
+  it.each([
+    { kind: "artifact", root: beside, orgId: "org-1", place: workspace },
+    { kind: "artifact", root: workspace, orgId: "org-1", place: workspace },
+    { kind: "artifact", root: org, orgId: "org-1", place: org },
+    { kind: "agent", root: beside, orgId: "org-1", place: org },
+    { kind: "artifact", root: beside, orgId: null, place: beside },
+    { kind: "agent", root: beside, orgId: null, place: beside },
+  ])("#9267: $kind beside its bundled row, root at the $root.ownerLevel, organization $orgId: at the $place.ownerLevel", async ({ kind, root, orgId, place }) => {
+    const deps = makeDeps(
+      {
+        [ROOT]: { version: "1.0.0", dependencies: [edge(D, { versionConstraint: { kind: "semver-range", range: "^0.3.0" } })] },
+        [D]: { version: "0.3.0", kind },
+      },
+      [{ ...row(D, "0.2.1"), ...beside, kind, version: "0.2.1", source: { type: "bundled", packageName: D, version: "0.2.1" } }] as unknown as InstalledExtension[],
+    );
+    const plan = await planDependencyInstall(
+      { root: { packageName: ROOT, version: "1.0.0" }, orgId, closure: null, rowOwnership: root as RowOwnership },
+      deps,
+    );
+    expect(plan.ordered.find((m) => m.packageName === D)).toMatchObject({ action: "install", alreadyInstalled: false, rowOwnership: place });
   });
 
   it("org-scoped install conflicting with a PLATFORM row evaluates dependents at the PLATFORM scope (scope-fallback regression)", async () => {

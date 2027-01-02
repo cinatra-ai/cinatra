@@ -45,6 +45,8 @@ const schema = "update_" + randomUUID().replaceAll("-", "");
 if (hasDb) process.env.SUPABASE_SCHEMA = schema;
 
 const WORKSPACE = { ownerLevel: "workspace", ownerId: "__platform__", organizationId: null } as const;
+// Where an installation without an organization puts an extension. It reaches everyone too.
+const PLATFORM = { ownerLevel: "platform", ownerId: null, organizationId: null } as const;
 const organization = (id: string) => ({ ownerLevel: "organization", ownerId: id, organizationId: id }) as const;
 const LIST = "to /configuration/extensions/installations";
 const FROM = [
@@ -162,7 +164,7 @@ describe.skipIf(!hasDb)("one press of Update", () => {
   }
 
   /** Installs 0.4.2 at a place; 0.5.0 is then there to update to. */
-  async function installed(name: string, place: typeof WORKSPACE | ReturnType<typeof organization>) {
+  async function installed(name: string, place: typeof WORKSPACE | typeof PLATFORM | ReturnType<typeof organization>) {
     const ref = await publish(name, "0.4.2");
     const { extensionRegistry } = await import("@/lib/extensions");
     const actor = { actorType: "human", source: "ui", userId: "user-update" } as Actor;
@@ -266,13 +268,14 @@ describe.skipIf(!hasDb)("one press of Update", () => {
   // An agent stands at the organization of the person who installs it, never silently for everyone.
   it.each([
     { state: "is not there yet", at: undefined, needed: "1.0.0", then: organization(ORG) },
+    { state: "is not there yet, and the extension stands at the platform", root: PLATFORM, at: undefined, needed: "1.0.0", then: organization(ORG) },
     { state: "stands there already", at: organization(ORG), needed: "1.0.0", then: organization(ORG) },
     { state: "stands there with an older version", at: organization(ORG), needed: "2.0.0", then: organization(ORG) },
     { state: "stands for the whole workspace with an older version", at: WORKSPACE, needed: "2.0.0", then: WORKSPACE },
-  ])("finds or installs an agent that the new version needs at the own organization: it $state", async ({ at, needed, then }) => {
-    const name = `@x9267/with-agent-${at?.ownerLevel}-${needed[0]}`;
+  ])("finds or installs an agent that the new version needs at the own organization: it $state", async ({ root = WORKSPACE, at, needed, then }) => {
+    const name = `@x9267/with-agent-${root.ownerLevel}-${at?.ownerLevel}-${needed[0]}`;
     const agent = `${name}-helper`;
-    await installed(name, WORKSPACE);
+    await installed(name, root);
     const ref = await publish(agent, "1.0.0", [], "agent");
     if (at) {
       const { extensionRegistry } = await import("@/lib/extensions");
@@ -282,17 +285,22 @@ describe.skipIf(!hasDb)("one press of Update", () => {
     if (needed !== "1.0.0") await publish(agent, needed, [], "agent");
     await publish(name, "0.5.0", [agent], "artifact", needed);
     expect(await press(name, "settings")).toBeUndefined();
-    expect(await rows(name)).toEqual([expect.objectContaining({ level: "workspace", version: "0.5.0" })]);
+    expect(await rows(name)).toEqual([expect.objectContaining({ level: root.ownerLevel, version: "0.5.0" })]);
     expect(await rows(agent)).toEqual([
       expect.objectContaining({ ...before[0], org: then.organizationId, level: then.ownerLevel, status: "active", version: needed }),
     ]);
   });
 
   // As each installation for the whole workspace: what an organization had for itself is archived.
-  it.each(["archived", "live"])("installs beside a bundled row that is too old, with an $0 row of an organization, and updates its own row the next time", async (state) => {
-    const name = `@x9267/with-bundled-${state}`;
+  // The bundled row stands at the platform, so nothing is installed there, also for an extension that stands there.
+  it.each([
+    { root: WORKSPACE, state: "archived" },
+    { root: WORKSPACE, state: "live" },
+    { root: PLATFORM, state: "live" },
+  ])("installs for an extension at the $root.ownerLevel beside a bundled row that is too old, with the $state row of an organization, and updates its own row the next time", async ({ root, state }) => {
+    const name = `@x9267/with-bundled-${root.ownerLevel}-${state}`;
     const extra = `${name}-extra`;
-    await installed(name, WORKSPACE);
+    await installed(name, root);
     const image = await bundled(extra);
     const [, own] = await installed(extra, organization(ORG));
     if (state === "archived") await archive(own!.id);

@@ -146,6 +146,16 @@ describe("cinatra#2696 — resolveMemberRowOwnership (the rule, in isolation)", 
     ).toEqual(defaultRowOwnership("org-1"));
   });
 
+  it.each([
+    ["artifact", "org-1", defaultRowOwnership(null)],
+    ["agent", "org-1", defaultRowOwnership("org-1")],
+    [null, "org-1", defaultRowOwnership("org-1")],
+    ["artifact", null, defaultRowOwnership(null)],
+    ["agent", null, defaultRowOwnership(null)],
+  ])("#9267: platform root, a dependency of kind %s, installer's organization %s", (memberKind, installerOrgId, place) => {
+    expect(resolveMemberRowOwnership({ root: defaultRowOwnership(null), isRoot: false, memberKind, installerOrgId })).toEqual(place);
+  });
+
   it("the ROOT always keeps its own tuple, whatever its kind", () => {
     expect(
       resolveMemberRowOwnership({
