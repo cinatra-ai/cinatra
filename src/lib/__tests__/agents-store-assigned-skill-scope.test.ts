@@ -634,7 +634,6 @@ describe("an assigned skill that cannot be delivered, in the check of a choice",
     expect(await read(true)).toEqual({ ids: [], refused: [] });
   });
 
-  // red-first-pin: rejects when the state of its package cannot be read
   it("rejects when the state of its package cannot be read", async () => {
     refusedAs("lifecycle-read-failed");
     await expect(read(true)).rejects.toThrow("could not be read");
