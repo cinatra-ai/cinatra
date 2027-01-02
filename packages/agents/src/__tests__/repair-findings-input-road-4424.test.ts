@@ -66,9 +66,10 @@ const DECLARED = { repairCapable: true, repairFindingsInput: { input: "instructi
 // it still declares DECLARED.
 // cinatra#7458 moved the Drupal pin to the commit whose edit card shows the reviewed page; its lifecycle block is unchanged.
 // cinatra#7458 moved the WordPress pin to the commit whose write step shows its publish card; its lifecycle block is unchanged.
+// cinatra#7511 moved the WordPress pin to the commit that adds its run scenario; its package.json is unchanged.
 const CMS_AGENTS = [
   { packageName: "@cinatra-ai/drupal-agent", dir: "drupal-agent", sha: "dcc3074b37d4e9f4bd3d3fd93034ef12dbfd8172" },
-  { packageName: "@cinatra-ai/wordpress-agent", dir: "wordpress-agent", sha: "9adddf1d4c6a0f0622ca09dea29f94405a3f16c7" },
+  { packageName: "@cinatra-ai/wordpress-agent", dir: "wordpress-agent", sha: "14028d6f5ec2e642ea46407ade3668966590334b" },
 ] as const;
 
 function devLock(): LockEntry[] {

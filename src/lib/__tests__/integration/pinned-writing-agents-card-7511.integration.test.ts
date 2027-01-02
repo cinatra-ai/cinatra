@@ -1170,13 +1170,13 @@ it.skipIf(!enabled)("each pinned writer delivers nothing on Do not allow and the
     .toEqual([null, [true, false], [true, true], [false, true]]);
   const builtins: Set<string> = readBuiltinToolKinds(REPO_ROOT);
   const failures: string[] = [];
-  let found = 0;
+  const writing: string[] = [];
   for (const { name, flow, pkg } of agents) {
     const { tools: named }: { tools: Call[] } = namedIn(flow);
     failures.push(...unidentified(flow).map(problem => `${name} ${problem}`));
     const reasons = writerReasons(flow, pkg, named, recorded);
     if (!reasons.length) continue;
-    found++;
+    writing.push(name);
     console.info(name, reasons.join(", "));
     try {
       const publishing = collectPublishingSteps(flow);
@@ -1213,7 +1213,18 @@ it.skipIf(!enabled)("each pinned writer delivers nothing on Do not allow and the
       failures.push(`${name} — ${String(error)}`);
     }
   }
-  if (!notRead.length) expect(found, "No pinned writers found").toBeGreaterThan(0);
+  if (!notRead.length) expect(writing.length, "No pinned writers found").toBeGreaterThan(0);
   for (const gap of KNOWN_GAPS) console.info("Known gap", gap.pack, gap.issue, gap.reason);
+  // Stage B: the tests of the flow runtime run the whole flow of each pack that carries a made-up run
+  // (docker/wayflow/tests/run_scenario.py). Which agents write is known here, so the writers without one are named
+  // here. One that has none yet does not fail; no writer with one does.
+  const { pinnedPacks, readPinnedPack } = await import("../../../../scripts/audit/lib/assert-extensions-cloned.mjs");
+  const pins = new Map(pinnedPacks(REPO_ROOT).map(pin => [pin.name, pin]));
+  const without = writing.filter(name =>
+    !readPinnedPack(REPO_ROOT, pins.get(name)!).files.includes("test/run-scenario.json"));
+  console.info("Writers without a run scenario:", without.join(", ") || "none");
   expect(judgeGaps(failures, KNOWN_GAPS, agents.map(agent => agent.name), notRead)).toEqual([]);
+  if (!notRead.length) {
+    expect(writing.length - without.length, "no pinned writer carries a run scenario").toBeGreaterThan(0);
+  }
 }, 300_000);
