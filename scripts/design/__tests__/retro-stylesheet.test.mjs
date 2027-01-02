@@ -425,6 +425,8 @@ describe("the retro stylesheet", () => {
     for (const [, name, value] of lanes) expect(value, `--${name} holds without the retro pack`).toContain("* var(--retro-label-scale, 0)");
     expect(theme).toMatch(/text-transform:\s*var\(--retro-label-case, none\)/);
     expect(theme).toMatch(/font-family:\s*var\(--retro-label-font, var\(--font-sans\)\)/);
+    expect(theme).toMatch(/font-weight:\s*calc\(500 \+ \(--value\(integer\) - 500\) \* var\(--retro-label-scale, 0\)\)/);
+    expect(theme).toMatch(/letter-spacing:\s*calc\(--value\(--tracking-\*\) \* var\(--retro-label-scale, 0\)\)/);
     const pack = LAYERS.flatMap((layer) => rules(layer.body)).find(isPack).declarations;
     for (const value of ["--retro-label-scale: 1;", "--retro-label-case: uppercase;", "--retro-label-font: var(--font-mono);"]) expect(pack).toContain(value);
   });
