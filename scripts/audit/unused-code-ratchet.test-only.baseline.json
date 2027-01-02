@@ -1962,16 +1962,6 @@
     ],
     [
       "exports",
-      "src/lib/artifacts/run-artifact-materializer.ts",
-      "__resetRunPackageBindingsCacheForTests"
-    ],
-    [
-      "exports",
-      "src/lib/artifacts/run-artifact-materializer.ts",
-      "materializeFanoutMessageRevision"
-    ],
-    [
-      "exports",
       "src/lib/artifacts/run-context-selections-store.ts",
       "writeRunContextSelection"
     ],
