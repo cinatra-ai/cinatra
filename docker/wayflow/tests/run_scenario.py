@@ -35,6 +35,7 @@ stop that is not a JSON object.
 from __future__ import annotations
 
 import json
+import math
 import re
 import shutil
 import warnings
@@ -90,6 +91,13 @@ def _exact(value: Any) -> str:
     return json.dumps(value, sort_keys=True)
 
 
+def _refuse_inexact(token: str) -> None:
+    """As the host's ``assertExactNumbers``: JavaScript would send such a whole number as another one."""
+    number = float(token)
+    if not math.isfinite(number) or (number.is_integer() and abs(number) > 2**53 - 1):
+        raise _Unread
+
+
 def _made(written: Any, sent: Any, values: Dict[str, Any]) -> bool:
     """Whether ``sent`` is what the written form makes of ``values``."""
     if isinstance(written, list):
@@ -115,6 +123,7 @@ def _made(written: Any, sent: Any, values: Dict[str, Any]) -> bool:
             missing.append(name)
             return ""
         value = values[name]
+        json.loads(json.dumps(value), parse_int=_refuse_inexact, parse_float=_refuse_inexact, parse_constant=_refuse_inexact)
         if match.group(2) is not None:
             forms.add("json")
             return json.dumps(value)
