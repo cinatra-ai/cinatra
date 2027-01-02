@@ -88,8 +88,10 @@ describe("§V — narrow column + §II detail header (nothing top-right)", () =>
     expect(VIEW).toContain('<div className="flex items-center gap-4.5">');
     expect(VIEW).not.toContain('flex items-start gap-4.5');
   });
-  it("separates the header with the double-etched rule", () => {
-    expect(VIEW).toContain("border-y border-line-strong");
+  it("leaves the line under the header to the part of the page headers", () => {
+    const head = VIEW.slice(VIEW.indexOf('data-slot="extension-settings-name"'), VIEW.indexOf('data-slot="settings-permissions"'));
+    expect(head.match(/<PageHeaderRule\b/g)).toHaveLength(1);
+    expect(head).not.toMatch(/\bborder-(?:y|t|b)\b|<Separator\b|<hr\b/);
   });
 });
 

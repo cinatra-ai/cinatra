@@ -26,9 +26,9 @@ interface PageHeaderProps {
    */
   tone?: PageHeaderTone;
   /**
-   * Render an etched paired-line section divider beneath the header. Default
-   * ON — every page chrome carries the section rule. Pass `divider={false}`
-   * to opt a specific surface out.
+   * The line beneath the header in the retro theme. Default ON there; pass
+   * `divider={false}` where a toolbar or a tab row draws its own. The default
+   * theme has no line under the title of a page.
    */
   divider?: boolean;
   className?: string;
@@ -69,9 +69,8 @@ export const pageTitleVariants = cva(
  * theme: sans 600, upright; retro theme: Archivo italic 800, from retro.css)
  * end-to-end so consumer pages never roll their own. Use the `tone` prop to opt into the brand-mustard treatment on top-level pages.
  *
- * The divider is the `.divider-etched` utility class shipped by
- * `@cinatra-ai/design/utilities.css`. Consumers must import that stylesheet
- * for the divider to render.
+ * The line of the retro theme is the utility class `.divider-etched` of the
+ * design package, and `retro.css` shows it.
  */
 export function PageHeader({
   title,
@@ -123,7 +122,7 @@ export function PageHeader({
         )}
       </div>
       {divider && (
-        <div className="mt-6">
+        <div data-slot="page-header-rule" className="mt-6 hidden">
           <hr className="divider-etched" />
         </div>
       )}

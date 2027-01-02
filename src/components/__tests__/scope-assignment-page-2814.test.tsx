@@ -217,7 +217,7 @@ describe("the assignment header and tab strip share one rule (cinatra#3935)", ()
     expect(tabRow.querySelectorAll(majorRule)).toHaveLength(1);
   });
 
-  it("the assistant keeps its header rule and has no tab strip", () => {
+  it("the assistant has the one line of a page header and no tab strip", () => {
     const scope = { kind: "personal" as const };
     render(<ScopeAssignmentPage model={model({
       surface: "assistant",
@@ -231,7 +231,7 @@ describe("the assignment header and tab strip share one rule (cinatra#3935)", ()
     expect(within(page).queryAllByRole("tab")).toHaveLength(0);
     const rules = page.querySelectorAll(majorRule);
     expect(rules).toHaveLength(1);
-    expect(rules[0]!.parentElement).toBe(page);
+    expect(rules[0]!.parentElement!.getAttribute("data-slot")).toBe("page-header-rule");
   });
 });
 

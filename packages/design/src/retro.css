@@ -2353,6 +2353,12 @@
   font-family: var(--font-display);
 }
 
+/* Page header: the line under the title of a page. The default theme has none:
+   there the utility `hidden` holds. */
+[data-theme="retro"] [data-slot="page-header-rule"] {
+  display: block;
+}
+
 /* Outline button (a button or an asChild link), light mode: a white ground
    in place of the page ground (cinatra#5927). */
 :is(:where([data-theme="retro"]) [data-mode="light"], :where(:root[data-theme="retro"]:not([data-mode="dark"]))) .bg-background[data-slot="button"],

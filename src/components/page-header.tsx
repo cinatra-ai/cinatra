@@ -76,10 +76,9 @@ interface PageHeaderProps {
    */
   align?: "start" | "center";
   /**
-   * Render an etched paired-line `<Separator data-major>` beneath the header
-   * block as a section-rule divider. Default ON (owner directive
-   * 2026-05-20 — every page chrome carries the section rule beneath its
-   * PageHeader); pass `divider={false}` to opt a specific surface out.
+   * The line beneath the header in the retro theme. Default ON there; pass
+   * `divider={false}` where a toolbar or a tab row draws its own. The default
+   * theme has no line under the title of a page.
    */
   divider?: boolean;
   className?: string;
