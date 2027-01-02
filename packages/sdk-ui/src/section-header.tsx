@@ -7,7 +7,7 @@ import { cn } from "./lib/utils";
  *
  * The small contextual label that sits above a section title (and, in the
  * design spec, above sidebar groups, table headers, and card toplines).
- * The theme decides on its look (`label-*` in `@cinatra-ai/design/theme.css`):
+ * The theme decides on its look (`label-*` in the theme's style sheet):
  * sans, weight 500, muted, as it is written and with no tracking in the
  * default theme; mono, weight 600, capitals and wide tracking in the retro
  * pack. Sizes and tracking come from the type-scale tokens, so the treatment
