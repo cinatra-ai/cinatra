@@ -91,8 +91,8 @@ function bodyFor(run: Run, contact: Contact): { tool: string; agent_run_id: stri
 
 async function seedRun(): Promise<Run> {
   const run = { id: `run-${randomUUID()}`, ctx: `ctx-${randomUUID()}`, attempt: randomUUID() };
-  await admin.query(`INSERT INTO ${S}."agent_runs" (id, template_id, org_id, status, input_params, run_by, execution_attempt_id, a2a_context_id, execution_deadline_at)
-    VALUES ($1, 'tpl-6464', $2, 'running', '{}', $3, $4, $5, now() + interval '1 hour')`, [run.id, ORG, USER, run.attempt, run.ctx]);
+  await admin.query(`INSERT INTO ${S}."agent_runs" (id, template_id, org_id, status, input_params, run_by, execution_attempt_id, a2a_context_id, execution_deadline_at, obo_ceiling)
+    VALUES ($1, 'tpl-6464', $2, 'running', '{}', $3, $4, $5, now() + interval '1 hour', $6)`, [run.id, ORG, USER, run.attempt, run.ctx, JSON.stringify([{ tier: "user", id: USER }, { tier: "organization", id: ORG }])]);
   await serde.bindRunStepToolPolicy({ orgId: ORG, runId: run.id, executionAttemptId: run.attempt,
     authority: { orgId: ORG, can: () => true } as never,
     policy: serde.createRunStepToolPolicy({ contextId: run.ctx, rawSource: FLOW }) });

@@ -5,7 +5,7 @@
     "letters": 77,
     "corner": 37,
     "shadow": 9,
-    "frame": 232,
+    "frame": 231,
     "round": 34,
     "restyle": 584
   },
@@ -437,7 +437,6 @@
     },
     "packages/sdk-ui/src/prompt-field.tsx": {
       "size": 1,
-      "frame": 1,
       "restyle": 3
     },
     "packages/sdk-ui/src/section-header.tsx": {

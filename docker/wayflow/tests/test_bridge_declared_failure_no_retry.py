@@ -1917,3 +1917,40 @@ def test_only_the_approved_revision_reaches_the_read(bridge: _CountingBridge, mo
         "input": {"objectType": VELLITH_NOTE, "artifactId": "vellith-note-a",
                   "representationRevisionId": "vellith-rev-a2"},
     }
+
+
+# ---------------------------------------------------------------------------
+# cinatra#6310 — a call to the host's A2A proxy names the calling task beside
+# the bridge token, so that the proxy finds the calling run. Nothing else does.
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize(
+    ("url", "context_id", "bridge_token", "sent_context_id"),
+    [
+        (APP_BASE_URL + "/api/a2a/agents/fixture-vendor/child-agent", "ctx-6310", BRIDGE_TOKEN, "ctx-6310"),
+        (APP_BASE_URL + "/api/a2a/agents/fixture-vendor/child-agent", "", BRIDGE_TOKEN, None),
+        (APP_BASE_URL + "/api/oas-lint/scan-all", "ctx-6310", BRIDGE_TOKEN, None),
+        (OTHER_BASE_URL + "/api/a2a/agents/fixture-vendor/child-agent", "ctx-6310", None, None),
+    ],
+)
+def test_only_a_call_to_the_a2a_proxy_names_the_calling_task(
+    monkeypatch: pytest.MonkeyPatch, bridge: _CountingBridge,
+    url: str, context_id: str, bridge_token: Optional[str], sent_context_id: Optional[str],
+) -> None:
+    import agent_loader
+
+    _patch_both(monkeypatch)
+
+    async def call() -> None:
+        async with httpx.AsyncClient() as client:
+            await client.post(url, json={})
+
+    mark = agent_loader._WAYFLOW_CONTEXT_ID.set(context_id)
+    try:
+        asyncio.run(call())
+    finally:
+        agent_loader._WAYFLOW_CONTEXT_ID.reset(mark)
+
+    [sent] = bridge.requests
+    assert sent.headers.get("X-Cinatra-Bridge-Token") == bridge_token
+    assert sent.headers.get("X-Cinatra-A2A-Context-Id") == sent_context_id

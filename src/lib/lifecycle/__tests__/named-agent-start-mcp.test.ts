@@ -270,6 +270,14 @@ describe("GATES 4 AND 5 — the agent the person may start, on the one road", ()
     expect(args).toEqual({ packageName: AGENT, inputParams: '{"topic":"acme"}' });
   });
 
+  it("passes a stated time on, and says that it is not confirmed -7454", async () => {
+    const invoke = vi.fn(async () => ({ runId: "run_1", status: "queued", scheduleConfirmed: false }));
+    const schedule = { kind: "scheduled", runAt: "2099-01-01T10:00", timezone: "UTC" };
+    const answer = await handleNamedAgentStart({ packageName: AGENT, schedule }, { ...ok(), ...withActor(), invoke });
+    expect(invoke).toHaveBeenCalledWith(expect.anything(), { packageName: AGENT, inputParams: "{}", schedule });
+    expect(JSON.stringify(answer)).toContain("scheduleConfirmed");
+  });
+
   it("absent inputs degrade to `{}` — the run's own setup screen asks for the rest", async () => {
     const invoke = vi.fn(async () => ({ runId: "run_1", status: "queued" }));
     await handleNamedAgentStart({ packageName: AGENT }, { ...ok(), ...withActor(), invoke });

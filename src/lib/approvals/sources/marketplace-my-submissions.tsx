@@ -15,16 +15,16 @@ import {
   MARKETPLACE_MY_SUBMISSIONS_SOURCE_ID,
   MARKETPLACE_SUBMISSIONS_SELF_HREF,
   guardedFetch,
-  hasInstanceToken,
-  resolveInstanceToken,
+  hasSubmissionsToken,
+  resolveSubmissionsToken,
 } from "./marketplace-shared";
 import type { ApprovalAction, ApprovalRow, ApprovalSource } from "./types";
 
 // ---------------------------------------------------------------------------
 // Marketplace source #3 — MY extension submissions ("Your requests" only).
 //
-// The instance's own submitted tarballs awaiting moderator review. Credential:
-// `MARKETPLACE_INSTANCE_TOKEN` (mirrors the my-submissions page). The only
+// The instance's own submitted tarballs awaiting moderator review. Credential of
+// the list: `resolveSubmissionsToken` (mirrors the my-submissions page). The only
 // mutation is Withdraw on a still-pending row; approve/reject live on the
 // moderation source. Labeled as this instance's requests — these await OTHERS.
 // ---------------------------------------------------------------------------
@@ -66,7 +66,7 @@ export const marketplaceMySubmissionsSource: ApprovalSource = {
 
   viewAllHref: (dir) => (dir === "mine" ? MARKETPLACE_SUBMISSIONS_SELF_HREF : undefined),
 
-  sectionConfigured: () => hasInstanceToken(),
+  sectionConfigured: () => hasSubmissionsToken(),
 
   async fetchInbox() {
     // "Your requests"-only source; moderation is the submission-moderation source.
@@ -74,7 +74,7 @@ export const marketplaceMySubmissionsSource: ApprovalSource = {
   },
 
   async fetchMine(viewer) {
-    return guardedFetch(viewer, resolveInstanceToken(), WITHDRAW_ACTIONS, async (token) => {
+    return guardedFetch(viewer, resolveSubmissionsToken(), WITHDRAW_ACTIONS, async (token) => {
       const client = createHttpMarketplaceMcpClient({ token });
       const out = await client.extensionSubmissionListSelf();
       // Pending-only (E5 #1555): the unified feed surfaces a submission only

@@ -46,6 +46,9 @@ import { WIDGET_CHAT_RESUME_TOKEN_HEADER } from "@/lib/widget-chat-resume-token"
 // ---------------------------------------------------------------------------
 
 const KEEPALIVE_MS = 15_000;
+/** Names the run on the response, for a page whose stream closes before its first event
+ *  (cinatra#7964). `packages/chat/src/ag-ui-chat-client.ts` reads the same literal. */
+const RUN_ID_HEADER = "X-Cinatra-Run-Id";
 
 /** ChatStreamSink-shaped producer: drives the assistant turn, emitting bespoke
  *  sink events (`text` / `thinking_*` / `tool_*` / `citations` / `error` /
@@ -501,6 +504,7 @@ export async function streamAgUiChatTurn(params: {
     "Cache-Control": "no-cache, no-transform",
     Connection: "keep-alive",
     "X-Accel-Buffering": "no",
+    [RUN_ID_HEADER]: runId,
   };
   if (resumeToken) {
     responseHeaders[WIDGET_CHAT_RESUME_TOKEN_HEADER] = resumeToken;

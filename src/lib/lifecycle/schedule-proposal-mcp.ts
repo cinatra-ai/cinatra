@@ -34,8 +34,10 @@ import "server-only";
 // that denylist or an override entry, both of which would weaken the very
 // backstop that makes "the AI cannot arm a schedule" structural.
 //
-// GENERIC REFUSAL, ALWAYS. Every denial — no principal, a template out of
-// reach, a schedule the form could not have produced, a past date, a missing
+// GENERIC REFUSAL. One answer is not a denial: for an agent that still needs an
+// input, and only to a person who may start it, the tool names the open fields
+// and the start tool (cinatra#7454). Every denial — no principal, a template out
+// of reach, a schedule the form could not have produced, a past date, a missing
 // signing key — returns the ONE fixed `LIFECYCLE_REFUSAL_RESULT` sentence. The
 // result persists in `assistant_turns.content` and is re-fed to the model, so a
 // refusal that named what was refused would be a durable enumeration oracle.
@@ -57,6 +59,7 @@ import {
 // everything it can reach lands on five locked dev-perf route graphs. The
 // confirm transaction and the install outbox are unreachable from a proposal
 // and must stay unreachable from here; the route-graph ratchet measures it.
+import { proposedScheduleSchema } from "@cinatra-ai/agent-ui-protocol/renderable-views/trigger-schedule-proposal-view";
 import { proposeTriggerSchedule } from "@cinatra-ai/agents/trigger-schedule-propose";
 
 type McpToolResult = {
@@ -91,6 +94,7 @@ export type ScheduleProposalRefusalStage =
   | "unknown_agent"
   | "cross_org"
   | "assistant_refused"
+  | "needs_inputs"
   | "past_time"
   | "mint_failed"
   | "envelope_refused"
@@ -109,54 +113,6 @@ function refusal(
     structuredContent: { result: sentence },
   };
 }
-
-/**
- * The tool's input — §VI's three option rows, in the builder's vocabulary.
- *
- * There is NO `cronExpression` field, by design: §VI states "There is no raw
- * cron field: the builder's selections are what the reader sees and confirms."
- * Accepting a cron would let the model propose a schedule the reader cannot see
- * expressed the way they would have built it, and would put a second
- * selections→cron translation in the system.
- */
-const scheduleSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("immediate") }).strict(),
-  z
-    .object({
-      kind: z.literal("scheduled"),
-      runAt: z
-        .string()
-        .regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/)
-        .describe(
-          "Local wall-clock date/time in `timezone`, e.g. '2026-07-14T09:00'. NOT UTC and NOT an ISO offset.",
-        ),
-      timezone: z.string().min(1).max(64).describe("IANA timezone, e.g. 'Europe/Berlin'."),
-    })
-    .strict(),
-  z
-    .object({
-      kind: z.literal("recurring"),
-      timezone: z.string().min(1).max(64).describe("IANA timezone, e.g. 'Europe/Berlin'."),
-      selection: z
-        .object({
-          frequency: z.enum(["daily", "weekly", "monthly", "quarterly", "yearly"]),
-          interval: z.number().int().min(1).max(52).describe("Repeat every N periods."),
-          weekdays: z
-            .array(z.number().int().min(0).max(6))
-            .describe("For weekly: 0=Sunday … 6=Saturday. Weekdays Mon–Fri is [1,2,3,4,5]."),
-          dayOfMonth: z.number().int().min(1).max(31),
-          monthlyMode: z.enum(["date", "weekday"]),
-          nthWeek: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)]),
-          monthlyWeekday: z.number().int().min(0).max(6),
-          quarterAnchor: z.enum(["start", "end"]),
-          yearlyMonth: z.number().int().min(1).max(12),
-          hour: z.number().int().min(0).max(23),
-          minute: z.number().int().min(0).max(59),
-        })
-        .strict(),
-    })
-    .strict(),
-]);
 
 /**
  * THE AGENT ARGUMENT, IN BOTH THE SHAPES A CONVERSATION HAS (cinatra#3052).
@@ -189,7 +145,8 @@ const inputSchema = z
       .describe(
         "The agent to schedule, by its canonical scoped package name (it looks like '@cinatra-ai/<slug>'). Prefer this — it is the name the person says.",
       ),
-    schedule: scheduleSchema,
+    // No cron field: §VI shows and confirms the selections of the form only.
+    schedule: proposedScheduleSchema,
   })
   .strict();
 
@@ -219,7 +176,7 @@ export const SCHEDULE_PROPOSAL_TOOL_META = {
   description:
     "PROPOSE a schedule for an agent and show it in the conversation as its scheduling card. " +
     SCHEDULE_PROPOSAL_SAY_NOTHING_OVER_THE_CARD +
-    " Name the agent the way the person did — pass `packageName` (the canonical scoped form looks like '@cinatra-ai/<slug>'), or `templateId` when a prior tool result returned one; pass exactly one. Creates NOTHING: no run, no schedule, no server record — the card asks the person to Confirm or Adjust, and only their Confirm arms anything. Use it whenever the person asks for an agent to run later or on a repeating schedule. Give the schedule the way the scheduling form expresses it (immediate / a local date-time / a recurrence), never as a cron expression. Answers a fixed 'not available to you' when the proposal cannot be made, or a sentence about this assistant when it cannot run that agent; pass that sentence on as it is written.",
+    " Name the agent the way the person did — pass `packageName` (the canonical scoped form looks like '@cinatra-ai/<slug>'), or `templateId` when a prior tool result returned one; pass exactly one. Creates NOTHING: no run, no schedule, no server record — the card asks the person to Confirm or Adjust, and only their Confirm arms anything. Use it when the person asks for an agent that needs no answer from them to run later or on a repeating schedule. An agent that needs an answer is started instead, with the inputs they gave and the time in `schedule`; the result of this tool names the fields and the start tool. Give the schedule the way the scheduling form expresses it (immediate / a local date-time / a recurrence), never as a cron expression. Answers a fixed 'not available to you' when the proposal cannot be made, or a sentence about this assistant when it cannot run that agent; pass that sentence on as it is written.",
   inputSchema,
 } as const;
 
@@ -283,6 +240,24 @@ export async function handleScheduleProposalRender(
       orgId: proposer.orgId,
       schedule: parsed.data.schedule,
     });
+    if (!proposed.ok && proposed.reason === "needs_inputs") {
+      // Facts for the assistant, no words for the person (cinatra#7454).
+      // A caller outside a conversation has nobody to confirm, so its start takes no `schedule`.
+      const place = mcpRequestContextStorage.getStore()?.delegatedActor?.delegation;
+      const widget = place === "public_site_widget";
+      const alsoPass = widget || place === "chat" ? ["inputParams", "schedule"] : ["inputParams"];
+      const facts = {
+        reason: proposed.reason,
+        openInputs: proposed.open,
+        scheduled: false,
+        // `agent_named_start` takes a package name only.
+        ...(widget && !("packageName" in proposed.agent)
+          ? { canStartHere: false }
+          : { start: { tool: widget ? "agent_named_start" : "agent_run", ...proposed.agent, alsoPass } }),
+      };
+      console.warn(`${SCHEDULE_PROPOSAL_REFUSAL_LOG_PREFIX} stage=${proposed.reason}`);
+      return { content: [{ type: "text", text: JSON.stringify(facts) }], structuredContent: facts };
+    }
     if (!proposed.ok) {
       // This one refusal is about the assistant, not about the agent or the
       // reader (cinatra#7915), so it says so and the assistant passes it on.

@@ -1,5 +1,5 @@
 // Two hints on the code of a submission, for the person who approves it
-// (cinatra#518). A hint is no finding and no judgement: it refuses nothing, and
+// (cinatra#7703). A hint is no finding and no judgement: it refuses nothing, and
 // no install runs this module. Nothing is run.
 //
 // The files that count: every .ts, .tsx, .mts, .cts, .js, .jsx, .mjs and .cjs
@@ -15,14 +15,14 @@
 //   value to another. Read from the parsed code, so a comment or a string says
 //   nothing; names are matched over the whole file, without scopes.
 // - hard_to_read, with the file: a file of 5 KB or more with at least half of its
-//   bytes in lines of more than 1,000 characters, the largest first. Before these
-//   stand the files that the step could not look at: a file that does not parse,
-//   is too deep for the parser, or is over the size limit of one file, and the
-//   first file that the total size limit leaves out; the files behind that one are
-//   not named.
+//   bytes in lines of more than 1,000 characters, the largest first; and every file
+//   that the step did not look at: one that does not parse, is too deep for the
+//   parser or is over the size limit of one file, and, from the first file that
+//   takes the files read over the total size limit on, every file, also one that
+//   would still fit.
 //
 // What is found in the extension's own files stands before what is found below
-// node_modules.
+// node_modules (the order within each: codeHints).
 //
 // The tree of a parsed file takes many times its size in memory, so the caller
 // runs this in a thread or a process of its own, with a heap limit and a time
@@ -108,7 +108,10 @@ function laterLines(ts, path, text) {
  * The code hints of a file list, as `{ path, bytes }`: those of the extension's own
  * files before those of the files below node_modules. In each of the two groups first
  * the files that could not be looked at, then what is loaded later, then the other
- * files that are hard to read.
+ * files that are hard to read, and last the files behind the total size limit. Of the
+ * files below node_modules, every one that was not looked at stands last: the answer
+ * keeps a limited number of hints, and a long row of such files would else push the
+ * places that load code later out of it.
  */
 export function codeHints(entries, { limits = CODE_HINT_LIMITS } = {}) {
   const ts = loadTypeScriptParser();
@@ -117,6 +120,7 @@ export function codeHints(entries, { limits = CODE_HINT_LIMITS } = {}) {
   const unread = [];
   const later = [];
   const hard = [];
+  const last = [];
   let total = 0;
   // The extension's own files first, then those below node_modules; in each by path.
   const isLibrary = (path) => Number(LIBRARY_FOLDER.test(path));
@@ -125,16 +129,17 @@ export function codeHints(entries, { limits = CODE_HINT_LIMITS } = {}) {
     .sort((a, b) => isLibrary(a.path) - isLibrary(b.path) || (a.path < b.path ? -1 : 1));
   const named = (path) => (isTaken(path) ? { file: path } : {});
   const found = (list, path, hint, size) => list.push({ library: isLibrary(path), size, hint: { ...hint, ...named(path) } });
-  const notLookedAt = (path) => found(unread, path, { code: "hard_to_read" });
+  const notLookedAt = (path, list = isLibrary(path) ? last : unread) => found(list, path, { code: "hard_to_read" });
   for (const { path, bytes } of files) {
-    if (bytes.length > limits.fileBytes) {
+    // Behind the total limit no file is read, so the total only grows until it is over.
+    if (total <= limits.totalBytes && bytes.length > limits.fileBytes) {
       notLookedAt(path);
       continue;
     }
-    total += bytes.length;
+    if (total <= limits.totalBytes) total += bytes.length;
     if (total > limits.totalBytes) {
-      notLookedAt(path);
-      break;
+      notLookedAt(path, last);
+      continue;
     }
     const text = Buffer.from(bytes).toString("utf8");
     let lines;
@@ -155,5 +160,5 @@ export function codeHints(entries, { limits = CODE_HINT_LIMITS } = {}) {
   }
   hard.sort((a, b) => b.size - a.size);
   // Stable: of each of the two groups the order above stays.
-  return [...unread, ...later, ...hard].sort((a, b) => a.library - b.library).map(({ hint }) => hint);
+  return [...unread, ...later, ...hard, ...last].sort((a, b) => a.library - b.library).map(({ hint }) => hint);
 }

@@ -43,7 +43,6 @@ const row = vi.hoisted(() => ({
   ensureFails: false,
   ownTemplate: null as { name: string } | null,
   templateReadFails: false,
-  conversation: null as string | null,
 }));
 const store = vi.hoisted(() => ({
   // The store's rule (store.ts, ensureRunTitle): a title stays; an untitled run
@@ -124,7 +123,7 @@ function makeRun() {
     sourceId: null,
     packageVersion: "1.0.0",
     a2aTaskId: null,
-    a2aContextId: row.conversation,
+    a2aContextId: null,
     parentRunId: null,
     agUiEnabled: true,
     lgThreadId: null,
@@ -258,6 +257,11 @@ vi.mock("../hitl-context", () => ({
   deriveRunHitlContext: vi.fn(async () => null),
 }));
 
+const canResume = vi.hoisted(() => vi.fn());
+vi.mock("../orchestrator-actions", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  canResumeStoppedOrchestratorAction: canResume,
+}));
 vi.mock("../run-actions", () => ({
   createAndTriggerRunWithContext: vi.fn(async () => ({ ok: false })),
   buildSubmissionMapByStepIndex: vi.fn(async () => []),
@@ -356,7 +360,6 @@ beforeEach(() => {
   row.ensureFails = false;
   row.ownTemplate = null;
   row.templateReadFails = false;
-  row.conversation = null;
   nav.pathname = BARE_RUN;
 });
 
@@ -498,15 +501,17 @@ describe("the run's crumb the layout publishes", () => {
   });
 });
 
-// cinatra#7462: the page loaded again after the stop. The resume needs the run's conversation in the runtime.
+// cinatra#7462: the page loaded again after the stop. The server says whether the run can be resumed.
 describe("the page of a stopped run", () => {
-  it.each([["offers Resume for a run with a conversation", "ctx-1", 1], ["offers none for a run without one", null, 0]])("%s", async (_what, conversation, buttons) => {
+  it.each([["offers Resume when the run can be resumed", true, 1], ["offers none when it cannot", false, 0]])("%s", async (_what, resumable, buttons) => {
     row.status = "stopped";
-    row.conversation = conversation;
+    canResume.mockResolvedValue(resumable);
     const panels = elementsOf(await SetupScreen({ agentId: AGENT_ID, instanceId: RUN_ID })).filter((el) => el.type === OrchestratorStepperPanel);
     expect(panels).toHaveLength(1);
     render(<TooltipProvider>{panels[0]}</TooltipProvider>);
     expect(await screen.findByText("Run stopped")).toBeTruthy();
+    expect(await screen.findByText(resumable ? /You can resume from the last checkpoint/ : /Start a fresh run to continue/)).toBeTruthy();
+    expect(canResume).toHaveBeenCalledWith(RUN_ID);
     expect(screen.queryAllByRole("button", { name: "Resume" })).toHaveLength(buttons);
   });
 });

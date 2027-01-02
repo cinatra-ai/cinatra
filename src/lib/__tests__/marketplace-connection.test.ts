@@ -1579,3 +1579,79 @@ describe("the development server's request log", () => {
     expect(ignored("/configuration/marketplace/connect/callback/more")).toBe(false);
   });
 });
+
+describe("the login of a submit and of the list of submissions", () => {
+  const OTHER = "the other login";
+
+  async function login(): Promise<{ answer: unknown; asked: number }> {
+    const { submissionLogin } = await import("@/lib/marketplace-connection");
+    expect(typeof submissionLogin, "the one reader that decides the login").toBe("function");
+    let asked = 0;
+    const answer = submissionLogin(() => {
+      asked += 1;
+      return OTHER;
+    });
+    return { answer, asked };
+  }
+
+  /** The refusal, with proof that the other login was never asked for. */
+  async function refusal(): Promise<[unknown, number]> {
+    const { submissionLogin } = await import("@/lib/marketplace-connection");
+    expect(typeof submissionLogin, "the one reader that decides the login").toBe("function");
+    let asked = 0;
+    try {
+      submissionLogin(() => {
+        asked += 1;
+        return OTHER;
+      });
+    } catch (error) {
+      return [(error as Error).name, asked];
+    }
+    return ["no refusal", asked];
+  }
+
+  const theKey = () => [...market.connections.values()].find((c) => c.status === "active")!.key;
+
+  async function connect() {
+    await arrive(await start());
+    expect((await read()).status).toBe("connected");
+  }
+
+  it("is the other login while nothing is connected, and again after the connection ended", async () => {
+    expect(await login()).toEqual({ answer: OTHER, asked: 1 });
+    await connect();
+    await disconnect();
+    expect(await login()).toEqual({ answer: OTHER, asked: 1 });
+  });
+
+  it("is the key of the connection, without asking for the other login", async () => {
+    await connect();
+    expect(await login()).toEqual({ answer: theKey(), asked: 0 });
+  });
+
+  it("is the key also when the marketplace takes it no longer: the call fails there", async () => {
+    await connect();
+    const key = theKey();
+    market.staff = true;
+    await refresh();
+    expect(await login()).toEqual({ answer: key, asked: 0 });
+  });
+
+  it("is refused while the connection is not activated", async () => {
+    market.faults.activate = ["lost-before"];
+    await arrive(await start());
+    expect((await read()).status).toBe("activation_pending");
+    expect(await refusal()).toEqual(["MarketplaceConnectionUnusableError", 0]);
+  });
+
+  it("is refused when the key was issued by a marketplace at another address", async () => {
+    await connect();
+    vi.stubEnv("MARKETPLACE_BASE_URL", "https://elsewhere.invalid");
+    expect(await refusal()).toEqual(["MarketplaceConnectionUnusableError", 0]);
+  });
+
+  it("is refused when the stored connection cannot be read", async () => {
+    db.rows.set(CONNECTION_KEY, "{not json");
+    expect(await refusal()).toEqual(["MarketplaceConnectionUnusableError", 0]);
+  });
+});

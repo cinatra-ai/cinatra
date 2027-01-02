@@ -1,11 +1,13 @@
 import type { SecurityContext } from "@cinatra-ai/sdk-dashboard";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { readUserIsPlatformAdmin, readRunIdsForDashboard } = vi.hoisted(() => ({
+const { readUserIsPlatformAdmin, readUserIsPlatformAdminStrict, readRunIdsForDashboard } = vi.hoisted(() => ({
+  // The reader that answers a failed read as "no administrator".
   readUserIsPlatformAdmin: vi.fn(),
+  readUserIsPlatformAdminStrict: vi.fn(),
   readRunIdsForDashboard: vi.fn(),
 }));
-vi.mock("@/lib/better-auth-db", () => ({ readUserIsPlatformAdmin }));
+vi.mock("@/lib/better-auth-db", () => ({ readUserIsPlatformAdmin, readUserIsPlatformAdminStrict }));
 vi.mock("@/lib/dashboards/readable-run-ids", () => ({ readRunIdsForDashboard }));
 vi.mock("../../cubes/runtime-cube-registry", () => ({
   getRuntimeCubeRegistration(cubeId: string) {
@@ -35,13 +37,14 @@ describe("withReadableRunsForCube", () => {
     ({ withReadableRunsForCube } = loaded!);
     vi.clearAllMocks();
     readUserIsPlatformAdmin.mockResolvedValue(false);
+    readUserIsPlatformAdminStrict.mockResolvedValue(false);
     readRunIdsForDashboard.mockResolvedValue(["r1"]);
   });
 
   it.each(["projects", "team_alias"])("skips run access for %s", async cubeId => {
     const ctx = context();
     expect(await withReadableRunsForCube(ctx, cubeId)).toBe(ctx);
-    expect(readUserIsPlatformAdmin).not.toHaveBeenCalled();
+    expect(readUserIsPlatformAdminStrict).not.toHaveBeenCalled();
     expect(readRunIdsForDashboard).not.toHaveBeenCalled();
   });
 
@@ -49,7 +52,7 @@ describe("withReadableRunsForCube", () => {
     const ctx = context();
     expect(await withReadableRunsForCube(ctx, cubeId)).toEqual({ ...ctx, readableRunIds: ["r1"] });
     expect(ctx.readableRunIds).toBeUndefined();
-    expect(readUserIsPlatformAdmin).toHaveBeenCalledWith("alice");
+    expect(readUserIsPlatformAdminStrict).toHaveBeenCalledWith("alice");
     expect(readRunIdsForDashboard).toHaveBeenCalledWith({
       actor: {
         actorType: "human", source: "ui", userId: "alice", orgId: "a", platformRole: "member",
@@ -66,18 +69,24 @@ describe("withReadableRunsForCube", () => {
     ]);
     expect(base.readableRunIds).toEqual(["r1"]);
     expect(alias.readableRunIds).toBe(base.readableRunIds);
-    expect(readUserIsPlatformAdmin).toHaveBeenCalledOnce();
+    expect(readUserIsPlatformAdminStrict).toHaveBeenCalledOnce();
     expect(readRunIdsForDashboard).toHaveBeenCalledOnce();
 
     await withReadableRunsForCube(context(), "agent_runs");
     expect(readRunIdsForDashboard).toHaveBeenCalledTimes(2);
   });
 
-  it("fails closed for the whole batch when the lookup fails", async () => {
+  it("marks the runs as unreadable when the platform role cannot be read", async () => {
+    readUserIsPlatformAdminStrict.mockRejectedValue(new Error("unavailable"));
+    expect((await withReadableRunsForCube(context(), "agent_runs")).readableRunIds).toBeNull();
+    expect(readRunIdsForDashboard).not.toHaveBeenCalled();
+  });
+
+  it("marks the runs as unreadable for the whole batch when the lookup fails", async () => {
     readRunIdsForDashboard.mockRejectedValueOnce(new Error("unavailable"));
     const ctx = context();
-    expect((await withReadableRunsForCube(ctx, "agent_runs")).readableRunIds).toBeUndefined();
-    expect((await withReadableRunsForCube(ctx, "run_alias")).readableRunIds).toBeUndefined();
+    expect((await withReadableRunsForCube(ctx, "agent_runs")).readableRunIds).toBeNull();
+    expect((await withReadableRunsForCube(ctx, "run_alias")).readableRunIds).toBeNull();
     expect(readRunIdsForDashboard).toHaveBeenCalledOnce();
   });
 });
