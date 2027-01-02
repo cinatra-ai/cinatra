@@ -30,7 +30,7 @@
 // ---------------------------------------------------------------------------
 
 import { useState } from "react";
-import { Unplug } from "lucide-react";
+import { ArrowRight, Unplug } from "lucide-react";
 // cinatra#2356/#2357: the Connect action carries the joined plug from the
 // Connected badge (spec §II), so this harness row draws the SAME first-party
 // glyph every status site draws — never lucide `PlugZap`, which the epic
@@ -127,12 +127,13 @@ function MultiSetupForm({
             // opens the Connections tab.
             <Button
               type="button"
-              variant="ghost"
+              variant="link"
               data-testid="connector-view-connections"
-              className="h-auto p-0 underline underline-offset-2"
+              className="px-0 has-data-[icon=inline-end]:pr-0"
               onClick={onViewConnections}
             >
               All connections
+              <ArrowRight data-icon="inline-end" />
             </Button>
           }
         />

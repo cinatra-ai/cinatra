@@ -189,6 +189,25 @@ export async function resolveGatekeptInstallConfig(
     package_name: packageName,
     version: exactVersion,
   });
+  // Any moment still ahead is accepted here: the batch saga renews a permission
+  // inside its near-expiry margin before it installs a member.
+  const expiry = checkGrantExpiry(authorized.expires_at, 1);
+  if (!expiry.ok) {
+    const reason = {
+      unparseable: "an unparseable expiry",
+      invalid: "an invalid expiry",
+      "too-soon": "an expiry that is not in the future",
+      "too-far": "an implausibly far-future expiry",
+    }[expiry.reason];
+    // An unusable answer of the marketplace, like a response that is not JSON:
+    // callers keep their read-only page, and the person is asked to try again.
+    throw new MarketplaceMcpError(
+      `[gatekept-install] the marketplace answer for ${packageName}@${exactVersion} returned ` +
+        `${reason} (${String(authorized.expires_at)}) — refusing the install permission.`,
+      502,
+      "",
+    );
+  }
 
   const config: VerdaccioConfig = {
     registryUrl: authorized.broker_base_url,
@@ -203,7 +222,7 @@ export async function resolveGatekeptInstallConfig(
       kind: authorized.kind,
       resolvedVersion: authorized.resolved_version,
       closure: authorized.closure,
-      expiresAt: authorized.expires_at,
+      expiresAt: expiry.iso,
     },
   };
 }
@@ -354,13 +373,38 @@ export function computeClosureHash(
  *  grant already inside the margin). Mirrors GRANT_REFRESH_MARGIN_MS in the saga. */
 const REFRESH_MIN_REMAINING_MS = 60_000;
 
-/** Sanity ceiling on a refreshed grant's remaining lifetime. Install grants are
+/** Sanity ceiling on a grant's remaining lifetime. Install grants are
  *  SHORT-TTL (minutes); a remaining lifetime far beyond this signals a unit-drift
  *  bug (e.g. a MILLISECOND-shaped `expires_at` re-multiplied by 1000 → a date
  *  thousands of years out) or a clock-skew anomaly. Either way the grant is not
  *  trustworthy as a short-lived install grant, so we fail closed. 24h is well
  *  above any legitimate grant TTL yet far below the ms-misunit blowup. */
-const REFRESH_MAX_REMAINING_MS = 24 * 60 * 60 * 1000;
+const GRANT_MAX_REMAINING_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * The one conversion of a grant's end, for the first answer and for a renewal.
+ * The marketplace sends Unix epoch SECONDS; the batch saga reads the ISO text
+ * with `Date.parse`. Anything but a whole number of seconds that leaves at least
+ * `minRemainingMs` and at most {@link GRANT_MAX_REMAINING_MS} is refused; each
+ * caller words the reason and throws its own error.
+ */
+function checkGrantExpiry(
+  expiresAt: unknown,
+  minRemainingMs: number,
+):
+  | { ok: true; iso: string }
+  | { ok: false; reason: "unparseable" | "invalid" | "too-soon" | "too-far" } {
+  if (typeof expiresAt !== "number" || !Number.isInteger(expiresAt) || expiresAt <= 0) {
+    return { ok: false, reason: "unparseable" };
+  }
+  const expiresAtMs = expiresAt * 1000;
+  const expiresDate = new Date(expiresAtMs);
+  if (Number.isNaN(expiresDate.getTime())) return { ok: false, reason: "invalid" };
+  const remainingMs = expiresAtMs - Date.now();
+  if (remainingMs < minRemainingMs) return { ok: false, reason: "too-soon" };
+  if (remainingMs > GRANT_MAX_REMAINING_MS) return { ok: false, reason: "too-far" };
+  return { ok: true, iso: expiresDate.toISOString() };
+}
 
 /**
  * Refresh the root install grant per the P2-5 contract: the marketplace
@@ -383,12 +427,11 @@ const REFRESH_MAX_REMAINING_MS = 24 * 60 * 60 * 1000;
  *    a missing required field → {@link GrantRefreshUnavailableError}.
  *
  * CRITICAL wire-shape reconciliation: the ability's `expires_at` is Unix epoch
- * SECONDS (PHP `time()+GRANT_TTL`), but `GatekeptInstallAuthorizeMetadata.expiresAt`
- * is an ISO string the batch saga parses with `Date.parse(...)`. We convert
- * (`new Date(expires_at*1000).toISOString()`); a raw integer would `Date.parse`
- * to `NaN`, skip the near-expiry refresh, and let the batch run until the grant
- * expired mid-install — a real trust-floor weakening. `kind` is NOT in the
- * refresh output, so it is preserved from the current authorize metadata.
+ * SECONDS (PHP `time()+GRANT_TTL`), as in the authorize answer, but
+ * `GatekeptInstallAuthorizeMetadata.expiresAt` is an ISO string the batch saga
+ * parses with `Date.parse(...)`. Both answers are converted by
+ * `checkGrantExpiry`. `kind` is NOT in the refresh output, so it is preserved
+ * from the current authorize metadata.
  *
  * The seam stays injectable (`client`) for tests; the default builds the HTTP
  * client from the instance's resolved marketplace bearer.
@@ -516,36 +559,23 @@ export async function refreshGatekeptInstallGrant(
     );
   }
 
-  // EXPIRY: epoch SECONDS → ISO. Fail closed on non-integer / non-finite /
-  // non-future / still-inside-the-refresh-margin (an immediately-stale grant is
-  // no better than an expired one).
-  if (typeof out.expires_at !== "number" || !Number.isInteger(out.expires_at) || out.expires_at <= 0) {
+  // EXPIRY: an immediately-stale grant is no better than an expired one, so a
+  // renewal must outlast the saga's near-expiry margin.
+  const expiry = checkGrantExpiry(out.expires_at, REFRESH_MIN_REMAINING_MS);
+  if (!expiry.ok) {
+    const detail = {
+      unparseable:
+        `an unparseable expiry (${String(out.expires_at)}) — failing closed; ${compensationNote}.`,
+      invalid: `an invalid expiry (${String(out.expires_at)}) — failing closed; ${compensationNote}.`,
+      "too-soon":
+        `a grant already at/inside the near-expiry margin — failing closed (refusing to proceed ` +
+        `under a stale grant); ${compensationNote}.`,
+      "too-far":
+        `an implausibly far-future expiry (${String(out.expires_at)}s) — failing closed (likely a ` +
+        `unit/skew anomaly; an install grant is short-lived); ${compensationNote}.`,
+    }[expiry.reason];
     throw new GrantRefreshUnavailableError(
-      `[gatekept-install] the grant-refresh for ${where} returned an unparseable expiry ` +
-        `(${String(out.expires_at)}) — failing closed; ${compensationNote}.`,
-    );
-  }
-  const expiresAtMs = out.expires_at * 1000;
-  const expiresDate = new Date(expiresAtMs);
-  if (Number.isNaN(expiresDate.getTime())) {
-    throw new GrantRefreshUnavailableError(
-      `[gatekept-install] the grant-refresh for ${where} returned an invalid expiry ` +
-        `(${String(out.expires_at)}) — failing closed; ${compensationNote}.`,
-    );
-  }
-  const remainingMs = expiresAtMs - Date.now();
-  if (remainingMs < REFRESH_MIN_REMAINING_MS) {
-    throw new GrantRefreshUnavailableError(
-      `[gatekept-install] the grant-refresh for ${where} returned a grant already at/inside ` +
-        `the near-expiry margin — failing closed (refusing to proceed under a stale grant); ` +
-        `${compensationNote}.`,
-    );
-  }
-  if (remainingMs > REFRESH_MAX_REMAINING_MS) {
-    throw new GrantRefreshUnavailableError(
-      `[gatekept-install] the grant-refresh for ${where} returned an implausibly far-future expiry ` +
-        `(${String(out.expires_at)}s) — failing closed (likely a unit/skew anomaly; an install grant ` +
-        `is short-lived); ${compensationNote}.`,
+      `[gatekept-install] the grant-refresh for ${where} returned ${detail}`,
     );
   }
 
@@ -565,7 +595,7 @@ export async function refreshGatekeptInstallGrant(
       kind: current.authorize.kind,
       resolvedVersion: out.resolved_version,
       closure: out.closure,
-      expiresAt: expiresDate.toISOString(),
+      expiresAt: expiry.iso,
     },
   };
 }

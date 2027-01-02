@@ -209,7 +209,7 @@ function McpTestModal(props: { modal: McpTestModal; onClose: () => void }) {
       open={true}
       onOpenChange={(isOpen) => { if (!isOpen) props.onClose(); }}
       maxWidth="max-w-4xl"
-      className="flex max-h-[90vh] flex-col overflow-hidden p-0"
+      className="flex max-h-[min(90vh,calc(100%-var(--app-header-edge,0px)-2rem))] flex-col overflow-hidden p-0"
       dismissible={!modal.loading}
     >
       {/* header */}

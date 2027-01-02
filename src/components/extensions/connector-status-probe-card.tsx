@@ -2,9 +2,9 @@
 
 // The single-connection status card (design §II, "One connection", right
 // column). The presentational `ConnectionStatusCard` from `@cinatra-ai/sdk-ui`
-// renders the chrome (surface panel, hairline, the "Connection status" heading
-// over a divider, the status badge, and a full-width Check beneath it); this
-// thin client wrapper runs the check.
+// renders the box (the stock Card with the "Connection status" heading over a
+// line, the status badge, and Check at the bottom right); this thin client
+// wrapper runs the check.
 //
 // The card has no state of its own: it reads the page's one connection state
 // (`connector-connection-state.tsx`), as the buttons of the form do. That state
