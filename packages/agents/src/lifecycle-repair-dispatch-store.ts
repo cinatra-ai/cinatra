@@ -633,8 +633,9 @@ async function deliverRepair(row: typeof lifecycleRepair.$inferSelect): Promise<
           // parent's PERSISTED chain is the compose operand only, never copied.
           parentRunId: repairedRunId,
           // cinatra#7756: the items chosen at the start of the run it repairs, so
-          // that its slots are planned as that run's were. They open nothing: the
-          // plan asks every right again.
+          // that the plan of its slots ranks them first too. They open nothing: the
+          // plan asks every right of the repair run, which names no person and no
+          // project, so a private item and an item of a project are not offered.
           contextPicks: await readStoredStartChoice(repairedRunId, row.orgId),
           parentOboCeiling: producer.parentOboCeiling,
           // A re-drain re-derives the same key, so an at-least-once delivery

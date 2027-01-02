@@ -76,6 +76,20 @@ vi.mock("../db", () => ({
           } };
         } };
       }
+      // cinatra#7756: the items chosen at the start of the run it repairs, by that run.
+      if (fields?.contextPicks) {
+        expect(fields).toEqual({ contextPicks: agentRuns.contextPicks });
+        return { from: (table: unknown) => {
+          expect(table).toBe(agentRuns);
+          return { where: (condition: Parameters<PgDialect["sqlToQuery"]>[0]) => {
+            const { params } = new PgDialect().sqlToQuery(condition);
+            const id = params[0];
+            if (id !== "producer-original") throw new Error("Unexpected run read-back");
+            expect(params).toEqual([id, "repair-org"]);
+            return { limit: async () => [{ contextPicks: `picks-of-${id}` }] };
+          } };
+        } };
+      }
       const result = ports.reads.shift();
       if (!result) throw new Error("Unexpected database read");
       const query = {
