@@ -389,7 +389,9 @@ function follow(root, files, pkg, standing, unreadAt) {
         queue.push(answer.rel);
         continue;
       }
-      const library = !/^(?:\.\.?(?:\/|$)|\/|#|file:)/.test(name);
+      // The package's own name names its own file, no library.
+      const own = name === pkg.name || name.startsWith(`${pkg.name}/`);
+      const library = !own && !/^(?:\.\.?(?:\/|$)|\/|#|file:)/.test(name);
       if (library && !answer) findings.push(libraryNotInPackage(from, line, name));
       else findings.push(fileNotInPackage(from, line, answer ? answer.rel : name));
       if (findings.length === FINDINGS_LIMIT) return findings;

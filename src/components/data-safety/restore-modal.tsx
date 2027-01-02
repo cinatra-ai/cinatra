@@ -143,10 +143,10 @@ export function RestoreModal(props: RestoreModalProps) {
                     key={line.objectId}
                     className="flex items-start gap-2 text-foreground"
                   >
-                    <span className="font-mono text-xs text-muted-foreground">
+                    <span className="min-w-0 font-mono text-xs text-muted-foreground">
                       {line.objectType}
                     </span>
-                    <span className="flex-1">{line.description}</span>
+                    <span className="min-w-1/4 flex-1">{line.description}</span>
                   </li>
                 ))}
               </ul>

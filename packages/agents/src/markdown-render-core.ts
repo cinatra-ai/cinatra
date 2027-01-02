@@ -47,6 +47,18 @@ export function escapeHtml(value: string): string {
     .replace(/'/g, "&#39;");
 }
 
+// The text of a markdown document as element content: an entity the author wrote
+// (`&amp;`, `&copy;`) stays that entity, and every other special character is
+// escaped.
+function escapeMarkdownText(value: string): string {
+  return value
+    .replace(/&(?!(?:#\d{1,7}|#[Xx][a-fA-F0-9]{1,6}|\w+);)/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 // Allowlist the URL schemes that may appear in a rendered href. Anything not
 // matching is treated as unsafe and dropped (the caller renders link text with
 // no href). This mirrors marked's default cleanUrl behavior, which the custom
@@ -183,6 +195,12 @@ export function createCoreMarked(hooks: CoreMarkedHooks) {
         const safeSrc = escapeHtml(safe);
         const titleAttr = title ? ` title="${escapeHtml(title)}"` : "";
         return `<img src="${safeSrc}" alt="${safeAlt}"${titleAttr} class="max-w-full rounded" />`;
+      },
+      // Text inside inline HTML is escaped like every other text.
+      text(token: Tokens.Text | Tokens.Escape) {
+        return "tokens" in token && token.tokens
+          ? this.parser.parseInline(token.tokens)
+          : escapeMarkdownText(token.text);
       },
       // Raw inline/block HTML in untrusted markdown must NOT pass through to the
       // DOM. marked's default html renderer emits it verbatim; escape it so it

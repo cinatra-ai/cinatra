@@ -614,7 +614,7 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      makes no call `x.registerProvider("chat-user-context", ...)`, with the id
      written whole, as a `const` of the file whose value is the text written whole, as
      such an `export const` of another file of the package, imported by name over a
-     relative path that names exactly one file, or as
+     relative path that names exactly one file or over the package's own name, or as
      the SDK's constant imported by name. Any other form of the call, and everything else, passes. The lists with their reasons and the limits stand at the rule. It runs
      in CI and at the installation; no pinned package breaks it.
    - The agent flow rules (cinatra#7020, `agentFlowFindings`): what an
@@ -1950,7 +1950,7 @@ own repository runs them on itself. What each rule reads is written beside it.
 | a `.tsx` or `.jsx` file of a skill or a workflow | `roles.screen-file-in-skill-or-workflow` |
 
 Limits of `manifest.file-name-case`: of the imports it reads `import`, re-export
-and `import()` by a relative path; `require()` and the package's own name are the
+and `import()` by a relative path or by the package's own name; `require()` is the
 next stage. It does not name the target of a
 display's `exports` key, and it does not report a folder in other capitals
 within a package below `node_modules` of an agent. Capitals are the letters A to Z.
@@ -2222,6 +2222,16 @@ the package's published source files only.
     enter it), while installation requires runtime dependencies to be bundled
     (`src/lib/extension-package-store-core.ts:445`).
 
+## An import of a package's own name (cinatra#7704)
+
+Node knows a package's own name, and a path below it, only through the `exports`
+of the `package.json` nearest to the importing file. A rule that follows a
+package's own files reads such an import as it reads a relative one: the path that
+`exports` gives for it is the file (`ownNamePath`). The assistant chat rule, the
+host peer rule, `manifest.file-name-case` and the port rule do so. The import step
+of the check service asks Node itself and reports an own name that does not
+resolve as a missing file (`imports.file-not-in-package`).
+
 ## The rules over the source text of a package (cinatra#7012)
 
 Seven rules read the source text of an extension package:
@@ -2243,13 +2253,15 @@ not match is not read.
   `import <names> from "…"`; `import "…"`; `export <names> from "…"`;
   `require("…")`; `import("…")`. A blank stands only where JavaScript needs
   one: `import{a}from"…"` is read too. Names are
-  letters from `a` to `z`, digits, `_`, `*`, `{`, `}`, commas and blanks.
+  letters from `a` to `z`, digits, `_`, `*`, `{`, `}`, commas and blanks. A name
+  that starts with `.` or `/`, the package's own name and a path below it are the
+  package's own files and no finding.
 - **The file system** (`FS_IMPORT_RE`): `fs` or `fs/promises`, with or without
   `node:`, in quotes after `from`, in `require(` or in `import(`.
 - **The environment:** the text `process.env`.
 - **A port** (`CTX_ACCESS_RE`): the text `ctx.<name>`, in the start file and in
-  each file it exports from with `export * from "./…"` or
-  `export { … } from "./…"` (`localReExports`), one step.
+  each file it exports from with `export * from` or `export { … } from`, by a
+  relative name or by the package's own name (`localReExports`), one step.
 - **The start file:** the file that the loader takes (`declaredServerEntry`):
   the target of the `exports` key that `cinatra.serverEntry` names, from a map of
   conditions the value of `import`, else `default`, else `require`; without that
