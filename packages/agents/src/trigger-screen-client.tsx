@@ -559,8 +559,11 @@ export function TriggerScreenClient(props: TriggerScreenClientProps) {
       // stored and draws day 1), and refused when it is 29 or more
       // (`0 9 29,30 * *`). A day range on the quarter months with a
       // day-of-week of `*` is checked the same way (`0 9 32-40 1,4,7,10 *` is
-      // not read back). A cron with a weekday number in its day-of-week field
-      // is applied as given, its day field unchecked (`0 9 32 * 1`; pinned by
+      // not read back). An nth weekday is read back only as `d#n` beside a `*`
+      // day, and a day range beside a weekday is not read back (cinatra#7453:
+      // `0 9 8-14 * 2` runs on days 8-14 and on every Tuesday). Another cron
+      // with a weekday number in its day-of-week field is applied as given, its
+      // day field unchecked (`0 9 32 * 1`; pinned by
       // trigger-screen-day-field-fill-4407).
       if (typeof values.cronExpression === "string") {
         const parsed = parseCronToRecurring(values.cronExpression);

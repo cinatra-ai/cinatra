@@ -63,13 +63,12 @@ describe("a stored cron whose day field names days gives the form its rows as be
     });
   });
 
-  it("0 9 1-7 1,4,7,10 * gives a quarterly schedule on the 1st Sunday", () => {
+  it("0 9 1-7 1,4,7,10 * gives a quarterly schedule on day 1", () => {
     expect(recurring("0 9 1-7 1,4,7,10 *")).toMatchObject({
       frequency: "quarterly",
       quarterAnchor: "start",
-      monthlyMode: "weekday",
-      nthWeek: 1,
-      monthlyWeekday: 0,
+      monthlyMode: "date",
+      dayOfMonth: 1,
     });
   });
 });
