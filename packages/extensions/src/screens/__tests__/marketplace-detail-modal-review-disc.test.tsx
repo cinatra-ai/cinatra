@@ -2,7 +2,7 @@
  * The review-author disc of the extension-detail modal on the rose ground
  * (cinatra#2851).
  *
- * The modal's Reviews tab draws each review author as a round disc of
+ * The modal's Reviews tab draws each review author as a disc of
  * initials on the author's stable accent ground
  * (`ACCENT_PALETTE[deriveExtensionAccent(review.author)]`, background and ink
  * together). The rose (clay) ground moved to the 4.5 contrast floor with

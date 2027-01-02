@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
@@ -15,7 +15,7 @@ import { PAGE_GUTTER } from "@/components/layout/main";
 const root = path.resolve(__dirname, "../../..");
 const sources = execFileSync("git", ["ls-files", "-co", "--exclude-standard", "src", "packages"], { cwd: root, encoding: "utf8" })
   .split("\n")
-  .filter((file) => file.endsWith(".tsx") && !/__tests__|\.test\.|design-fixtures|\/ui\//.test(file));
+  .filter((file) => file.endsWith(".tsx") && !/__tests__|\.test\.|design-fixtures|\/ui\//.test(file) && existsSync(path.join(root, file)));
 const read = (file: string) => readFileSync(path.join(root, file), "utf8");
 
 /** Pages that are not in the frame of the application, each with its reason. */
@@ -84,6 +84,10 @@ const isSide = (name: string) => saysSide(name) && !/^!?-?[a-z]+-0(?![.\d])/.tes
 describe("one distance between a page and the sidebar", () => {
   it("is the drawn one, 20px and 32px from sm on, and the same value for extensions", () => {
     expect(PAGE_GUTTER).toBe("px-5 sm:px-8");
+    // Main has no second one beside it.
+    for (const file of ["src/components/layout/main.tsx", "packages/sdk-ui/src/main.tsx"]) {
+      expect(parts(file).lists.flatMap(({ classes }) => classes.filter(saysSide)), file).toEqual(["px-5", "sm:px-8"]);
+    }
     expect(read("packages/sdk-ui/src/main.tsx")).toContain(`export const PAGE_GUTTER = "${PAGE_GUTTER}";`);
   });
 

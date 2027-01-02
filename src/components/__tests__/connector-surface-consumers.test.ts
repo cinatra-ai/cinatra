@@ -256,6 +256,10 @@ describe("the Sharing tab move — what it must NOT change", () => {
     // setup page brings its own Main, so the section below it has the distance
     // from the sidebar itself (cinatra#8292).
     expect(DISPATCH_ROUTE.match(/\{sharingUnderPage\}/g) ?? []).toHaveLength(1);
+    expect(DISPATCH_ROUTE).toMatch(/\{setupPage\}\s*\{sharingUnderPage\}/);
+    expect(DISPATCH_ROUTE).toMatch(
+      /const sharingUnderPage = \(?\s*<ConnectionSharingSection packageId=\{packageId\} variant="under-page" \/>/,
+    );
     const standaloneMounts = DISPATCH_ROUTE.match(/\{sharingSection\}/g) ?? [];
     expect(standaloneMounts.length).toBeGreaterThanOrEqual(4);
     expect(DISPATCH_ROUTE).toContain(
