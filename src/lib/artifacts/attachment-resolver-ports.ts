@@ -53,13 +53,14 @@ export type AttachmentReader =
   | { withoutPerson: string };
 
 /** Those of the named files that the person of the turn can read, with the title each one is stored with.
- *  A file whose reading fails is left out. */
+ *  A file whose reading fails is left out, and so is every file when the person cannot be read. */
 export async function readableAttachedFiles(input: {
   orgId: string;
   currentActor: () => Promise<ActorContext | undefined>;
   artifactIds: readonly string[];
 }): Promise<{ artifactId: string; title: string }[]> {
-  const actor = input.artifactIds.length > 0 ? await input.currentActor() : undefined;
+  const failed = (error: unknown) => void console.error("[attachments] naming the files of a turn failed", error);
+  const actor = input.artifactIds.length > 0 ? await input.currentActor().catch(failed) : undefined;
   if (!actor) return [];
   return input.artifactIds.flatMap((artifactId) => {
     try {
@@ -67,7 +68,7 @@ export async function readableAttachedFiles(input: {
       const title = (row?.data as { title?: unknown } | null | undefined)?.title;
       return row ? [{ artifactId, title: typeof title === "string" ? title : "" }] : [];
     } catch (error) {
-      console.error(`[attachments] reading the title of ${artifactId} failed`, error);
+      failed(error);
       return [];
     }
   });

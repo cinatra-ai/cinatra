@@ -29,13 +29,20 @@ export function startChoiceFor(ctx: {
   return ownSlot ? (ctx.run.contextPicks ?? null) : null;
 }
 
-/** The chosen items among what the slot offers now. One whose offered revision is no longer the chosen one is left out. */
+/**
+ * The chosen items among what the slot offers now, or null when no choice was made
+ * for the slot. One whose offered revision is no longer the chosen one is left out.
+ * With a choice the card is shown, also when nothing is left of it: a slot that
+ * chooses by itself would take another item in its place without a word.
+ */
 export function startChosenCandidates<C extends Ref>(
   contextPicks: string | null,
   slotId: string,
   offered: readonly C[],
-): C[] {
-  return (choiceBySlot(contextPicks).get(slotId) ?? []).flatMap((ref) => {
+): C[] | null {
+  const made = choiceBySlot(contextPicks).get(slotId);
+  if (!made) return null;
+  return made.flatMap((ref) => {
     const found = offered.find(
       (candidate) =>
         candidate.artifactId === ref.artifactId &&

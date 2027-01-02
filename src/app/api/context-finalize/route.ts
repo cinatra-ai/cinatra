@@ -226,8 +226,8 @@ export async function POST(req: Request): Promise<Response> {
       // provenance it actually had rather than asserting a person.
       declaredSelectionMode: slot.selectionMode,
     });
-    const chosen = inherited ? [] : startChosenCandidates(startChoiceFor(ctx), body.slotId, allocated.refs);
-    const selectionMode = effectiveSelectionMode(slot.selectionMode, inherited, chosen.length > 0);
+    const chosen = inherited ? null : startChosenCandidates(startChoiceFor(ctx), body.slotId, allocated.refs);
+    const selectionMode = effectiveSelectionMode(slot.selectionMode, inherited, chosen !== null);
     if (body.selectionMode !== selectionMode) {
       throw new ContextRouteError(
         422,

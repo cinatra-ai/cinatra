@@ -184,19 +184,17 @@ export async function POST(req: Request): Promise<Response> {
         "a Regenerate reruns one step with the answers of the run that produced the revision, and that run's answer to this slot cannot be proven",
       );
     }
-    const chosen = inherited ? [] : startChosenCandidates(startChoiceFor(ctx), parsed.data.slotId, allocatedRefs);
-    const selectionMode = effectiveSelectionMode(slot.selectionMode, inherited, chosen.length > 0);
+    const chosen = inherited ? null : startChosenCandidates(startChoiceFor(ctx), parsed.data.slotId, allocatedRefs);
+    const selectionMode = effectiveSelectionMode(slot.selectionMode, inherited, chosen !== null);
     // A chosen item is offered even when the card's own cut would leave it out.
     const offered = [
-      ...chosen.filter((ref) => !candidates.some((c) => c.artifactId === ref.artifactId)),
+      ...(chosen ?? []).filter((ref) => !candidates.some((c) => c.artifactId === ref.artifactId)),
       ...candidates,
     ];
     const slotMeta = { ...declaredSlotMeta, selectionMode };
     const selectedRefs = inherited
       ? inherited.refs
-      : chosen.length > 0
-        ? chosen
-        : computeRouteSelectedRefs(candidates, slot);
+      : (chosen ?? computeRouteSelectedRefs(candidates, slot));
     // The no-person branch submits `plannedRefs`, so an inherited answer is
     // handed to it AS the planned set: finalize then checks the submission is
     // exactly that answer. The token is unchanged — the allocation is the

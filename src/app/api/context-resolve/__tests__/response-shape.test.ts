@@ -200,11 +200,16 @@ describe("/api/context-resolve with items chosen at the start (cinatra#7756)", (
     expect(body.selectionMode).toBe("autonomous");
   });
 
-  it("is unchanged without a choice, and with a choice the slot no longer offers", async () => {
-    for (const contextPicks of [null, picked(["gone"]), "not json"]) {
+  it("shows the card with nothing ticked when the slot no longer offers the chosen item", async () => {
+    const body = await answer(picked(["gone"]), "autonomous");
+    expect(body.selectionMode).toBe("interactive");
+    expect(body.selectedRefs).toEqual([]);
+  });
+
+  it("is unchanged without a choice, or with an unreadable one", async () => {
+    for (const contextPicks of [null, "not json"]) {
       const body = await answer(contextPicks, "autonomous");
       expect(body.selectionMode).toBe("autonomous");
-      expect(body.selectedRefs.map((ref) => ref.artifactId)).not.toContain("gone");
     }
   });
 });
