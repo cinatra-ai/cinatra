@@ -22,7 +22,8 @@
 //   - the file of the package that an import names, from the server entry on and
 //     from code file to code file, a file with a finding included (what it imports is
 //     looked up from the name it should have): `import` and re-export that are not type-only, and
-//     `import()` with a plain string, by a relative path, read as an address; where the
+//     `import()` with a plain string, by a relative path, read as an address, or by the
+//     package's own name through what `exports` gives for it; where the
 //     caller hands over `readText` and no file has a name that is tried for it. An
 //     import that names the built file of a source in other capitals (`./x.JS` for
 //     x.ts, built as x.js) is reported at the file that imports it.
@@ -43,12 +44,10 @@
 // read: a name in other capitals beside an entry or an import that has a file, also
 // where the check would try it before that file; `require()` in every form, with the
 // static imports of a .cts file, and the files that are loaded only so (next stage);
-// an import of the package by its own name, and of a name that starts with "#" (next
-// stage); the imports of a file without an ending; the imports of a file that the
-// server entry does not import, and those of a file below node_modules; the targets of
-// an exports key;
-// the folder src/ of a package that is no agent; a folder within a
-// package below node_modules.
+// an import of a name that starts with "#" (next stage); the imports of a file without
+// an ending; the imports of a file that the server entry does not import, and those of a
+// file below node_modules; the targets of an exports key that no read import names; the
+// folder src/ of a package that is no agent; a folder within a package below node_modules.
 
 import {
   AGENT_DEFINITION_PATHS,
@@ -150,7 +149,7 @@ function misnamedImports(pkg, present, sameFold, readText) {
   const filesUnder = (as) => (present.has(as) ? [as] : (sameFold.get(lower(as)) ?? [])).map((rel) => ({ rel, as }));
   const filesAt = (path) => [nameAt(path)].filter((name) => name !== null).flatMap(filesUnder);
   // The entry is a name already, so no ending is tried for it. An import that leads to the same path is looked up as every other.
-  for (const { rel, spec, path } of serverEntryImports(filesUnder(entry), filesAt, readText)) {
+  for (const { rel, spec, path } of serverEntryImports(filesUnder(entry), filesAt, readText, { pkg, files: present })) {
     const expected = nameAt(path);
     if (expected === null || importedFile(present, path) !== null) continue;
     if (!present.has(expected)) found.paths.push([expected, `the module ${JSON.stringify(spec)} that ${rel} imports`]);
