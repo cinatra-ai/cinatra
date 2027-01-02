@@ -20,6 +20,9 @@ const REFUSALS = new Map<unknown, SetupErrorCode>([
   ["secret-key-rejected", "connection-service-key-refused"],
   ["unreachable", "connection-service-unreachable"],
   ["service-unavailable", "connection-service-failed"],
+  ["changed-meanwhile", "connection-service-changed-meanwhile"],
+  ["set-by-environment", "connection-service-set-by-environment"],
+  ["secret-key-required", "connection-service-key-required"],
 ]);
 
 export async function saveConnectionServiceSetupAction(formData: FormData): Promise<void> {

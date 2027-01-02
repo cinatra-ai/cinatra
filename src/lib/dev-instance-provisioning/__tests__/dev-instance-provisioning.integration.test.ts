@@ -19,6 +19,8 @@
  *
  *   SUPABASE_DB_URL='<a scratch-database connection string>' pnpm test:dev-instance-provisioning
  */
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { Client } from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
@@ -63,6 +65,26 @@ async function deleteMetadata(key: string): Promise<void> {
 
 async function truncateMetadata(): Promise<void> {
   await admin.query(`DELETE FROM ${q(SCHEMA)}.${q("metadata")}`);
+}
+
+/** A made-up connection service: it answers every request with an empty list of integrations. */
+async function startMadeUpConnectionService() {
+  const asked: string[] = [];
+  const server = createServer((request, response) => {
+    asked.push(request.method ?? "");
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({ data: [] }));
+  });
+  await new Promise<void>((done) => server.listen(0, "localhost", done));
+  return {
+    url: `http://localhost:${(server.address() as AddressInfo).port}`,
+    asked,
+    close: () =>
+      new Promise<void>((done) => {
+        server.close(() => done());
+        server.closeAllConnections();
+      }),
+  };
 }
 
 describeDb("development instance provisioning", () => {
@@ -160,10 +182,16 @@ describeDb("development instance provisioning", () => {
       deleteConnectorConfig,
     } = await import("@/lib/database");
 
+    // The Secrets screen's writer stores only what the service accepted, so a
+    // made-up one answers here, and both writers get its address.
+    const service = await startMadeUpConnectionService();
+
     provisionConnectorServiceSecret({
       secretKey: SYNTHETIC_CONNECTOR_SECRET,
-      serverUrl: CONNECTOR_SERVICE_URL,
+      serverUrl: service.url,
     });
+    // The wrapper asks no service.
+    expect(service.asked).toEqual([]);
     const wrapperRaw = await readRawMetadata(`connector_config:${CONNECTOR_SERVICE_CONFIG_ID}`);
     const wrapperUnsealed = readConnectorConfigFromDatabase<Record<string, unknown>>(
       CONNECTOR_SERVICE_CONFIG_ID,
@@ -190,10 +218,12 @@ describeDb("development instance provisioning", () => {
     try {
       await saveNangoSettings({
         secretKey: SYNTHETIC_CONNECTOR_SECRET,
-        serverUrl: CONNECTOR_SERVICE_URL,
+        serverUrl: service.url,
       });
+      expect(service.asked.length).toBeGreaterThan(0);
     } finally {
       _resetNangoConfigStoreForTests();
+      await service.close();
     }
     const screenRaw = await readRawMetadata(`connector_config:${CONNECTOR_SERVICE_CONFIG_ID}`);
     const screenUnsealed = readConnectorConfigFromDatabase<Record<string, unknown>>(
@@ -212,7 +242,7 @@ describeDb("development instance provisioning", () => {
     expect(JSON.parse(wrapperRaw!).secretKey.iv).not.toEqual(JSON.parse(screenRaw!).secretKey.iv);
     expect(wrapperUnsealed).toEqual(screenUnsealed);
     expect(wrapperUnsealed.secretKey).toBe(SYNTHETIC_CONNECTOR_SECRET);
-    expect(wrapperUnsealed.serverUrl).toBe(CONNECTOR_SERVICE_URL);
+    expect(wrapperUnsealed.serverUrl).toBe(service.url);
   }, 120_000);
 
   // -------------------------------------------------------------------------
