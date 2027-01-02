@@ -9,7 +9,7 @@
 // stands in scripts/audit/extension-coupling-gates.md, "The rules over the source text of a package".
 
 import { posix } from "node:path";
-import { CODE_FILE_RE, CTX_NON_PORT_KEYS, SOURCE_RULES, candidateFile, declaredServerEntry } from "./conformance-rules.mjs";
+import { CODE_FILE_RE, CTX_NON_PORT_KEYS, NODE_IMPORT_CONDITIONS, NODE_REQUIRE_CONDITIONS, SOURCE_RULES, candidateFile, declaredServerEntry, ownNamePath } from "./conformance-rules.mjs";
 
 // ---------------------------------------------------------------------------
 // 1. Imports — only public SDK entrypoints, no core-internal/deep-dist/
@@ -102,6 +102,7 @@ export function importFindings(pkg, relFiles, readCode, rules) {
         });
         continue;
       }
+      if (spec === ownName || spec.startsWith(`${ownName}/`)) continue; // own package, through its own exports
       if (/(^|\/)dist\//.test(spec)) {
         findings.push({
           rule: SOURCE_RULES.deepDist,
@@ -111,7 +112,6 @@ export function importFindings(pkg, relFiles, readCode, rules) {
         continue;
       }
       if (spec.startsWith("@cinatra-ai/")) {
-        if (spec === ownName || spec.startsWith(`${ownName}/`)) continue; // own package, fine
         if (spec.startsWith("@cinatra-ai/sdk-extensions")) {
           const sub = subpathFor(spec, "@cinatra-ai/sdk-extensions");
           if (sub === null || !rules.sdkExtensionsExports.includes(sub)) {
@@ -207,12 +207,14 @@ function resolveServerEntryFile(tree, pkg) {
 }
 
 /**
- * The relative names in `export * from "./x"` and `export {a} from "./x"`. Many such starts can have
- * the same `}` after them, and the text after that is read once.
+ * The names of the package's own files in `export * from "./x"` and `export {a} from "./x"`: a relative
+ * one, or the own name `ownName` and a path below it. Many such starts can have the same `}` after them,
+ * and the text after that is read once.
  */
-function localReExports(text) {
+function localReExports(text, ownName) {
   const start = /\bexport\s*[*{]/g;
-  const named = /\s*from\s*["'](\.\.?\/[^"']+)["']/y;
+  const named = /\s*from\s*["']([^"']+)["']/y;
+  const local = (name) => /^\.\.?\/./.test(name) || name === ownName || name.startsWith(`${ownName}/`);
   const names = [];
   let close = -1;
   let refused = -1;
@@ -226,7 +228,7 @@ function localReExports(text) {
     }
     named.lastIndex = end + 1;
     const found = named.exec(text);
-    if (found) {
+    if (found && local(found[1])) {
       names.push(found[1]);
       start.lastIndex = named.lastIndex;
     } else if (end === close) refused = close;
@@ -261,11 +263,15 @@ export function contextPortFindings(tree, pkg, readCode, rules) {
 
   const filesToScan = [entryFile];
   const entryText = readCode(entryFile);
-  for (const written of localReExports(entryText)) {
+  const files = { has: (rel) => tree.isFile(rel) };
+  const conditions = /\.cts$/i.test(entryFile) ? NODE_REQUIRE_CONDITIONS : NODE_IMPORT_CONDITIONS;
+  for (const written of localReExports(entryText, pkg.name)) {
     const folder = posix.dirname(entryFile);
+    const own = ownNamePath(pkg, files, entryFile, written, conditions);
     // A written name that no file stands for is looked up without its query or fragment, as the
     // release build does. They are cut from the written name, never from the folder.
-    const resolved = namedFile(tree, posix.join(folder, written), posix.join(folder, written.split(/[?#]/)[0]));
+    const names = own === undefined ? [posix.join(folder, written), posix.join(folder, written.split(/[?#]/)[0])] : own === null ? [] : [own];
+    const resolved = namedFile(tree, ...names);
     if (resolved && !filesToScan.includes(resolved)) filesToScan.push(resolved);
   }
 

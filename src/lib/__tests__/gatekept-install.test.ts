@@ -64,6 +64,9 @@ function extensionDetail(
   };
 }
 
+/** The authorize answer's end: Unix epoch SECONDS, two minutes ahead. */
+const EXPIRES_AT = Math.floor(Date.now() / 1000) + 120;
+
 const ORIGINAL_FLAG = process.env.CINATRA_GATEKEPT_INSTALL;
 
 beforeEach(() => {
@@ -111,7 +114,7 @@ describe("resolveGatekeptInstallConfig", () => {
           resolved_version: "1.2.3",
           broker_base_url: "https://marketplace.cinatra.ai/install/v1",
           closure: [{ name: "@scope/dep", version: "1.0.0" }],
-          expires_at: "2026-06-04T00:02:00Z",
+          expires_at: EXPIRES_AT,
         },
       },
     });
@@ -128,7 +131,7 @@ describe("resolveGatekeptInstallConfig", () => {
     expect(out.authorize.kind).toBe("connector");
     expect(out.authorize.resolvedVersion).toBe("1.2.3");
     expect(out.authorize.closure).toEqual([{ name: "@scope/dep", version: "1.0.0" }]);
-    expect(out.authorize.expiresAt).toBe("2026-06-04T00:02:00Z");
+    expect(out.authorize.expiresAt).toBe(new Date(EXPIRES_AT * 1000).toISOString());
   });
 
   it("explicit exact version passes straight through (no extensionGet listed-version lookup)", async () => {
@@ -143,7 +146,7 @@ describe("resolveGatekeptInstallConfig", () => {
           resolved_version: "1.2.3",
           broker_base_url: "https://marketplace.cinatra.ai/install/v1",
           closure: [],
-          expires_at: "2026-06-04T00:02:00Z",
+          expires_at: EXPIRES_AT,
         },
       },
     });
@@ -173,7 +176,7 @@ describe("resolveGatekeptInstallConfig", () => {
           resolved_version: "4.5.6",
           broker_base_url: "https://marketplace.cinatra.ai/install/v1",
           closure: [],
-          expires_at: "2026-06-04T00:02:00Z",
+          expires_at: EXPIRES_AT,
         },
       },
     });
@@ -263,7 +266,7 @@ describe("resolveGatekeptInstallConfig", () => {
           resolved_version: "1.0.0",
           broker_base_url: "https://marketplace.cinatra.ai/install/v1",
           closure: [],
-          expires_at: "2026-06-04T00:02:00Z",
+          expires_at: EXPIRES_AT,
         },
       },
     });
