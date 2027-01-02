@@ -4,7 +4,7 @@ import { PrimitiveRow } from "./primitive-row";
  * `.liner-notes` utility fixture row.
  *
  * Renders the spec §IX 5 liner-notes prose pattern: 2-column flow with a
- * burgundy italic-800 drop-cap and JetBrains Mono first-line small-caps.
+ * drop-cap in the logo colour (its type comes from the theme) and JetBrains Mono first-line small-caps.
  * The placeholder prose is long enough to exercise the column break + the
  * column rule. Use this as the visual reference when adopting `.liner-notes`
  * on a real call site (e.g. run summary, campaign retrospective).
