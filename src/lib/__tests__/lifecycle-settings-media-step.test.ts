@@ -172,6 +172,8 @@ vi.mock("@/lib/agents-store", async () => {
     "../../../packages/agents/src/effective-assigned-skills",
   );
   return {
+    // Every chosen skill of these runs is assigned; one that were not would leave the choice.
+    keepChosenSkills: async (ids: readonly string[]) => [...ids],
     getAssignedSkillIdsForAgent: async (agentId: string, actor: unknown, runScope: Parameters<typeof resolveEffectiveAssignedSkills>[1]) =>
       actor && agentId === world.named && world.installed.has(agentId) ? resolveEffectiveAssignedSkills(world.assigned, runScope).skillIds : [],
   };
