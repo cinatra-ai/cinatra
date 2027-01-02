@@ -25,9 +25,9 @@ import { getPostgresConnectionString, postgresSchema } from "@/lib/postgres-conf
  * are read right after it, and the role once more for the projects. The caller
  * uses only what is returned: the address, the settings and the key.
  *
- * The organization that counts is the one on the record of the connection; the
- * registration itself has none. A registration of one person serves that
- * person. What is not known is refused: a registration has to name its
+ * The organization that counts is the one on the record of the connection. A
+ * registration of one person serves that person, and one of an organization only
+ * a call of it. What is not known is refused: a registration has to name its
  * connection itself. One without a saved key names none, so it is used by nobody
  * here, and so is one whose connection has no record of its owner.
  */
@@ -76,7 +76,8 @@ async function stillStands(record: NonNullable<UseRow["connection"]>): Promise<b
 /**
  * A registration of one person or of one organization is for them only. The
  * stored word decides, not the reading of it for the lists. One of a team is
- * open to nobody, because it does not say which team.
+ * open to nobody, because it does not say which team, and so is one of the
+ * workspace.
  */
 function isOpenToCall(row: ExternalMcpServerRow, call: ConnectionCall): boolean {
   switch (row.scope) {
@@ -85,7 +86,6 @@ function isOpenToCall(row: ExternalMcpServerRow, call: ConnectionCall): boolean 
     case "org":
       return row.org_id === call.organizationId;
     case "global":
-    case "workspace":
       return row.org_id === null || row.org_id === call.organizationId;
     default:
       return false;

@@ -314,6 +314,11 @@ describe("canonical lifecycle status reachability guard", () => {
         // per-test schema (dropped in afterAll); the code under test never writes
         // installed_extension.
         "src/lib/artifacts/__tests__/connector-content-writers-moved-4529.integration.test.ts",
+        // Saved servers of a connector (cinatra#7174): its FIXTURE seeds the
+        // install rows of two connectors, with their access declaration, into the
+        // test's own schema, so the real use decision reads them. The code under
+        // test never writes installed_extension.
+        "src/lib/__tests__/connector-server.integration.test.ts",
         // Skill installations integration test (cinatra#7281): its FIXTURE seeds,
         // moves and archives install rows with raw SQL in a per-test schema of its
         // own, so the real install, read and edit of a skill meet them there. That

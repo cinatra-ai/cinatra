@@ -127,6 +127,7 @@ import {
 // family is loaded by its own loader (src/lib/lifecycle/publish-decision-island.ts,
 // see its header), imported on that branch only, so a gate paint loads exactly
 // the modules it always did.
+import type { ReviewTargetHeadersReading } from "@/lib/lifecycle/lifecycle-target-headers";
 import { REVIEW_ISLAND_CREDENTIAL_QUERY_PARAM } from "@/lib/lifecycle/review-island-credential";
 import {
   ISLAND_SOLE_PDF_FLOOR_CLASSES,
@@ -151,6 +152,7 @@ import {
   type ReviewSurfaceRoads,
 } from "@/app/artifacts/[id]/review-surface-roads";
 import { ReviewGateLoading } from "@cinatra-ai/agents/review-gate-states";
+import { ReviewTargetHeader } from "@cinatra-ai/agents/review-target-header";
 
 import { resolveReviewActorContext } from "@/app/agents/[vendor]/[packageName]/[instanceId]/review/[reviewTaskId]/review-actor";
 import { ReviewTargetPanel } from "@/app/agents/[vendor]/[packageName]/[instanceId]/review/[reviewTaskId]/review-target-panel";
@@ -439,10 +441,18 @@ export default async function ReviewTargetIslandPage({ searchParams }: PageProps
   // card's target header, one surface with its own rule. Every other document
   // keeps its body exactly as before.
   const soleFloor = drawn.length === 1 && !surface.agentSummary;
+  // THE ITEMS OF A PUBLISH CARD (Lifecycle cards XV.1): each stands in a frame of its own under its own header, and the
+  // card draws neither. The headers are read for this reader, as the card's own are.
+  const publishItems = publishRow !== null;
+  const readHeader = publishItems
+    ? (await import("@/lib/lifecycle/lifecycle-target-headers")).readPinnedTargetHeaders
+    : null;
   return (
     <div
       className={
-        soleFloor ? `${islandBodyClassName(scheme)} ${ISLAND_SOLE_PDF_FLOOR_CLASSES}` : islandBodyClassName(scheme)
+        publishItems
+          ? islandBodyClassName(scheme, true)
+          : soleFloor ? `${islandBodyClassName(scheme)} ${ISLAND_SOLE_PDF_FLOOR_CLASSES}` : islandBodyClassName(scheme)
       }
       data-conformance-id="review-target-island-body"
       // WHICH READING this document is: the gate's own state, named for the
@@ -513,7 +523,8 @@ export default async function ReviewTargetIslandPage({ searchParams }: PageProps
               // target, and each frame of a gate the card draws as pairs, which
               // names its one target (cinatra#4129). Only a document that still
               // draws several targets frames each of its panels here, as before.
-              framed={drawn.length > 1}
+              framed={!publishItems && drawn.length > 1}
+              header={readHeader?.([stream.target], actorCtx, false) ?? null}
               // The TRUSTED organization scope, from the reader this island just
               // authorized — never from the query string and never from the
               // display props. The form rung reads the pinned bytes under it.
@@ -553,22 +564,36 @@ export default async function ReviewTargetIslandPage({ searchParams }: PageProps
 function StreamedReviewTarget({
   prepared,
   framed,
+  header,
   orgId,
 }: {
   prepared: ReviewTargetStream["prepared"];
   /** Whether this panel draws its own frame (cinatra#3441) — see the caller. */
   framed: boolean;
+  /** The reading of this item's own header, or `null` where the card draws it. */
+  header: Promise<ReviewTargetHeadersReading> | null;
   orgId: string;
 }) {
   const target = use(prepared);
+  const named = header ? use(header).headers?.[0] : undefined;
+  // cinatra#3092 — which item this panel is: its pinned revision, on the host's own wrapper, for the open-in-the-CMS
+  // listener. A plain block, so the island still measures its height from a child that has a box.
+  const panel = (
+    <div data-island-target-key={target.target.representationRevisionId}>
+      <ReviewTargetPanel prepared={target} orgId={orgId} framed={framed} />
+    </div>
+  );
   return (
     <>
-      {/* cinatra#3092 — which item this panel is: its pinned revision, on the
-          host's own wrapper, for the open-in-the-CMS listener. A plain block, so
-          the island still measures its height from a child that has a box. */}
-      <div data-island-target-key={target.target.representationRevisionId}>
-        <ReviewTargetPanel prepared={target} orgId={orgId} framed={framed} />
-      </div>
+      {header ? (
+        <div
+          data-slot="review-target-frame"
+          className="overflow-hidden rounded-2xl border border-line bg-surface-strong"
+        >
+          {named ? <ReviewTargetHeader header={named} inPanel /> : null}
+          {panel}
+        </div>
+      ) : panel}
       {/* The card's idle-progress bound restarts on this: a gate that is still
           streaming panels is never painted over with a failure plate. */}
       <IslandPanelMountedSignal />

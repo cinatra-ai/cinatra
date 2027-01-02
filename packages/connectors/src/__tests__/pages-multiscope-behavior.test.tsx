@@ -64,7 +64,9 @@ vi.mock("@cinatra-ai/extensions/connection-identity-store", () => ({
   listNangoConnectionsForScopeFilter: vi.fn(async () => [
     { id: "c-team", connectorPackageId: TEAM_PKG, organizationId: ORG, ownerUserId: OTHER },
     { id: "c-proj", connectorPackageId: PROJ_PKG, organizationId: ORG, ownerUserId: OTHER },
-    { id: "c-mine", connectorPackageId: MINE_PKG, organizationId: ORG, ownerUserId: ACTOR },
+    { id: "c-mine", connectorPackageId: MINE_PKG, connectorKey: "externalMcp", organizationId: ORG, ownerUserId: ACTOR },
+    // An outside server serves only the organization it was saved in (cinatra#7174).
+    { id: "c-elsewhere", connectorPackageId: BARE_PKG, connectorKey: "externalMcp", organizationId: "org-other", ownerUserId: ACTOR },
     { id: "c-rt", connectorPackageId: RT_TEAM_PKG, organizationId: ORG, ownerUserId: OTHER },
   ]),
 }));

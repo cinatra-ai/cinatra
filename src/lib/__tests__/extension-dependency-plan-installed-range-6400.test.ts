@@ -288,6 +288,17 @@ describe("an installed own-scope dependency without a publish record satisfies a
     expect(member(p, LIB)).toMatchObject({ version: "1.1.0", alreadyInstalled: true });
   });
 
+  // #9267: the installed row overrides the version of the image, so only its version counts.
+  it.each([
+    { image: "1.1.0", installed: "1.0.0" },
+    { image: "1.0.0", installed: "1.1.0" },
+  ])("beside a bundled $image the installed $installed is the one that counts", async ({ image, installed }) => {
+    world("^1.0.0", { "1.0.0": { kind: "agent" }, "1.1.0": { kind: "agent" } });
+    const bundled = { ...row(LIB, image, null), source: { type: "bundled", packageName: LIB, version: image } } as InstalledExtension;
+    const p = await plan([bundled, row(LIB, installed, null, { ownerLevel: "workspace" }), row(OTHER, "2.0.0")]);
+    expect(member(p, LIB)).toMatchObject({ version: installed, alreadyInstalled: true });
+  });
+
   it("an installed version the registry no longer lists is refused (nothing to read it from)", async () => {
     world("^1.0.0", { "1.0.0": { kind: "agent" }, "2.0.0": { kind: "agent" } });
     await expect(plan([row(LIB, "1.5.0"), row(OTHER, "2.0.0")])).rejects.toThrow(

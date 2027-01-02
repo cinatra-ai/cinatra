@@ -54,6 +54,8 @@ import * as protocol from "@cinatra-ai/agent-ui-protocol";
 // the file loads where the export does not exist yet.
 const GATE_DRAWING_HINT = (protocol as Record<string, unknown>).GATE_DRAWING_HINT as string;
 
+vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
+
 const screenStateMock = vi.fn();
 vi.mock("../agent-hitl-screen-actions", () => ({
   getAgentHitlScreenStateAction: (input: { runId: string }) => screenStateMock(input),
@@ -66,6 +68,7 @@ vi.mock("../hitl-actions", () => ({
   rejectReviewTask: vi.fn(async () => undefined),
 }));
 
+import { ReviewDecisionBar } from "../review-decision-bar";
 import { LifecycleCardSurfaceProvider } from "../lifecycle-card-runtime";
 import { fieldRendererRegistry } from "../field-renderer-registry";
 import { AgentHitlScreenCard, hitlGateKey } from "../agent-hitl-screen-card";
@@ -215,6 +218,20 @@ async function fieldsRegionOn(host: LifecycleCardHost): Promise<HTMLElement> {
     return found;
   });
 }
+
+it.each([...SUBORDINATE_HOSTS, ...PRIMARY_HOSTS])("%s: the review note stays outside the HITL field scope", (host) => {
+  const { container } = render(
+    <LifecycleCardSurfaceProvider host={host} auth={host === "site_widget" ? WIDGET_AUTH : undefined}>
+      <ReviewDecisionBar permissions={{ canDecide: true, canComment: true }} submitAction={vi.fn()} />
+    </LifecycleCardSurfaceProvider>,
+  );
+  const note = container.querySelector('textarea[data-testid="review-rationale"]')!;
+  expect(note.closest(".lifecycle-fields-subordinate")).toBeNull();
+  const sharedClass = render(<Textarea />).container.querySelector("textarea")!.className;
+  // red-first-expect: review note keeps the shared textarea classes
+  expect(note.className, "review note keeps the shared textarea classes").toBe(sharedClass);
+  expect(note.parentElement!.querySelector('button, [role="button"], input[type="submit"]')).toBeNull();
+});
 
 const classesOf = (el: Element) => el.className.split(/\s+/).filter(Boolean);
 
@@ -547,7 +564,6 @@ describe("§I — the mid-run gate keeps the shape it already had, on every host
     });
   }
 
-  // red-first-expect: the mid-run renderer is not told to hide its submit: expected 'true' to be 'false'
   it.each([...SUBORDINATE_HOSTS, ...PRIMARY_HOSTS])(
     "%s: the renderer keeps its own control and the card keeps its own Continue",
     async (host) => {

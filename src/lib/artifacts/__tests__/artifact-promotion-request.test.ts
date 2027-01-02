@@ -92,6 +92,20 @@ describe("requestArtifactPromotion", () => {
     });
   });
 
+  it("a run asks only for a row inside its own place, not for one it may merely read (cinatra#7659)", async () => {
+    const asRun: ActorContext = {
+      ...actor,
+      oboCeiling: [{ tier: "team", id: "team-1" }, { tier: "organization", id: "org-1" }],
+    };
+    createRequestMock.mockResolvedValue({ ok: true, request: { id: "req-3" } });
+    const row = { artifactId: "obj-1", ownerLevel: "team", ownerId: "team-1", visibility: "team", projectId: null };
+    getArtifactMock.mockReturnValue({ ...row, ownerLevel: "organization", ownerId: "org-1", visibility: "organization" });
+    expect(await requestArtifactPromotion({ ...baseInput, actor: asRun })).toMatchObject({ ok: false, code: "not_found" });
+    expect(createRequestMock).not.toHaveBeenCalled();
+    getArtifactMock.mockReturnValue(row);
+    expect(await requestArtifactPromotion({ ...baseInput, actor: asRun })).toMatchObject({ ok: true });
+  });
+
   it("omits targetTeamId from the create input when not provided (org target)", async () => {
     getArtifactMock.mockReturnValue({ id: "obj-1" });
     createRequestMock.mockResolvedValue({ ok: true, request: { id: "req-2" } });

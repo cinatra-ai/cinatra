@@ -23,6 +23,7 @@ import {
   type NormalizedResourceScope,
 } from "@/lib/scope-filter";
 import { buildConnectionScopeEntries } from "@/lib/connection-scope-entries";
+import { servesOrganization } from "@/lib/connection-use-gate";
 import { listNangoConnectionsForScopeFilter } from "@cinatra-ai/extensions/connection-identity-store";
 import { readExtensionAccessPolicies } from "@cinatra-ai/extensions/permissions-store";
 // Readiness comes from the registry's per-connector probes; importing the
@@ -108,7 +109,7 @@ export async function ConnectorsPage({ searchParams }: ConnectorsPageProps) {
   // from the connector's shipped cinatra/config.json (cinatra#955 — the
   // legacy hand-catalog tier is deleted).
   const connectionRows = actorUserId
-    ? await listNangoConnectionsForScopeFilter(activeOrgId, actorUserId)
+    ? (await listNangoConnectionsForScopeFilter(activeOrgId, actorUserId)).filter((row) => servesOrganization(row, activeOrgId))
     : [];
   const connectionPolicies = await readExtensionAccessPolicies(
     "connection",
@@ -130,7 +131,7 @@ export async function ConnectorsPage({ searchParams }: ConnectorsPageProps) {
   // built-in probe module or at runtime); a connector without a probe reads
   // not connected, cause unknown. A connector can answer itself in the cases that
   // `readConnectorReadiness` names. Read only for the cards the actor can see.
-  const readinessContext = { userId: session.user?.id ?? null };
+  const readinessContext = { userId: session.user?.id ?? null, organizationId: activeOrgId };
   // cinatra#658 (F1): the card filter is now RUNTIME-SOURCED (the #657 payoff).
   // A catalog connector is shown iff it is "installed" for THIS actor — a live
   // (active|locked) addressable canonical `installed_extension` row OR (no

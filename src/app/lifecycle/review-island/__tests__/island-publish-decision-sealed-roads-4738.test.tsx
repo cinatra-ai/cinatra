@@ -197,9 +197,9 @@ function streams(node: ReactNode): Streamed[] {
   return streams(props.children);
 }
 
-// The streamed target's props: its preparation, whether it frames itself, and the trusted organization. Nothing else,
+// The streamed target's props: its preparation, whether it frames itself, its header, and the trusted organization. Nothing else,
 // so no stored capture pair rides along to the panel (cinatra#3862 leg 8).
-const STREAMED_PROPS = ["framed", "orgId", "prepared"];
+const STREAMED_PROPS = ["framed", "header", "orgId", "prepared"];
 
 async function paint(): Promise<{ bytes: Record<string, unknown>; props: string[] }> {
   const ref = encodePublishDecisionIslandRef({ ...ROW, versions: versionsNow() })!;
@@ -290,13 +290,16 @@ describe("a credentialed publish-decision island", () => {
 
   it("serves no bytes for a target the reader keeps the run for but may not read as an artifact", async () => {
     const { bytes } = await paint();
+    // The page read the item's header already. Only the reads of the byte route count below.
+    objectReads.length = 0;
     expect((await serveBytes(bytes.preview as string)).status).toBe(200);
     // The run stays readable; only the artifact's own read (`object.read`) now refuses this reader.
     state.objectReadDenied = new Set(["art-1"]);
     expect((await serveBytes(bytes.preview as string)).status).toBe(404);
     expect((await serveBytes(bytes.download as string)).status).toBe(404);
     // The read ran as the sealed user, in the sealed organization.
-    expect(objectReads.some((r) => r.artifactId === "art-1" && r.orgId === "org-1" && r.actor?.principalId === "u1")).toBe(true);
+    expect(objectReads.length).toBeGreaterThan(0);
+    expect(objectReads.every((r) => r.artifactId === "art-1" && r.orgId === "org-1" && r.actor?.principalId === "u1")).toBe(true);
   });
 
   it("mints nothing for a target the core floors as read-denied, and draws no capture pair for it", async () => {

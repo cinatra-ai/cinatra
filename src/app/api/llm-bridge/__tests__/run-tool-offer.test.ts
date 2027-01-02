@@ -428,3 +428,51 @@ describe.each(PROVIDERS)("the Cinatra tools of a call of a run (%s)", (provider)
     expect(await offeredTools(MADE_UP_EDITOR_PACKAGE)).toEqual([]);
   });
 });
+
+describe("a model step of a test run (cinatra#6310)", () => {
+  const OUTSIDE = "example-connector-toolbox";
+  const step = async (toolbox_ids: string[] | undefined) => {
+    const row = { ...RUN, sourceType: "agent_builder" };
+    readAgentRunByTokenHashMock.mockResolvedValue(row);
+    readAgentRunByIdMock.mockResolvedValue(row);
+    const res = await POST(makeReq({ user: "hi", toolbox_ids }, { "x-cinatra-run-token": "raw-run-token" }));
+    return { status: res.status, body: await res.json(), calls: generateMock.mock.calls.length };
+  };
+
+  it.each([[[OUTSIDE]], [["cinatra-mcp", OUTSIDE]]])("with the toolboxes %j is not run", async (toolboxes) => {
+    const { isTestAgentRun } = await import("@/lib/authz/test-agent-run");
+    vi.mocked(isTestAgentRun).mockResolvedValueOnce(true);
+    expect(await step(toolboxes)).toMatchObject({
+      status: 403, calls: 0,
+      body: { code: "test_run_only_reads", error: expect.stringMatching(/Cinatra's own tools only/) },
+    });
+    expect(isTestAgentRun).toHaveBeenCalledWith(RUN.id);
+  });
+
+  it.each([[undefined], [["cinatra-mcp"]], [["cinatra-mcp", "web_search"]], [[]]])("with the toolboxes %j runs, without a look at the run", async (toolboxes) => {
+    const { isTestAgentRun } = await import("@/lib/authz/test-agent-run");
+    vi.mocked(isTestAgentRun).mockClear();
+    expect(await step(toolboxes)).toMatchObject({ status: 200, calls: 1 });
+    expect(isTestAgentRun).not.toHaveBeenCalled();
+  });
+
+  it("names a connector's toolbox as before in an ordinary run", async () => {
+    expect(await step([OUTSIDE])).toMatchObject({ status: 200, calls: 1 });
+  });
+
+  // The call names its run by the context id alone: it carries no run token, or one that resolves no run.
+  it.each([
+    ["no run token", {}],
+    ["a run token that resolves no run", { "x-cinatra-run-token": "raw-run-token" }],
+  ])("is asked for the run of the context id, with %s", async (_case, token) => {
+    const { isTestAgentRun } = await import("@/lib/authz/test-agent-run");
+    readAgentRunByContextIdMock.mockResolvedValue({ ...RUN, a2aContextId: "ctx-1" });
+    const call = () => POST(makeReq({ user: "hi", toolbox_ids: [OUTSIDE] }, { ...token, "x-cinatra-a2a-context-id": "ctx-1" }));
+    vi.mocked(isTestAgentRun).mockResolvedValueOnce(true);
+    const refused = await call();
+    expect([refused.status, (await refused.json()).code]).toEqual([403, "test_run_only_reads"]);
+    expect(generateMock).not.toHaveBeenCalled();
+    expect((await call()).status).toBe(200);
+    expect(generateMock).toHaveBeenCalledOnce();
+  });
+});

@@ -45,8 +45,8 @@ export type MarketplaceFailureOperation = "install" | "update" | "restore";
 
 /**
  * What a marketplace lifecycle FORM action returns to the client on FAILURE.
- * The success path never returns (it `redirect()`s, which throws a NEXT_REDIRECT
- * sentinel), so a returned value always means failure. The category is the ONLY
+ * The success path returns nothing (it `redirect()`s, which throws a NEXT_REDIRECT
+ * sentinel, or reads the page again), so a returned value always means failure. The category is the ONLY
  * thing crossing the boundary — never raw error text. A server-action RETURN
  * value is not masked by Next.js production builds (only THROWN errors are), so
  * the category reliably reaches the client where a thrown message would not.
@@ -86,7 +86,7 @@ export type MarketplaceInstallFailureResult = {
 
 /**
  * What a marketplace lifecycle FORM action returns to the client on FAILURE.
- * A success never returns (it `redirect()`s), so a returned value always means
+ * A success returns nothing, so a returned value always means
  * the operation did not take.
  */
 export type MarketplaceInstallActionResult = MarketplaceInstallFailureResult;

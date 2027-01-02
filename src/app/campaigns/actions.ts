@@ -17,7 +17,7 @@ import {
   getLlmProviderSurface,
   requireLlmProviderSurface,
 } from "@/lib/llm-provider-surfaces";
-import { requireAuthSession, requireAdminSession, isPlatformAdmin, resolveOrgRoleForSession, getActorContext } from "@/lib/auth-session";
+import { requireAuthSession, requireAdminSession, isPlatformAdmin, getActorContext } from "@/lib/auth-session";
 import { DefaultLlmProviderNotActiveError, updateDefaultLlmProvider } from "@/lib/admin/default-llm-provider-mutation";
 // S3 (cinatra#2388): every global default-provider writer routes through the
 // provider-commit machine's Administration transition.
@@ -32,9 +32,6 @@ import {
   insertExternalMcpServerStrict,
   updateExternalMcpServerGuarded,
   ExternalMcpServerWriteConflictError,
-  saveTwentyConnection,
-  disconnectTwentyConnection,
-  TwentyConnectionError,
   type ExternalMcpServerScope,
 } from "@/lib/external-mcp-registry";
 import {
@@ -593,78 +590,3 @@ export async function saveDevExtensionsSettingsAction(formData: FormData) {
 void createNotification;
 void importNangoConnection;
 void ensureNangoIntegration;
-
-// ---------------------------------------------------------------------------
-// Twenty CRM connect flow (issue cinatra-ai/twenty-connector#39).
-//
-// These two actions back the twenty-connector setup page's connect/disconnect
-// forms. They own the AUTHORIZATION boundary host-side (derived from the trusted
-// session — never from connector/package input) and delegate the guard + live
-// probe + Nango import + row write to the host `twenty-connection-service`.
-// The instance-global Twenty workspace is shared, LLM-adjacent connector state,
-// so a write requires org-manager / platform-admin authority (mirrors the
-// /api/nango/connections/save app-scope authz). The pasted API key transits this
-// server action only and is never logged.
-// ---------------------------------------------------------------------------
-
-function twentyConnectorSetupHref(): string {
-  // getConnectorSetupHref expects a BARE descriptor slug (e.g. "twenty-connector"),
-  // not a vendor-prefixed one — a vendor-prefixed slug never resolves, so the
-  // lookup silently fell through to the hardcoded fallback on every call.
-  return (
-    getConnectorSetupHref("twenty-connector") ??
-    "/connectors/cinatra-ai/twenty-connector/setup"
-  );
-}
-
-async function requireTwentyConnectManager(): Promise<
-  { userId: string; organizationId: string | null } | null
-> {
-  const session = await requireAuthSession();
-  const orgRole = await resolveOrgRoleForSession(session);
-  const allowed =
-    isPlatformAdmin(session) || orgRole === "org_owner" || orgRole === "org_admin";
-  if (!allowed) return null;
-  return {
-    userId: session.user.id,
-    organizationId: session.session?.activeOrganizationId ?? null,
-  };
-}
-
-export async function saveTwentyConnectionAction(formData: FormData): Promise<void> {
-  const base = twentyConnectorSetupHref();
-  const owner = await requireTwentyConnectManager();
-  if (!owner) {
-    // Codes-only flash: the connector dispatch route's schema-config island maps
-    // the code to a static toast (never toasts URL-derived text).
-    redirect(`${base}?error=admin-only`);
-  }
-  const instanceUrl = String(formData.get("instanceUrl") ?? "");
-  const apiKey = String(formData.get("apiKey") ?? "");
-  let failed = false;
-  try {
-    await saveTwentyConnection({ instanceUrl, apiKey, owner });
-  } catch (err) {
-    // Log the vetted message server-side; emit a stable code (never place the
-    // message — which could embed request payload — into the redirect URL).
-    console.error(
-      "[twenty] connect failed:",
-      err instanceof TwentyConnectionError ? err.message : err,
-    );
-    failed = true;
-  }
-  if (failed) {
-    redirect(`${base}?error=connect-failed`);
-  }
-  redirect(`${base}?saved=1`);
-}
-
-export async function disconnectTwentyConnectionAction(formData: FormData): Promise<void> {
-  void formData; // the disconnect form carries no fields; the param satisfies `<form action>`
-  const base = twentyConnectorSetupHref();
-  if (!(await requireTwentyConnectManager())) {
-    redirect(`${base}?error=admin-only`);
-  }
-  await disconnectTwentyConnection();
-  redirect(`${base}?deleted=1`);
-}

@@ -126,6 +126,8 @@ export async function listNangoConnectionsByOwner(
  *     cross-org guard to contain a null-org row).
  *   • organizationId null → ONLY null-org rows (an org-less actor never
  *     discovers org-owned rows).
+ *
+ * @internal Only tests of the older resolver read it.
  */
 export async function listNangoConnectionsByConnector(
   organizationId: string | null,

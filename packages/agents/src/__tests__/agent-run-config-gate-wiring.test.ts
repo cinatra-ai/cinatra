@@ -79,7 +79,7 @@ describe("immediate-trigger surface routes through the config-needs run gate", (
 
   it("refuses BEFORE any trigger row or schedule is created (fail-closed)", () => {
     const gateIdx = svc.indexOf(
-      "const notReady = await immediateTriggerConfigBlock(run.templateId, run.runBy ?? null)",
+      "const notReady = await immediateTriggerConfigBlock(run.templateId, run.runBy ?? null, run.orgId ?? null)",
     );
     const upsertIdx = svc.indexOf("await createOrUpdateRunTrigger(");
     const scheduleIdx = svc.indexOf("const installed = await installSchedule(");

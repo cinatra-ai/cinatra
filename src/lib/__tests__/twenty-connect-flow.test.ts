@@ -1,26 +1,27 @@
 // Coverage for the Twenty connect flow that lives in external-mcp-registry.ts
 // (issue cinatra-ai/twenty-connector#39): the URL/SSRF guard, the MANDATORY live
 // probe before any persistence (fail-closed), the Nango import under the SHARED
-// external-MCP provider + readback-verify, and the singleton row write. The key
+// external-MCP provider + readback-verify, and the row write. The key
 // must never reach persistence when the probe fails, must never appear in a
 // failure message, and the row must carry only the connection id (no key column).
 
 import { describe, it, expect, beforeEach, vi } from "vitest";
+import { answerForConnectorServers } from "./helpers/connector-servers-in-memory";
 
 vi.mock("server-only", () => ({}));
 
-// The external-MCP row CRUD (upsert / fresh-read / delete) runs through the
-// postgres layer — mock it so we can drive the fresh-read result and capture the
-// row INSERT values.
-let selectRows: Record<string, unknown>[] = [];
-const runPostgresQueriesSync = vi.fn((arg: { queries: { text: string; values?: unknown[] }[] }) => {
-  const text = arg.queries[0]?.text ?? "";
-  if (/^\s*SELECT/i.test(text)) return [{ rows: selectRows, rowCount: selectRows.length }];
-  return [{ rows: [], rowCount: 1 }];
-});
-vi.mock("@/lib/postgres-sync", () => ({
-  runPostgresQueriesSync: (...a: unknown[]) => runPostgresQueriesSync(...(a as [never])),
+const state = vi.hoisted(() => ({
+  servers: new Map<string, Record<string, unknown>>(),
+  identities: [] as never[],
+  grants: new Set<string>(),
 }));
+vi.mock("@/lib/postgres-async", () => ({
+  runPostgresQueriesAsync: async (input: { queries: { text: string; values?: unknown[] }[] }) =>
+    input.queries.map((query) => answerForConnectorServers(state, query)),
+}));
+vi.mock("@/lib/postgres-sync", () => ({ runPostgresQueriesSync: () => [{ rows: [], rowCount: 0 }] }));
+vi.mock("@/lib/connection-identity-seam", () => ({ SHARED_CONNECTION_SEED: {} }));
+vi.mock("@/lib/connection-use-gate", () => ({ EXTERNAL_MCP_CONNECTOR_PACKAGE_SENTINEL: "@unit/external-mcp" }));
 vi.mock("@/lib/database", () => ({
   getPostgresConnectionString: () => "postgres://test",
   ensurePostgresSchema: () => {},
@@ -37,7 +38,7 @@ const isNangoConfigured = vi.fn();
 vi.mock("@/lib/nango-system", () => ({
   ensureNangoIntegration: (...a: unknown[]) => ensureNangoIntegration(...a),
   importNangoConnection: (...a: unknown[]) => importNangoConnection(...a),
-  deleteNangoConnection: (...a: unknown[]) => deleteNangoConnection(...a),
+  deleteNangoConnectionStrict: (...a: unknown[]) => deleteNangoConnection(...a),
   getNangoCredentials: (...a: unknown[]) => getNangoCredentials(...a),
   isNangoConfigured: (...a: unknown[]) => isNangoConfigured(...a),
 }));
@@ -45,9 +46,7 @@ vi.mock("@/lib/nango-system", () => ({
 import {
   normalizeTwentyInstanceUrl,
   saveTwentyConnection,
-  disconnectTwentyConnection,
   TwentyConnectionError,
-  TWENTY_WORKSPACE_ROW_ID,
 } from "@/lib/external-mcp-registry";
 import * as externalMcpRegistry from "@/lib/external-mcp-registry";
 
@@ -59,40 +58,20 @@ function mockFetch(status: number, ok = status >= 200 && status < 300) {
   return f;
 }
 
-/** A raw DB row (snake_case) as external_mcp_servers returns for the fresh read. */
-function rawRow(overrides: Record<string, unknown> = {}) {
-  return {
-    id: TWENTY_WORKSPACE_ROW_ID,
-    label: "Twenty CRM",
-    server_url: "https://old.example.com/mcp",
-    nango_connection_id: "twenty-workspace-oldhash00000000",
-    scope: "workspace",
-    org_id: null,
-    user_id: null,
-    enabled: true,
-    allowed_tools: null,
-    allowed_catalog_tools: ["find_companies"],
-    created_at: "2026-01-01",
-    updated_at: "2026-01-01",
-    ...overrides,
-  };
-}
-
-/** The captured INSERT/UPDATE row values (upsert) from the postgres mock. */
-function upsertValues(): unknown[] | undefined {
-  const call = runPostgresQueriesSync.mock.calls.find((c) =>
-    /INSERT INTO .*external_mcp_servers/i.test((c[0] as { queries: { text: string }[] }).queries[0].text),
-  );
-  return call ? (call[0] as { queries: { values?: unknown[] }[] }).queries[0].values : undefined;
+const HOLDER = { packageName: "@unit/connector", userId: "person-1", organizationId: "org-1" };
+const save = (instanceUrl: string, apiKey = SECRET) => saveTwentyConnection({ instanceUrl, apiKey, holder: HOLDER });
+/** The stored servers, without the key anywhere in them. */
+function storedServers() {
+  const rows = [...state.servers.values()];
+  expect(JSON.stringify(rows)).not.toContain(SECRET);
+  return rows;
 }
 
 beforeEach(() => {
   vi.clearAllMocks();
   vi.unstubAllGlobals();
-  selectRows = [];
-  // Clear the module's globalThis-anchored 30s row cache so getExternalMcpServerById
-  // re-reads selectRows each test.
-  (globalThis as Record<string, unknown>).__cinatraExternalMcpServerCache = null;
+  state.servers.clear();
+  state.identities.length = 0;
   isNangoConfigured.mockReturnValue(true);
   getNangoCredentials.mockResolvedValue({ apiKey: SECRET });
 });
@@ -133,7 +112,7 @@ describe("normalizeTwentyInstanceUrl", () => {
 
 describe("saveTwentyConnection", () => {
   it("requires an API key", async () => {
-    await expect(saveTwentyConnection({ instanceUrl: "https://x.example", apiKey: "" })).rejects.toThrow(
+    await expect(save("https://x.example", "")).rejects.toThrow(
       TwentyConnectionError,
     );
     expect(importNangoConnection).not.toHaveBeenCalled();
@@ -143,7 +122,7 @@ describe("saveTwentyConnection", () => {
     isNangoConfigured.mockReturnValue(false);
     const f = mockFetch(200);
     await expect(
-      saveTwentyConnection({ instanceUrl: "https://crm.example.com", apiKey: SECRET }),
+      save("https://crm.example.com"),
     ).rejects.toThrow(TwentyConnectionError);
     expect(f).not.toHaveBeenCalled();
     expect(importNangoConnection).not.toHaveBeenCalled();
@@ -152,24 +131,24 @@ describe("saveTwentyConnection", () => {
   it("rejects an unauthorized key WITHOUT importing or writing the row", async () => {
     mockFetch(401);
     await expect(
-      saveTwentyConnection({ instanceUrl: "https://crm.example.com", apiKey: SECRET }),
+      save("https://crm.example.com"),
     ).rejects.toThrow(/rejected/i);
     expect(importNangoConnection).not.toHaveBeenCalled();
-    expect(upsertValues()).toBeUndefined();
+    expect(storedServers()).toEqual([]);
   });
 
   it("rejects an unreachable instance WITHOUT importing or writing the row", async () => {
     mockFetch(500);
     await expect(
-      saveTwentyConnection({ instanceUrl: "https://crm.example.com", apiKey: SECRET }),
+      save("https://crm.example.com"),
     ).rejects.toThrow(/reach/i);
     expect(importNangoConnection).not.toHaveBeenCalled();
-    expect(upsertValues()).toBeUndefined();
+    expect(storedServers()).toEqual([]);
   });
 
-  it("imports under the shared provider (URL-derived id) + writes the singleton row on a good probe", async () => {
+  it("imports under the shared provider and writes the server of the person on a good probe", async () => {
     mockFetch(200);
-    await saveTwentyConnection({ instanceUrl: "https://crm.example.com/", apiKey: SECRET });
+    await save("https://crm.example.com/");
 
     expect(ensureNangoIntegration).toHaveBeenCalledWith(
       expect.objectContaining({ providerConfigKey: "cinatra-external-mcp", provider: "private-api-bearer" }),
@@ -177,58 +156,25 @@ describe("saveTwentyConnection", () => {
     const importArgs = importNangoConnection.mock.calls[0][0];
     expect(importArgs.providerConfigKey).toBe("cinatra-external-mcp");
     expect(importArgs.credentials).toEqual({ type: "API_KEY", apiKey: SECRET });
-    expect(importArgs.connectionId).toMatch(/^twenty-workspace-[0-9a-f]{16}$/);
-
-    // Row INSERT values: [id, label, server_url, nango_connection_id, scope, org_id, user_id, enabled, allowed_tools, allowed_catalog_tools]
-    const v = upsertValues();
-    expect(v).toBeDefined();
-    expect(v![0]).toBe(TWENTY_WORKSPACE_ROW_ID);
-    expect(v![2]).toBe("https://crm.example.com/mcp");
-    expect(v![3]).toBe(importArgs.connectionId); // row binds the same url-derived connection id
-    expect(v![4]).toBe("workspace");
-    expect(v![9]).toEqual(["find_companies", "find_people", "find_one_company", "find_one_person", "get_views"]);
-    // The key is never among the persisted row values.
-    expect(JSON.stringify(v)).not.toContain(SECRET);
+    expect(storedServers()).toEqual([
+      expect.objectContaining({
+        org_id: "org-1",
+        server_url: "https://crm.example.com/mcp",
+        nango_connection_id: importArgs.connectionId,
+        allowed_catalog_tools: ["find_companies", "find_people", "find_one_company", "find_one_person", "get_views"],
+      }),
+    ]);
   });
 
   it("fails closed on a readback mismatch and never leaks the key in the message", async () => {
     mockFetch(200);
     getNangoCredentials.mockResolvedValue({ apiKey: "DIFFERENT" });
-    const err = await saveTwentyConnection({
-      instanceUrl: "https://crm.example.com",
-      apiKey: SECRET,
-    }).catch((e) => e);
-    expect(err).toBeInstanceOf(TwentyConnectionError);
+    const err = await save("https://crm.example.com").catch((e) => e);
+    expect(err.message).toMatch(/readback mismatch/);
     expect(String(err.message)).not.toContain(SECRET);
-    expect(upsertValues()).toBeUndefined();
+    expect(storedServers()).toEqual([]);
   });
 
-  it("removes the PREVIOUS instance's Nango key after a URL change", async () => {
-    mockFetch(200);
-    selectRows = [rawRow({ nango_connection_id: "twenty-workspace-oldhash00000000" })];
-    await saveTwentyConnection({ instanceUrl: "https://new.example.com", apiKey: SECRET });
-    const newConnId = importNangoConnection.mock.calls[0][0].connectionId;
-    expect(newConnId).not.toBe("twenty-workspace-oldhash00000000");
-    expect(deleteNangoConnection).toHaveBeenCalledWith("cinatra-external-mcp", "twenty-workspace-oldhash00000000");
-  });
-});
-
-describe("disconnectTwentyConnection", () => {
-  it("deletes the row and the bound Nango connection (via a FRESH read)", async () => {
-    selectRows = [rawRow({ nango_connection_id: "twenty-workspace-abc123" })];
-    await disconnectTwentyConnection();
-    const deleted = runPostgresQueriesSync.mock.calls.some((c) =>
-      /DELETE FROM .*external_mcp_servers/i.test((c[0] as { queries: { text: string }[] }).queries[0].text),
-    );
-    expect(deleted).toBe(true);
-    expect(deleteNangoConnection).toHaveBeenCalledWith("cinatra-external-mcp", "twenty-workspace-abc123");
-  });
-
-  it("still removes the row when there is no bound connection", async () => {
-    selectRows = [];
-    await disconnectTwentyConnection();
-    expect(deleteNangoConnection).not.toHaveBeenCalled();
-  });
 });
 
 describe("the exports of the registry", () => {

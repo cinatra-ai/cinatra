@@ -154,12 +154,13 @@ describe("the publish card's Allow waits until the items are shown", () => {
     expect(decline(root).disabled).toBe(false);
   });
 
-  it("a widget row that lends the frame no credential draws the empty region, so Allow waits with the line", async () => {
+  it("a widget row that lends the frame no credential says the items could not be shown, so Allow waits with the line", async () => {
     const islandSrc = "/lifecycle/review-island?ref=OtherRef&ic=sealed-credential";
     const root = await mountWidget([{ ...ITEMS_ROW, islandSrc }], okDoor());
     expect(root.querySelector("iframe")).toBeNull();
     expect(approve(root).disabled).toBe(true);
-    expect(lineOf(root)?.getAttribute("data-conformance-id")).toBe("publish-allow-waits-empty");
+    // red-first-expect: the refused row
+    expect(lineOf(root)?.getAttribute("data-conformance-id"), "the refused row").toBe("publish-allow-waits-refused");
     expect(decline(root).disabled).toBe(false);
   });
 

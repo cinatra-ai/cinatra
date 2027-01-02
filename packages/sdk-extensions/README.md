@@ -25,7 +25,7 @@ privileged host capability through the injected `ctx` ports — never via a
 
 ## ABI version
 
-The SDK ABI is **`2.32.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
+The SDK ABI is **`2.33.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
 [`src/register.ts`](src/register.ts) — the authoritative source of truth, also
 mirrored as `cinatra.sdkAbiVersion` in this package's `package.json`). A CI gate
 asserts this README, the `register.ts` constant, and the `package.json` field
@@ -245,6 +245,13 @@ section below says "NOT part of the ABI".
   (`setBlogConnectorProvider`, `registerBlogConnectorViaProvider` and their type).
   A blog site connector registers under the `blog-provider` capability through
   `ctx.capabilities` (cinatra#4864).
+- **`2.33.0`** — added the optional `getServerForCall()` on the host service
+  `@cinatra-ai/host:external-mcp-registry`. A connector that keeps its saved
+  connections as outside MCP servers gets the server whose connection the call
+  takes, or `null`: the person's own first, else the only one that is shared with
+  them. It rejects with `severalSharedConnections: true` when several are shared.
+  `resolveBearer` gives the key of such a server only to the connector that saved
+  it, for a call that may use the connection (cinatra#7174).
 
 ### ABI-evolution policy
 
@@ -473,8 +480,8 @@ The type takes any text there; an entry with another id is badly formed.
 The flow (`cinatra/oas.json`) stays the source of truth. A package that the
 application publishes gets the entry from its flow; a flow that states no need
 gets none. The conformance check reports a missing, different or badly formed
-entry: as an advisory at an installation and in CI, and as an error that refuses
-the package when it judges a submission. When a need in the flow cannot be read,
+entry: as an advisory in CI, and as an error that refuses the package when it
+judges a submission. An installation says nothing of it. When a need in the flow cannot be read,
 no missing or different entry is reported; a badly formed one still is.
 The entry is no dependency on a connector, and no host chooses a model by it.
 

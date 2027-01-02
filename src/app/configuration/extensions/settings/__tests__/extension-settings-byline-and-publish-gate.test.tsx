@@ -19,7 +19,7 @@
  */
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
 
 const mocks = vi.hoisted(() => ({
   loadInstalledCardRows: vi.fn(),
@@ -140,6 +140,7 @@ import { resolveInstalledRowVisibility } from "@cinatra-ai/extensions/screens/in
 import { declaredVendorNameForScope, resolveInstalledVendorName } from "@cinatra-ai/registries";
 
 const ACTIONS: ExtensionSettingsActions = {
+  update: vi.fn(),
   archive: vi.fn(),
   activate: vi.fn(),
   retryActivation: vi.fn(),
@@ -392,6 +393,25 @@ describe("§V Marketplace group: one of the three drawn states, on the real load
     expect((live as HTMLButtonElement).disabled).toBe(false);
     expect(group.textContent).not.toContain("Register for marketplace");
     expect(group.textContent).not.toContain(UNAVAILABLE_REASON);
+  });
+});
+
+describe("§V Maintenance · Update, where a newer version is there (cinatra#9267)", () => {
+  it("is a button, and one press runs the update that the page hands in", async () => {
+    const { container } = render(
+      <ExtensionSettingsView
+        {...viewProps({
+          updateRow: {
+            enabled: true,
+            description: "Currently on version 0.4.2 — version 0.5.0 is available.",
+          },
+        })}
+      />,
+    );
+    const update = within(container).queryByRole("button", { name: "Update" });
+    expect(update).not.toBeNull();
+    fireEvent.click(update!);
+    await waitFor(() => expect(ACTIONS.update).toHaveBeenCalledTimes(1));
   });
 });
 

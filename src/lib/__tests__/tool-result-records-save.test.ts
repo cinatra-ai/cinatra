@@ -11,11 +11,13 @@ const held = vi.hoisted(() => [] as unknown[]);
 /** The install records the host reads. */
 let installed: Array<Record<string, unknown>> = [];
 
+const eventRuns = vi.hoisted(() => [] as unknown[]);
 vi.mock("@/lib/objects-store", async () => {
   // The rule of the read's row filter, on the row as it was stored.
   const { evaluateOwnershipVisibility, vantageFromActor } = await import("@/lib/derived-store-ownership");
   return {
-  upsertObjectAndEnqueue: ({ upsertInput }: { upsertInput: Record<string, unknown> & { id: string } }) => {
+  upsertObjectAndEnqueue: ({ upsertInput, eventRunId }: { upsertInput: Record<string, unknown> & { id: string }; eventRunId?: string | null }) => {
+    eventRuns.push(eventRunId);
     const before = store.get(upsertInput.id);
     const row = { ...upsertInput, projectId: null, version: (before?.version ?? 0) + 1, deletedAt: null } as Row;
     store.set(upsertInput.id, row);
@@ -241,6 +243,8 @@ describe("the records of a tool's result, saved", () => {
     note = "changed";
     await call("user-1");
     expect([...store.values()]).toEqual([expect.objectContaining({ ...came, data: expect.objectContaining({ note: "changed" }) })]);
+    // The history names who wrote: this call is of no run (cinatra#6310).
+    expect(eventRuns.at(-1)).toBeNull();
   });
 
   it.each([true, false])("stores no record that the type's schema does not accept (dedicated claim: %s)", async (claimed) => {

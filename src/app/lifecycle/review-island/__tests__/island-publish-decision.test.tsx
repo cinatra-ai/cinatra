@@ -9,6 +9,7 @@
 //   - a refusal from the publish loader is the one empty island; a ready answer draws its targets as panels, read as
 //     decided or pending from the loader's own answer.
 // Red first: at C1's head the page knows no publish ref (it draws the empty island and calls no publish loader).
+import { prerender } from "react-dom/static";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createElement, type ReactElement } from "react";
 
@@ -58,6 +59,11 @@ vi.mock("@cinatra-ai/agents/review-gate-states", () => ({
   ReviewGateLoading: () => createElement("div", null, "island-panel-loading"),
 }));
 
+const readPinnedTargetHeaders = vi.fn();
+vi.mock("@/lib/lifecycle/lifecycle-target-headers", () => ({
+  readPinnedTargetHeaders: (...args: unknown[]) => readPinnedTargetHeaders(...args),
+}));
+
 import { encodeLifecycleGateRef, encodePublishDecisionIslandRef } from "@/lib/lifecycle/lifecycle-card-ref";
 import ReviewTargetIslandPage from "../page";
 
@@ -96,7 +102,49 @@ beforeEach(() => {
   resolveReviewActorContext.mockResolvedValue(ACTOR);
   mintPreview.mockReturnValue({ preview: "/sealed/preview", download: null });
   loadReviewGateSurface.mockResolvedValue({ kind: "ready", agentSummary: null, targets: [] });
+  readPinnedTargetHeaders.mockImplementation(async ([pin]: [{ artifactId: string; representationRevisionId: string }]) => ({
+    headers: pin.artifactId === "hidden"
+      ? null
+      : [{ title: `Title of ${pin.artifactId}`, typeLabel: "Email", objectType: "email", revisionId: pin.representationRevisionId, facts: [] }],
+  }));
   loadPublishDecisionIslandSurface.mockResolvedValue({ kind: "ready", decided: false, targets: [target("a1"), target("a2")] });
+});
+
+describe("the items of a publish card (Lifecycle cards XV.1)", () => {
+  const html = async (el: ReactElement) => new Response((await prerender(el)).prelude).text();
+  const frames = (text: string) => text.split('data-slot="review-target-frame"').slice(1);
+
+  it("each item stands in a frame of its own, under its own header", async () => {
+    const el = await renderIsland(PUBLISH_REF);
+    const drawn = frames(await html(el));
+    // red-first-expect: one frame for each item
+    expect(drawn, "one frame for each item").toHaveLength(2);
+    drawn.forEach((frame, index) => {
+      expect(frame.match(/Title of a\d/g)).toEqual([`Title of a${index + 1}`]);
+      expect(frame.indexOf("Title of")).toBeLessThan(frame.indexOf(">panel<"));
+    });
+    // Each header is read for this reader, for exactly the item it stands over.
+    expect(readPinnedTargetHeaders.mock.calls.map(([pins, who, settled]) => [pins, who, settled])).toEqual(
+      ["a1", "a2"].map((id) => [[{ artifactId: id, representationRevisionId: `${id}-rev` }], ACTOR, false]),
+    );
+    expect(String(bodyProps(el).className)).toContain("gap-3.5");
+  });
+
+  it("an item whose header cannot be read keeps its frame and names nothing", async () => {
+    loadPublishDecisionIslandSurface.mockResolvedValue({ kind: "ready", decided: false, targets: [target("hidden"), target("a2")] });
+    const drawn = frames(await html(await renderIsland(PUBLISH_REF)));
+    // red-first-expect: two frames, one name
+    expect(drawn.map((frame) => frame.match(/Title of \w+/)?.[0] ?? null), "two frames, one name").toEqual([null, "Title of a2"]);
+  });
+
+  // red-first-pin: a review gate's document still draws no frame of an item and no header
+  it("a review gate's document still draws no frame of an item and no header", async () => {
+    loadReviewGateSurface.mockResolvedValue({ kind: "ready", agentSummary: null, targets: [target("a1")] });
+    const text = await html(await renderIsland(GATE_REF));
+    expect(text).toContain(">panel<");
+    expect(frames(text)).toHaveLength(0);
+    expect(readPinnedTargetHeaders).not.toHaveBeenCalled();
+  });
 });
 
 describe("the cookie branch", () => {

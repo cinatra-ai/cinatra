@@ -42,7 +42,8 @@ import type {
 type MarketplaceInstallFormProps = {
   /**
    * Bound lifecycle form action (install/update/restore). On SUCCESS it
-   * redirect()s (throws a NEXT_REDIRECT sentinel we re-throw). On FAILURE it
+   * redirect()s (throws a NEXT_REDIRECT sentinel we re-throw), or returns
+   * nothing when the person stays on the settings page. On FAILURE it
    * RETURNS `{ ok:false, category }` — a returned value survives Next.js
    * production masking, so the classified cause reaches us where a thrown
    * message would not (cinatra#685).
@@ -83,7 +84,7 @@ export function MarketplaceInstallForm({
         // server log. The reference carries no technical detail itself.
         toast.error(appendDiagnosticReference(base, result.reference));
       }
-      // Success returns undefined (the action redirect()s, which throws below).
+      // Success returns undefined, or the action redirect()s, which throws below.
     } catch (error) {
       // Success path: redirect() sentinel — re-throw so Next.js navigates.
       if (isRedirectError(error)) throw error;
@@ -110,6 +111,8 @@ type MarketplaceInstallSubmitProps = {
   pendingLabel: string;
   className?: string;
   variant?: React.ComponentProps<typeof Button>["variant"];
+  /** The cards take the small button, a row of the settings page the default one. */
+  size?: React.ComponentProps<typeof Button>["size"];
 };
 
 export function MarketplaceInstallSubmit({
@@ -117,6 +120,7 @@ export function MarketplaceInstallSubmit({
   pendingLabel,
   className,
   variant,
+  size = "sm",
 }: MarketplaceInstallSubmitProps) {
   const { pending } = useFormStatus();
   return (
@@ -124,7 +128,7 @@ export function MarketplaceInstallSubmit({
     // 70% opacity applies exactly to the busy state (default disabled is 50%).
     <Button
       type="submit"
-      size="sm"
+      size={size}
       variant={variant}
       disabled={pending}
       // Conformance contract (cinatra#985): stable hook for the pending-aware

@@ -342,7 +342,7 @@ describe("off a cookie session the island is framed only with its credential", (
       expect(region.childElementCount).toBe(0);
       expect(region.textContent).toBe("");
       expect(region.className).toBe(
-        "relative overflow-hidden rounded-control border border-line bg-surface-strong",
+        "relative overflow-hidden rounded-2xl border border-line bg-surface-strong",
       );
     });
 

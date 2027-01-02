@@ -236,7 +236,6 @@ describe("R4 import-ban ratchet (#1939 wave 3, Decision 4)", () => {
   });
 
   it("the exception ledger is EXACTLY the workflows-extension + Stage-D-deferred + edge-family-sweep rows (#1940 P3 flipped the new-run rows out)", () => {
-    // red-first-expect: to deeply equal
     // COMBINED truth after the #2201 merge:
     // - cinatra#1940 P3 (Decision 2): the two new-run creation rows
     //   (createAgentRun / createAgentRunPendingInput) were the #1940-linked
@@ -320,6 +319,7 @@ describe("R4 import-ban ratchet (#1939 wave 3, Decision 4)", () => {
   });
 
   it("the flip set (already-converted writers + kernel rows) is import-banned", () => {
+    // red-first-expect: must be import-banned
     const banned = new Set(
       ORG_WRITE_REGISTRY.filter((r) => r.importBanned).map((r) => r.exportName),
     );
@@ -360,6 +360,8 @@ describe("R4 import-ban ratchet (#1939 wave 3, Decision 4)", () => {
       "takeOverDeadSend",
       // the reopening of a stopped run's recorded wait (cinatra#7462), banned to the Resume action
       "resumeStoppedRun",
+      // the end of an answer (cinatra#7964), banned to the run of an answer
+      "endAnswer",
     ]) {
       expect(banned.has(w), `${w} must be import-banned`).toBe(true);
     }
@@ -387,8 +389,9 @@ describe("R4 import-ban ratchet (#1939 wave 3, Decision 4)", () => {
     // cinatra#5983 added 1 more (takeOverDeadSend, the dead-sender sweep's
     // take-over of a dead send, banned to the sweep).
     // cinatra#7462 added 1 (resumeStoppedRun, banned to the Resume action).
-    // 20 + 8 + 2 + 3 + 3 + 3 + 1 + 4 + 1 + 1 + 1 + 1 + 1 = 49.
-    expect(banned.size).toBe(49);
+    // cinatra#7964 added 1 (endAnswer, enumerated above).
+    // 20 + 8 + 2 + 3 + 3 + 3 + 1 + 4 + 1 + 1 + 1 + 1 + 1 + 1 = 50.
+    expect(banned.size).toBe(50);
   });
 });
 
