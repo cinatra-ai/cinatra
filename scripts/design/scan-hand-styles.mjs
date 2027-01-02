@@ -65,9 +65,16 @@
 //     - a name behind `export * from` or `import * as`;
 //     - a frame whose ground is none of the five above (`bg-destructive/10`,
 //       `bg-logo-tile`);
-//     - a frame, a circle or a pill whose ground is chosen inside a template
-//       text, or stands in another string of `cn()`: each string is a list of
-//       its own.
+//     - an entry reached through a constant (`const meta = META[state]`, then
+//       `meta.className`); and names are kept for each file, not for each
+//       function.
+//   A frame, a circle or a pill is seen only when its whole class list stands in
+//   ONE text. It is not seen when the list is put together from several texts (by
+//   `cn()`, by `+`, or through two constants) or when a part of it is chosen
+//   inside a template text. Examples today: prompt-field.tsx, setup-step-nav.tsx,
+//   user-impersonation-panel.tsx, run-surface-rail.tsx, a2ui-surface-renderer.tsx,
+//   pending-tool-confirmation-card.tsx, schedule-proposal-card.tsx, app-shell.tsx.
+//   So the real numbers of `frame` and `round` are higher than those counted.
 //
 // BASELINE: scripts/design/baselines/hand-styles.json holds the counts of each
 // file by kind. `--check` fails when a count grows, and also when it shrinks
