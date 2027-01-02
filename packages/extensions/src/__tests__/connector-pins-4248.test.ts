@@ -4,6 +4,7 @@
 // cinatra#5102: it moves again to the commit whose registration declares its chat step.
 // cinatra#3828: the nango and linkedin-oauth pins move to the commits that carry the conformance caller.
 // cinatra#5500: the nango pin moves to the commit that registers its connection-service setup step.
+// cinatra#3828: the pin moves again to the commit whose caller pins the newer shared check.
 // cinatra#5317: the linkedin and linkedin-oauth pins move to the commits that declare their tool prefixes and connection.
 // cinatra#5317: they move again to the commits that declare their connection keys and setup pages.
 // cinatra#4520: the linkedin pin moves to the commit whose publish says whether the post went out.
@@ -38,13 +39,13 @@ describe("connector pins for the Community Management change (cinatra#4248)", ()
 
   it("pins linkedin-connector in the dev lock to its merged commit", () => {
     expect(shaOf(readLock("cinatra-dev-extensions.lock.json"), "@cinatra-ai/linkedin-connector")).toBe(
-      "e3f8bc2d26b034252ad1ba107b3107e0576f9bf3",
+      "ab01b56c5814b81e2b1d90c15cdcc690cd7c9c47",
     );
   });
 
   it("pins linkedin-oauth-connector in the dev lock to its merged commit", () => {
     expect(shaOf(readLock("cinatra-dev-extensions.lock.json"), "@cinatra-ai/linkedin-oauth-connector")).toBe(
-      "1e424234f4aa303a8f3b602751674d3d79edfa1f",
+      "ee97b2536045c53b488d86f7386e5350ad5223a9",
     );
   });
 });
