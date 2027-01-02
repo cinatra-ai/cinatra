@@ -199,6 +199,7 @@ const VERIFIED_RUN = {
   id: "run-1",
   orgId: "org-1",
   runBy: "user-1",
+  oboCeiling: [{ tier: "organization", id: "org-1" }],
   sourceType: null,
   templateId: "tpl-1",
   projectId: null,

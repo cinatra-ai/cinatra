@@ -298,6 +298,7 @@ const VERIFIED_RUN = {
   id: "run-1",
   orgId: "org-1",
   runBy: "user-1",
+  oboCeiling: [{ tier: "organization", id: "org-1" }],
   sourceType: null,
   // No template row: the run-environment binding block is orthogonal to skill
   // injection, and leaving it out keeps this suite about the injected set.

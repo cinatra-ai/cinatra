@@ -84,7 +84,7 @@ vi.mock("../../../../../packages/agents/src/db", async () => {
 });
 vi.mock("@cinatra-ai/agents", async (importOriginal) => {
   const run = async () => ({
-    id: "run-1", orgId: "org-1", runBy: "user-1", templateId: runFor.templateId, versionId: null, packageVersion: null,
+    id: "run-1", orgId: "org-1", runBy: "user-1", oboCeiling: [{ tier: "organization", id: "org-1" }], templateId: runFor.templateId, versionId: null, packageVersion: null,
     sourceType: null, projectId: null, a2aContextId: CTX, executionAttemptId: ATTEMPT,
   });
   return {

@@ -1716,6 +1716,7 @@ describe("/api/llm-bridge media-input branch: the skills a person set", () => {
     id: "run-media-1",
     orgId: "org-1",
     runBy: "user-1",
+    oboCeiling: [{ tier: "organization", id: "org-1" }],
     sourceType: null,
     templateId: "template-media",
     projectId: null,

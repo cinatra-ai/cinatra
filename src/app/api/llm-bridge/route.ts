@@ -1537,6 +1537,17 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
       { status: 403 },
     );
   }
+  // The run of this call: the one the token proved, else the one the context-id
+  // header names.
+  const callRun = runFromToken ?? runFromContextId;
+  // cinatra#7659: a run without a valid stored scope takes no model step, as it
+  // makes no tool call of a flow step.
+  if (callRun && !callRun.oboCeiling) {
+    return NextResponse.json(
+      { error: "This run has no valid stored scope, so it can take no step.", code: "run_scope_missing" },
+      { status: 403 },
+    );
+  }
 
   // cinatra#3745 — the verified step of the calling model step. The flow
   // runtime signs the executing step's id over the run's context id with its
@@ -1624,12 +1635,10 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
   }
 
   // cinatra#4150 — no publish without a released decision, enforced at the call,
-  // before any provider is reached. The run is the one the token proved, else the
-  // one the context-id header names; the step is the verified step above, or none.
-  const publishRun = runFromToken ?? runFromContextId;
+  // before any provider is reached. The step is the verified step above, or none.
   const assignments = bridgeAssignments(runFromToken, body.agent_id);
   let claimedDecisionId: string | undefined;
-  if (publishRun && !(await publishCallAllowed(publishRun, verifiedStepId, (release, claim) => {
+  if (callRun && !(await publishCallAllowed(callRun, verifiedStepId, (release, claim) => {
     holdRelease(release);
     claimedDecisionId = claim?.decisionId;
   }))) {
