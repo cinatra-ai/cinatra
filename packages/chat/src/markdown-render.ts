@@ -60,8 +60,8 @@ type Line = { start: string; added: number; text: string };
 const columnBehind = (char: string, column: number) => (char === "\t" ? column + 4 - (column % 4) : column + 1);
 
 /**
- * Cut a text that begins at `offset` of `source` into lines. Each line after
- * the first is split into its start and its own text. The start holds as many
+ * Cut a text into lines; `before` is what stands before it on its first line.
+ * Each line after the first is split into its start and its own text. The start holds as many
  * `>` as the line has on which the text begins, and white space of no more
  * columns than that line has; the white space beyond that belongs to the text,
  * also a tab that reaches beyond. So no line is indented deeper than the first
@@ -69,11 +69,10 @@ const columnBehind = (char: string, column: number) => (char === "\t" ? column +
  * such a tab), spaces are added, so that a list item goes on; `added` is their
  * number.
  */
-function cutLines(text: string, offset: number, source: string): Line[] {
+function cutLines(text: string, before: string): Line[] {
   const [first, ...rest] = text.split("\n");
   const lines: Line[] = [{ start: "", added: 0, text: first }];
   if (rest.length === 0) return lines;
-  const before = source.slice(source.lastIndexOf("\n", offset - 1) + 1, offset);
   const lead = (LINE_START_RE.exec(before)?.[0] ?? "").replace(/[^>\s]/g, " ");
   // The columns of white space on the first line: before its `>`, behind the first one, and so on.
   const rooms = [0];
@@ -101,6 +100,19 @@ function cutLines(text: string, offset: number, source: string): Line[] {
   return lines;
 }
 
+/** The columns of white space and `>` in `text`, counted from the start of a line. */
+const columnsOf = (text: string) => [...text].reduce((column, char) => columnBehind(char, column), 0);
+
+/** The start of a line without its first `count` columns. */
+function withoutColumns(start: string, count: number): string {
+  let column = 0;
+  let from = 0;
+  while (from < start.length && column < count) column = columnBehind(start[from++], column);
+  return " ".repeat(Math.max(0, column - count)) + start.slice(from);
+}
+
+const leadOf = (line: string) => LINE_START_RE.exec(line)?.[0] ?? "";
+
 const ownText = (lines: Line[]) => lines.map((line) => line.text).join("\n");
 
 /** `text` without the last `count` characters, as far as they are white space. */
@@ -126,15 +138,28 @@ function withoutLastSpaces(text: string, count: number): string {
  *
  * A table row is one line in markdown. So a match without an empty line that
  * begins or ends on a line with a `|` outside it gets one marker for all its
- * lines, and the row stays whole.
+ * lines, and the row stays whole. This marker keeps the starts of its lines too,
+ * for a code block: what marked took off the first line there (a quote, the
+ * indent of a list), comes off the others.
  */
 function createMarkers() {
   const name = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
   const pattern = new RegExp(`%%M${name}x(\\d+)%%`, "g");
-  const marks: { html: string | null; first: number; label: string; written: string; added: number }[] = [];
+  type Mark = { html: string | null; first: number; label: string; added: number; lead: string; lines: { start: string; text: string }[] };
+  const marks: Mark[] = [];
+
+  /** What was written. `before` is what stands before the marker on its line in a code block. */
+  function writtenOf({ lead, lines }: Mark, before?: string): string {
+    let gone = 0;
+    if (before !== undefined && lines.length > 1) {
+      const kept = leadOf(before);
+      gone = lead.endsWith(kept) ? columnsOf(lead.slice(0, lead.length - kept.length)) : columnsOf(lead) - columnsOf(kept);
+    }
+    return lines.map(({ start, text }, i) => (i === 0 ? text : withoutColumns(start, gone) + text)).join("\n");
+  }
 
   /** Give each marker back in one form. */
-  function replaced(text: string, form: "html" | "label" | "written"): string {
+  function replaced(text: string, form: "html" | "label" | "written" | "code"): string {
     let out = "";
     let from = 0;
     const drawn = new Set([...text.matchAll(pattern)].map((match) => Number(match[1])));
@@ -142,11 +167,13 @@ function createMarkers() {
       const mark = marks[Number(match[1])];
       if (!mark) continue;
       const between = text.slice(from, match.index);
-      if (form !== "html") out += withoutLastSpaces(between, mark.added) + mark[form];
-      else if (mark.html !== null) out += between + mark.html;
+      if (form !== "html") {
+        out += withoutLastSpaces(between, mark.added);
+        out += form === "label" ? mark.label : writtenOf(mark, form === "code" ? out.slice(out.lastIndexOf("\n") + 1) : undefined);
+      } else if (mark.html !== null) out += between + mark.html;
       // A further line of a drawn match: its line break goes too.
       else if (drawn.has(mark.first)) out += between.trimEnd();
-      else out += between + escapeHtml(mark.written);
+      else out += between + escapeHtml(writtenOf(mark));
       from = match.index + match[0].length;
     }
     return out + text.slice(from);
@@ -154,6 +181,7 @@ function createMarkers() {
 
   const toLabel = (text: string) => replaced(text, "label");
   const toWritten = (text: string) => replaced(text, "written");
+  const toCode = (text: string) => replaced(text, "code");
 
   /**
    * Put markers in the place of `match`, which stands at `offset` of `source`.
@@ -166,25 +194,30 @@ function createMarkers() {
     source: string,
     prepare: (written: string, plain: (part: string) => string) => { html: string; label: string },
   ): string {
-    let lines = cutLines(toWritten(match), offset, source);
-    const { html, label } = prepare(ownText(lines), (part) => ownText(cutLines(toLabel(part), offset, source)));
-    let labels = label.split("\n");
-    const end = offset + match.length;
-    const around = source.slice(source.lastIndexOf("\n", offset - 1) + 1, offset) + source.slice(end).split("\n", 1)[0];
-    if (around.includes("|") && lines.every((line) => line.text.trim() !== "")) {
-      lines = [{ start: "", added: 0, text: ownText(lines) }];
-      labels = [label];
-    }
+    // A marker before the match can hold several lines; the last one of them counts.
+    const written = toWritten(match);
+    const ahead = written.includes("\n") ? source.slice(source.lastIndexOf("\n", offset - 1) + 1, offset) : "";
+    const before = toWritten(ahead).split("\n").pop() ?? "";
+    const lines = cutLines(written, before);
+    const { html, label } = prepare(ownText(lines), (part) => ownText(cutLines(toLabel(part), before)));
+    const labels = label.split("\n");
     const first = marks.length;
+    const end = offset + match.length;
+    const around = before + source.slice(end).split("\n", 1)[0];
+    if (around.includes("|") && lines.every((line) => line.text.trim() !== "")) {
+      const starts = lines.map(({ start, added, text }) => ({ start: start.slice(0, start.length - added), text }));
+      marks.push({ html, first, label, added: 0, lead: leadOf(before), lines: starts });
+      return `%%M${name}x${first}%%`;
+    }
     return lines
       .map(({ start, added, text }, i) => {
-        marks.push({ html: i === 0 ? html : null, first, label: labels[i] ?? "", written: text, added });
+        marks.push({ html: i === 0 ? html : null, first, label: labels[i] ?? "", added, lead: "", lines: [{ start: "", text }] });
         return `${start}%%M${name}x${marks.length - 1}%%`;
       })
       .join("\n");
   }
 
-  return { mark, toHtml: (text: string) => replaced(text, "html"), toLabel, toWritten };
+  return { mark, toHtml: (text: string) => replaced(text, "html"), toLabel, toWritten, toCode };
 }
 
 function createMarkedInstance(theme: ThemeName = "github-light", appLinksInNewTab = false) {
@@ -242,7 +275,7 @@ function createMarkedInstance(theme: ThemeName = "github-light", appLinksInNewTa
         if (token.title) token.title = markers.toLabel(token.title);
         if (token.type === "image") token.text = markers.toLabel(token.text);
       } else if (token.type === "code") {
-        token.text = markers.toWritten(token.text);
+        token.text = markers.toCode(token.text);
         // Empty lines at the end are no part of an indented block.
         if (token.codeBlockStyle === "indented") token.text = token.text.replace(/\n+$/, "");
         if (token.lang) token.lang = markers.toWritten(token.lang);

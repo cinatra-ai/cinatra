@@ -234,6 +234,35 @@ describe("a prepared part over several lines", () => {
   });
 });
 
+describe("a match with a pipe outside it, in a code block", () => {
+  /** What the block shows and what its copy holds, with `@@` for `$$`. */
+  const block = (text: string) => code(text).map((part) => JSON.stringify(part).replaceAll("$$", "@@"));
+
+  it.each([
+    ["a recipe", "```make\nstop:\n\tps aux | awk '{print $$1}' > pids\n\tkill $$(cat pids)\n```"],
+    ["an indented block", "\tps | grep $$\n\tkill $$"],
+    ["a quote", "> ```\n> \tps | grep $$\n> \t  kill $$\n> ```"],
+    ["a list", "- ```\n    ps | grep $$\n     kill $$\n  ```"],
+    ["lines that begin with a quote sign", "```\n> a | $$\n> b $$\n```"],
+  ])("keeps the start of each line: %s", (_name, text) => {
+    expect(block(text)).toHaveLength(1);
+    expect(block(text)).toEqual(block(text.replaceAll("$$", "@@")));
+  });
+
+  it("keeps the start of each line in any block", () => {
+    let seed = 7;
+    const pick = (choices: string[]) => choices[(seed = (seed * 16807) % 2147483647) % choices.length];
+    for (let i = 0; i < 300; i += 1) {
+      const start = () => pick(["", "\t", "  ", " \t", "    ", "> ", ">\t", "\t\t"]);
+      // Two lines with a pipe are read as a table, in a code block too, so one line has one.
+      const line = () => start() + pick(["a", "$$", "x $$ y"]);
+      const piped = () => start() + pick(["ps | b", "$$ | c", "d | $$"]);
+      const text = ["```", ...[0, 1, 2, 3].map((at) => (at === i % 4 ? piped() : line())), "```"].join("\n");
+      expect(block(text)).toEqual(block(text.replaceAll("$$", "@@")));
+    }
+  });
+});
+
 describe("the text behind a table without a separator line", () => {
   const ROWS = [
     ["a formula over two lines", "Name | Formula\nArea | $$a\nb$$ in metres", "in metres"],
