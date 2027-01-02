@@ -116,7 +116,6 @@ import {
   type ConnectorSharingPanelView,
 } from "@/components/extensions/connector-sharing-panels";
 import { PAGE_GUTTER } from "@/components/layout/main";
-import { cn } from "@/lib/utils";
 
 type ConnectionSharingSectionProps = {
   /** The connector package whose OWN connections the actor manages here. */
@@ -125,11 +124,11 @@ type ConnectionSharingSectionProps = {
    * Where this section is mounted. `tab` = the setup page's Sharing tab, whose
    * page shell already holds the Wide column, so the section adds no column or
    * page padding of its own; `standalone` = a page that mounts it directly (the
-   * §II error treatments and the bundled-react setup pages, which own no tab
-   * strip), where the section still carries the Wide column itself;
+   * §II error treatments and a setup page without an installation, which own
+   * no tab strip), where the section still carries the Wide column itself;
    * `under-page` = below a setup page that brings its own `Main`. The section
-   * stands outside that Main, so it carries the distance from the sidebar too.
-   * `box-content` puts the distance beside the Wide column and not into it.
+   * stands outside that Main, so an element round it carries the distance from
+   * the sidebar. On the section itself the distance would go into the 768px.
    */
   variant?: "tab" | "standalone" | "under-page";
 };
@@ -145,7 +144,7 @@ type PanelData = {
 const SECTION_CLASS = {
   tab: "flex w-full flex-col gap-4",
   standalone: "flex w-full max-w-3xl flex-col gap-4 pb-10",
-  "under-page": cn("mx-auto box-content flex max-w-3xl flex-col gap-4 pb-10", PAGE_GUTTER),
+  "under-page": "mx-auto flex w-full max-w-3xl flex-col gap-4 pb-10",
 };
 
 export async function ConnectionSharingSection({
@@ -315,7 +314,7 @@ export async function ConnectionSharingSection({
     }),
   );
 
-  return (
+  const section = (
     <section
       aria-label="Connection sharing"
       className={SECTION_CLASS[variant]}
@@ -332,4 +331,6 @@ export async function ConnectionSharingSection({
       <ConnectorSharingPanels panels={panelViews} pageShape="single" />
     </section>
   );
+
+  return variant === "under-page" ? <div className={PAGE_GUTTER}>{section}</div> : section;
 }

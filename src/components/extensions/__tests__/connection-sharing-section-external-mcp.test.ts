@@ -202,17 +202,23 @@ beforeEach(() => {
 });
 
 describe("ConnectionSharingSection: the distance from the sidebar", () => {
-  // On a tab and on an error page the section stands inside Main, which has the distance.
+  // On a tab and on an error page the section stands inside Main, which has the distance. Under a page the
+  // distance is on an element of its own: every box here counts its padding in (globals.css), so on the
+  // section it would go into the 768px.
   it.each([
-    ["tab", "flex w-full flex-col gap-4"],
-    ["standalone", "flex w-full max-w-3xl flex-col gap-4 pb-10"],
-    ["under-page", `mx-auto box-content flex max-w-3xl flex-col gap-4 pb-10 ${PAGE_GUTTER}`],
-  ] as const)("%s", async (variant, classes) => {
+    ["tab", null, "flex w-full flex-col gap-4"],
+    ["standalone", null, "flex w-full max-w-3xl flex-col gap-4 pb-10"],
+    ["under-page", PAGE_GUTTER, "mx-auto flex w-full max-w-3xl flex-col gap-4 pb-10"],
+  ] as const)("%s", async (variant, round, section) => {
     listNangoConnectionsByOwner.mockResolvedValue([externalMcpRow]);
 
-    const rendered = await ConnectionSharingSection({ packageId: MCP_SERVERS_PACKAGE, variant });
+    type Box = ReactElement<{ className: string; children: Box }>;
+    const rendered = (await ConnectionSharingSection({ packageId: MCP_SERVERS_PACKAGE, variant })) as Box;
+    const inner = round === null ? rendered : rendered.props.children;
 
-    expect((rendered as ReactElement<{ className: string }>).props.className).toBe(classes);
+    expect(inner.type).toBe("section");
+    expect(inner.props.className).toBe(section);
+    expect(inner === rendered ? null : rendered.props.className).toBe(round);
   });
 });
 
