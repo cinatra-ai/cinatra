@@ -30,6 +30,12 @@ export const SETUP_ERROR_MESSAGES = {
     "The connection service could not be reached. Nothing was changed. Check that it is running and that the server URL is right, then try again.",
   "connection-service-failed":
     "The connection service answered with an error. Nothing was changed. Check the server URL and the logs of the service, then try again.",
+  "connection-service-changed-meanwhile":
+    "The settings were changed meanwhile. Nothing was saved. Load the page again, then try again.",
+  "connection-service-set-by-environment":
+    "The environment of this instance sets the secret key or the server URL. Nothing was changed. Leave that field blank, or change the value in the environment.",
+  "connection-service-key-required":
+    "A new server URL needs the secret key of that service with it. Nothing was changed. Enter both, then try again.",
   // S6 (cinatra#2093) AI step: the provider choice + the readiness saga.
   // The saga's ACTIONABLE detail (and its fix-forward prompt) is rendered
   // inline on the step from the stored failure record — never carried in the

@@ -1,14 +1,18 @@
 // -----------------------------------------------------------------------------
 // LEG 2 — the CONNECTOR-SERVICE SECRET, without a browser.
 //
-// The Secrets screen posts to `saveNangoConnectionAction`, which (after the
-// manage-permission gate) calls the connector's `saveNangoSettings` and then
-// REDIRECTS. `saveNangoSettings` performs a read-modify-write of ONE
-// instance-global connector-config row through the injected config store, and
-// that store's `write` member IS the host's `writeConnectorConfigToDatabase`
-// (bound in `registerHostConnectorServices`). So the at-rest codec, the row
-// shape, and the preserve-on-blank merge below are the screen's own — reached
-// in-process, with no redirect and no bound extension required.
+// The connector keeps the key and the address in ONE instance-global
+// connector-config row, through an injected config store whose `write` member IS
+// the host's `writeConnectorConfigToDatabase` (bound in
+// `registerHostConnectorServices`). This module writes that row in-process, so
+// the at-rest codec, the row shape and the preserve-on-blank merge are those of
+// the Secrets screen, with no redirect and no bound extension required.
+//
+// IT DOES NOT ASK THE SERVICE. The screen's save (the connector's
+// `saveNangoSettings`) stores new values only after the service accepted them,
+// and refuses a new address that comes without its key. This write does neither:
+// at a fresh installation the service may not run yet, and what the caller hands
+// in is stored as it is. A wrong key or address shows at the first use.
 //
 // SEALING IS NOT REPEATED HERE. `secretKey` is a designated secret field, so
 // `writeConnectorConfigToDatabase` seals it through `sealSecretFields`
@@ -54,7 +58,7 @@ export function provisionConnectorServiceSecret(
   );
   const current: ConnectorServiceSettings = stored ?? {};
 
-  // The connector's own merge, verbatim: a blank field KEEPS the stored value.
+  // As in the connector: a blank field KEEPS the stored value.
   const next: ConnectorServiceSettings = {
     ...current,
     secretKey: input.secretKey?.trim() || current.secretKey,

@@ -17,6 +17,8 @@
  * states in wizard order so each is reached the way an operator reaches it.
  */
 import { test, expect, type BrowserContext, type Locator, type Page } from "@playwright/test";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 
 import {
   captureStateShots,
@@ -399,7 +401,8 @@ test("§VII — /setup/connections redirects to /setup/secrets, and the step is 
   // 33 (§I) — the step body is CARDLESS: the fields sit on the column, not
   //      inside an elevated white card. This is the white background the owner
   //      reported. Checked by walking each field's ancestor chain to <main>.
-  await expectNoCardChrome(page, ['input[name="secretKey"]', 'input[name="serverUrl"]']);
+  //      The address field's name carries a mark of the opened settings.
+  await expectNoCardChrome(page, ['input[name="secretKey"]', 'input[name^="serverUrl:"]']);
 
   // 34 (§III) — standing on it, the Secrets pill is CURRENT: tinted indigo,
   //      no check, and marked as the page on screen.
@@ -419,10 +422,23 @@ test("§III/§VII — once PASSED the Secrets step stays on the rail, checked (p
   if (new URL(page.url()).pathname.startsWith(SETUP_SECRETS_PATH)) {
     // The step is the wizard's frontier — PASS it the way an operator does.
     await waitForHydration(page, { selectors: ['input[name="secretKey"]'] });
-    await fillStable(page.locator('input[name="secretKey"]'), "lane-2502-conformance-secret-key");
-    await page.locator('button[type="submit"]').click();
-    // The wizard advances to its next incomplete step.
-    await page.waitForURL(/\/setup\/(model|complete)/, { timeout: 60_000 });
+    // The step stores only what the connection service accepted, so a made-up
+    // service answers, and the operator enters its address with the key.
+    const service = createServer((_request, response) => {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ data: [] }));
+    });
+    await new Promise<void>((done) => service.listen(0, "localhost", done));
+    try {
+      await fillStable(page.locator('input[name="secretKey"]'), "lane-2502-conformance-secret-key");
+      await fillStable(page.locator('input[name^="serverUrl:"]'), `http://localhost:${(service.address() as AddressInfo).port}`);
+      await page.locator('button[type="submit"]').click();
+      // The wizard advances to its next incomplete step.
+      await page.waitForURL(/\/setup\/(model|complete)/, { timeout: 60_000 });
+    } finally {
+      service.close();
+      service.closeAllConnections();
+    }
   }
   // Either way we are now on a screen the Secrets step is BEHIND, which is the
   // screen this assertion is about.

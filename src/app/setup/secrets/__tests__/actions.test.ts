@@ -73,6 +73,12 @@ describe("saveConnectionServiceSetupAction", () => {
       "The connection service could not be reached. Nothing was changed. Check that it is running and that the server URL is right, then try again."],
     ["service-unavailable", "connection-service-failed",
       "The connection service answered with an error. Nothing was changed. Check the server URL and the logs of the service, then try again."],
+    ["changed-meanwhile", "connection-service-changed-meanwhile",
+      "The settings were changed meanwhile. Nothing was saved. Load the page again, then try again."],
+    ["set-by-environment", "connection-service-set-by-environment",
+      "The environment of this instance sets the secret key or the server URL. Nothing was changed. Leave that field blank, or change the value in the environment."],
+    ["secret-key-required", "connection-service-key-required",
+      "A new server URL needs the secret key of that service with it. Nothing was changed. Enter both, then try again."],
   ])("stays on the step and says why, when the provider refuses with %s", async (code, shown, message) => {
     save.mockRejectedValue(Object.assign(new Error("a text that is not shown"), { code }));
     const { saveConnectionServiceSetupAction } = await import("../actions");
