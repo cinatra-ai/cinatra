@@ -83,7 +83,12 @@ vi.mock("@cinatra-ai/skills", async () => {
   };
 });
 
-import { keepChosenSkills } from "@/lib/chosen-skill-departure";
+// Loaded this way, so the file also loads where the module is missing and each case fails by itself.
+const loaded = await import("@/lib/chosen-skill-departure").catch((error: Error) => error);
+const keepChosenSkills = (...args: Parameters<(typeof import("@/lib/chosen-skill-departure"))["keepChosenSkills"]>) => {
+  if (loaded instanceof Error) throw loaded;
+  return loaded.keepChosenSkills(...args);
+};
 
 const WORKSPACE = { scopeKind: "workspace", scopeId: "" };
 const OTHER_PROJECT = { scopeKind: "project", scopeId: "project-other" };
