@@ -76,8 +76,11 @@ export function parseIslandColorScheme(raw: unknown): IslandColorScheme | null {
  * Both are exactly the pair the panel's slot already states, so the two layers
  * a target's body is drawn on carry ONE road and not two readings of it.
  */
-export function islandBodyClassName(scheme: IslandColorScheme | null): string {
-  const base = "flex min-w-0 flex-col gap-3 overflow-x-auto bg-surface p-3";
+export function islandBodyClassName(scheme: IslandColorScheme | null, publishItems = false): string {
+  // The items of a publish card stand on the card's own ground, 14px apart, with no plate around them.
+  const base = publishItems
+    ? "flex min-w-0 flex-col gap-3.5 overflow-x-auto bg-surface-strong"
+    : "flex min-w-0 flex-col gap-3 overflow-x-auto bg-surface p-3";
   return scheme ? `min-h-dvh text-foreground ${base}` : base;
 }
 

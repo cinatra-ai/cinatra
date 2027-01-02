@@ -172,10 +172,10 @@ describe("the embedded renderer submits the cron the shared selectors built (cin
     await waitFor(() => expect(byLabel(container, "Week of month")).not.toBeNull());
     await pick(byLabel(container, "Week of month")!, "3rd");
     await pick(byLabel(container, "Weekday")!, "Fri");
-    await waitFor(() => expect(storedCron(container)).toBe("0 9 15-21 * 5"));
+    await waitFor(() => expect(storedCron(container)).toBe("0 9 * * 5#3"));
     fireEvent.click(screen.getByText("Continue"));
     await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
-    expect(onSubmit.mock.calls[0][0]).toMatchObject({ cronExpression: "0 9 15-21 * 5" });
+    expect(onSubmit.mock.calls[0][0]).toMatchObject({ cronExpression: "0 9 * * 5#3" });
   });
 
   it("a changed month of a yearly schedule is the cron handed to the parent", async () => {

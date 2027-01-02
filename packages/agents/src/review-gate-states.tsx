@@ -5,6 +5,7 @@ import { CircleX } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import {
   reviewBlockedCopy,
@@ -44,18 +45,17 @@ export function ReviewGateBlocked({
     <div
       data-conformance-id="review-gate-blocked"
       data-blocked-reason={reason}
-      className="rounded-control border border-line bg-surface-strong px-4 py-5 text-center"
+      className="rounded-2xl border border-line bg-surface-strong px-4 py-4.5 text-center"
     >
       <div className="mx-auto mb-2.5 grid size-9 place-items-center rounded-lg bg-destructive/10 text-destructive">
         <CircleX aria-hidden="true" className="size-[18px]" />
       </div>
-      <p className="font-sans text-sm font-semibold text-foreground">{copy.title}</p>
-      <p className="mx-auto mt-1 max-w-[46ch] text-xs text-muted-foreground">
+      <p className="font-sans text-sm font-medium text-foreground">{copy.title}</p>
+      <p className="mt-1.25 text-xs leading-normal text-muted-foreground">
         {copy.body}{" "}
         <Button
           variant="link"
-          size="sm"
-          className="inline h-auto p-0 align-baseline text-[length:inherit] text-indigo-ink underline underline-offset-[3px]"
+          size="xs"
           data-action="refresh-gate -> live-gate"
           onClick={() => (onRefresh ? onRefresh() : router.refresh())}
         >
@@ -170,16 +170,16 @@ export function ReviewGateLoading() {
     <div
       data-conformance-id="review-gate-loading"
       aria-busy="true"
-      className="overflow-hidden rounded-control border border-line bg-surface-strong"
+      className="overflow-hidden rounded-2xl border border-line bg-surface-strong"
     >
-      <div className="border-b border-line px-4 py-3">
-        <div className="mb-1.5 h-2 w-1/2 rounded bg-surface-muted" />
-        <div className="h-1.5 w-2/5 rounded bg-surface-muted" />
+      <div className="border-b border-line px-3.5 py-2.75">
+        <Skeleton className="mb-1.5 h-2 w-[52%]" />
+        <Skeleton className="h-1.5 w-[38%]" />
       </div>
-      <div className="grid gap-2 p-4">
-        <div className="h-1.5 w-11/12 rounded bg-surface-muted" />
-        <div className="h-1.5 w-4/5 rounded bg-surface-muted" />
-        <div className="h-1.5 w-2/3 rounded bg-surface-muted" />
+      <div className="grid gap-1.75 p-3.5">
+        <Skeleton className="h-1.5 w-[90%]" />
+        <Skeleton className="h-1.5 w-[80%]" />
+        <Skeleton className="h-1.5 w-[68%]" />
       </div>
     </div>
   );

@@ -41,7 +41,6 @@ const VIEW = { viewType: "artifact_review_gate" as const, schemaVersion: 1, ref:
 const PENDING: LifecycleCardState = { state: "pending", canDecide: true, canComment: true };
 
 /** The floor the frame holds while the island document has reported nothing. */
-const ISLAND_MIN_HEIGHT = 380;
 
 /** The message the island document names its own rendered height with. */
 const HEIGHT_MESSAGE_TYPE = "cinatra.review-island.height";
@@ -248,15 +247,17 @@ describe("every pinned target gets a representation slot on the card", () => {
 
       // One representation slot per header: a frame per pinned target, so no
       // target "draws no display at all" — and each frame as tall as its own
-      // document's work, so none is clipped and none draws empty panel. The
-      // first target's work is shorter than the floor.
+      // document's work, so none is clipped and none draws empty panel.
+      // A frame shorter than the first height it stands at is as short as its work.
       expect(framesIn(container)).toHaveLength(count);
       const drawn = Array.from({ length: count }, (_unused, index) => 324 + 100 * index);
       for (let index = 0; index < count; index += 1) {
+        fireEvent.load(frameIn(container, index));
         await islandReports(frameIn(container, index), drawn[index]);
       }
-      expect(framesIn(container).map((frame) => frame.style.height)).toEqual(
-        drawn.map((height) => `${Math.max(ISLAND_MIN_HEIGHT, height)}px`),
+      // red-first-expect: each frame as tall as its work
+      expect(framesIn(container).map((frame) => frame.style.height), "each frame as tall as its work").toEqual(
+        drawn.map((height) => `${height}px`),
       );
     });
   }

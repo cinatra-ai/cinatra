@@ -2,12 +2,12 @@
   "_doc": "The hand-style inventory (cinatra#6724): for each script file the places where a component writes a type size, capitals or letter spacing, a corner, a shadow, a whole card frame or a circle itself, or gives a stock component another look. Shrink-only: `node scripts/design/scan-hand-styles.mjs --check` fails when a count grows and when this file is stale; `--write` refreshes it after a cleanup. The counting method is in the script header.",
   "totals": {
     "size": 23,
-    "letters": 77,
-    "corner": 37,
+    "letters": 75,
+    "corner": 36,
     "shadow": 9,
     "frame": 231,
-    "round": 34,
-    "restyle": 584
+    "round": 33,
+    "restyle": 579
   },
   "files": {
     "packages/agents/src/a2ui-surface-renderer.tsx": {
@@ -61,9 +61,7 @@
       "restyle": 1
     },
     "packages/agents/src/publish-decision-card-view.tsx": {
-      "letters": 1,
-      "frame": 2,
-      "restyle": 2
+      "frame": 2
     },
     "packages/agents/src/recommendation-rail-step.tsx": {
       "restyle": 1
@@ -79,15 +77,13 @@
       "restyle": 5
     },
     "packages/agents/src/review-decision-bar.tsx": {
-      "letters": 1,
-      "corner": 1,
-      "frame": 2,
-      "restyle": 5
+      "frame": 1,
+      "restyle": 2
     },
     "packages/agents/src/review-gate-card.tsx": {
       "letters": 4,
-      "frame": 8,
-      "round": 3,
+      "frame": 7,
+      "round": 2,
       "restyle": 1
     },
     "packages/agents/src/review-gate-states.tsx": {
@@ -97,6 +93,9 @@
     },
     "packages/agents/src/review-report-panel.tsx": {
       "restyle": 2
+    },
+    "packages/agents/src/review-target-header.tsx": {
+      "frame": 1
     },
     "packages/agents/src/run-completion-affordances.tsx": {
       "restyle": 2
@@ -614,7 +613,8 @@
       "corner": 2
     },
     "src/app/lifecycle/review-island/page.tsx": {
-      "letters": 1
+      "letters": 1,
+      "frame": 1
     },
     "src/app/not-authorized/page.tsx": {
       "frame": 1
