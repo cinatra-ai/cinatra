@@ -2,7 +2,7 @@
   "schemaVersion": "1.1.0",
   "pack": "shadcn-neutral",
   "spec": "specs/shadcn-neutral/app-artifacts.html",
-  "contentHash": "sha256:c76fb2608eee9a3361bc85cef500866c713f43391f085c7414c35e7d16cc873c",
+  "contentHash": "sha256:bf946af14405388c37dfacf8838a45b9f73c4becd2e9637a8f0307d317a9f72f",
   "surfaces": [
     {
       "id": "artifacts-facet",

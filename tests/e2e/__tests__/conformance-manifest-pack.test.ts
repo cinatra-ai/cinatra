@@ -53,7 +53,7 @@ describe("manifestPack", () => {
     expect(Object.values(MANIFEST_PACK_IDS).sort()).toEqual(["neutral", "retro"]);
   });
 
-  it("every committed manifest is graded in retro or, from its pack folder, in the default pack", async () => {
+  it("every committed manifest is graded in retro or the default pack", async () => {
     const { loadSpecPins, loadPinnedManifests, loadUnpinnedManifests, manifestPack } = await loader();
     const pins = loadSpecPins();
     const all = [...loadPinnedManifests(pins).map((pm) => pm.manifest), ...loadUnpinnedManifests(pins)];
@@ -64,12 +64,18 @@ describe("manifestPack", () => {
     for (const m of all) if (!neutral.includes(m.spec)) expect(manifestPack(m), m.spec).toBe("retro");
   });
 
-  it("stages a default-pack twin for every retro drawing committed here", async () => {
-    const { listCommittedManifestFiles } = await loader();
+  it("keeps exactly one twin in the other pack for each top-level drawing", async () => {
+    const { listCommittedManifestFiles, loadSpecPins, loadPinnedManifests, manifestPack } = await loader();
+    const pins = loadSpecPins();
+    const pinned = new Set(pins.manifests.map((pin) => pin.file));
     const files = listCommittedManifestFiles();
-    const retro = files.filter((file) => !file.includes("/"));
-    expect(retro).toContain("app.json");
-    expect(files.filter((file) => file.startsWith("shadcn-neutral/"))).toEqual(retro.map((file) => `shadcn-neutral/${file}`));
+    const top = files.filter((file) => !file.includes("/"));
+    expect(top).toContain("app.json");
+    for (const pm of loadPinnedManifests(pins)) {
+      expect(manifestPack(pm.manifest), pm.pin.id).toBe("neutral");
+    }
+    const twins = top.map((file) => pinned.has(file) ? `retro/${file}` : `shadcn-neutral/${file}`);
+    expect(files.filter((file) => file.includes("/"))).toEqual(twins.sort());
     expect(files).toEqual([...files].sort());
   });
 });
@@ -101,5 +107,25 @@ describe("refuseDuplicatePackSurfaces", () => {
     expect(() =>
       refuseDuplicatePackSurfaces([...loadPinnedManifests(pins).map((pm) => pm.manifest), ...loadUnpinnedManifests(pins)]),
     ).not.toThrow();
+  });
+});
+
+describe("published manifest check", () => {
+  it("is not skipped for any of the five published pins", async () => {
+    const { loadSpecPins } = await loader();
+    const published = loadSpecPins().manifests.filter((pin) => pin.source === "published").map((pin) => pin.id);
+    expect(published).toEqual(
+      expect.arrayContaining(["app", "app-components", "app-extensions", "app-connectors", "app-notifications"]),
+    );
+  });
+
+  it("gives the checker's notice only when the predecessor alone matches", async () => {
+    const { loadSpecPins, predecessorNotice } = await loader();
+    const previous = JSON.parse(readFileSync(path.resolve(__dirname, "../design/conformance-predecessors.json"), "utf8"));
+    for (const pin of loadSpecPins().manifests) {
+      expect(predecessorNotice(pin, previous[pin.id].manifestSha256)).toBe(`Matched only by predecessor: ${pin.id}`);
+      expect(predecessorNotice(pin, pin.manifestSha256)).toBeNull();
+      expect(predecessorNotice(pin, "0".repeat(64))).toBeNull();
+    }
   });
 });

@@ -292,6 +292,15 @@ describe("3. WIDEN — a global change still runs the whole suite", () => {
   }
 });
 
+describe("the temporary predecessor file is a design pin", () => {
+  it("runs every family for the temporary predecessor file by the pinned-manifest rule", () => {
+    const result = select(["tests/e2e/design/conformance-predecessors.json"]);
+    expect(result.mode).toBe("all");
+    expect(result.specs).toEqual(SPECS);
+    expect(result.summary).toContain("a pinned conformance manifest, allowlist or contract governs every surface");
+  });
+});
+
 describe("4. FAIL OPEN — every uncertainty runs the whole suite", () => {
   it("runs every family when an in-repo import does not resolve", () => {
     const broken = {

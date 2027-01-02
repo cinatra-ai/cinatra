@@ -15,7 +15,7 @@
  *   - A manifest surface with no driver (contract.ts) and no allowlist entry
  *     (allowlist.json — shrink-only, CI-ratcheted) is a RED.
  *   - A pin/manifest hash mismatch is a distinct "PIN INTEGRITY" red; a
- *     published-manifest/pin mismatch is a distinct "UPSTREAM DRIFT" red
+ *     published byte hash outside the accepted set is an "UPSTREAM DRIFT" red
  *     (active once conformance-pins.json flips source to "published").
  *   - Pixel-diff + axe (design-fixtures.spec.ts) remain supporting evidence,
  *     never the sole gate.
@@ -41,6 +41,8 @@ import {
   loadSpecPins,
   loadUnpinnedManifests,
   sha256Hex,
+  upstreamByteHashes,
+  predecessorNotice,
   type ConformanceManifest,
   type ManifestPack,
   type ManifestSurface,
@@ -238,12 +240,12 @@ function distinctBy<T>(items: readonly T[], key: (item: T) => string): T[] {
  * The per-surface acceptance battery (cinatra#985), generated for ONE manifest
  * surface.
  *
- * `requireEveryAspect` is what tells a PINNED manifest from a committed manifest
- * still on its way to a pin (cinatra#3156, epic #3155). For a pinned manifest it
+ * `requireEveryAspect` is what tells a PINNED manifest from a staged manifest
+ * outside the pin gate (cinatra#3156, epic #3155). For a pinned manifest it
  * is TRUE and the gate semantics are unchanged to the letter: a surface with no
  * driver and no allowlist entry throws, and an annotated field/action/state with
  * no assertion in contract.ts throws. For a manifest conformance-pins.json does
- * not name yet it is FALSE: the aspects a driver DOES declare still run and are
+ * not name it is FALSE: the aspects a driver DOES declare still run and are
  * still reconciled against the manifest (a driver asserting the wrong source or
  * the wrong outcome is the same red it has always been), and an aspect no wave
  * has landed yet simply has no test. Nothing is exempted by that — the pin is
@@ -418,11 +420,16 @@ function describePack(pack: ManifestPack): void {
         );
         const res = await request.get(pm.publishedUrl);
         expect(res.ok(), `could not fetch published manifest ${pm.publishedUrl} (HTTP ${res.status()})`).toBe(true);
-        const body = await res.body();
+        const publishedSha256 = sha256Hex(await res.body());
         expect(
-          sha256Hex(body),
-          `UPSTREAM DRIFT: published manifest ${pm.publishedUrl} no longer matches the pinned artifact (conformance-pins.json manifestSha256). Upstream regenerated the manifest — review the spec change, re-pin (update manifests/${pm.pin.file} + both hashes) and extend/adjust coverage in the same PR`,
-        ).toBe(pm.pin.manifestSha256);
+          upstreamByteHashes(pm.pin),
+          `UPSTREAM DRIFT: ${pm.publishedUrl} matches neither the pin nor any temporary predecessor for ${pm.pin.id}. Review the spec change, update manifests/${pm.pin.file} and both hashes, and adjust coverage together.`,
+        ).toContain(publishedSha256);
+        const notice = predecessorNotice(pm.pin, publishedSha256);
+        if (notice) {
+          test.info().annotations.push({ type: "notice", description: notice });
+          console.log(`::notice::${notice}`);
+        }
       });
 
       for (const surface of pm.manifest.surfaces) {
@@ -431,7 +438,7 @@ function describePack(pack: ManifestPack): void {
     });
   }
 
-  // Committed but NOT yet pinned (cinatra#3156). One wave at a time lands the
+  // Unpinned drawings include retro copies (cinatra#3156). One wave at a time lands the
   // drivers for a drawing; the drawing joins the pin gate above only once EVERY
   // one of its surfaces is covered (epic #3155, independent pinning). Until then
   // this is where a landed wave proves itself: the same battery, on the same
