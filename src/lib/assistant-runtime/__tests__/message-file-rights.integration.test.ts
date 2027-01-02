@@ -517,7 +517,6 @@ describeDb("the files of a message, opened with the rights of the person of the 
     expect((await send(inTheChat(PERSON), await file("own"))).uploaded).toEqual(["own"]);
   });
 
-  // red-first-expect: names the own file
   it("names to the model the files the person can read, and no other (cinatra#7756)", async () => {
     const own = await file("own, named");
     const foreign = await file("private of a colleague, not named", { level: "user", id: COLLEAGUE });

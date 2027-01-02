@@ -240,7 +240,8 @@ describeDb("items chosen for an agent when it is started (cinatra#7756)", () => 
     const flow = join(dataRoot, ".agent-mount", "example", "start-writer-agent", "cinatra");
     await mkdir(flow, { recursive: true });
     await writeFile(join(flow, "oas.json"), JSON.stringify({ metadata: { cinatra: { contextSlots: SLOTS } } }));
-    await import("@/lib/register-context-start-picks");
+    // Where the module is not there yet, the cases fail one by one.
+    await import("@/lib/register-context-start-picks").catch(() => undefined);
   }, 180_000);
 
   afterAll(async () => {
@@ -260,7 +261,6 @@ describeDb("items chosen for an agent when it is started (cinatra#7756)", () => 
     enqueued.length = 0;
   });
 
-  // red-first-expect: the chosen item is ticked
   it("starts an agent with an item for a slot, and the context card shows that item ticked", async () => {
     const other = await item(IDEA, { level: "organization", id: ORG });
     const chosen = await item(IDEA, { level: "organization", id: ORG });
@@ -271,7 +271,6 @@ describeDb("items chosen for an agent when it is started (cinatra#7756)", () => 
     expect(shown.candidates.map((ref) => ref.artifactId)).toEqual(expect.arrayContaining([other, chosen]));
   });
 
-  // red-first-expect: after Continue
   it("gives the run the ticked item when the person continues, and nothing when the person takes the tick away", async () => {
     const chosen = await item(IDEA, { level: "organization", id: ORG });
     for (const keeps of [true, false]) {
@@ -282,7 +281,6 @@ describeDb("items chosen for an agent when it is started (cinatra#7756)", () => 
     }
   });
 
-  // red-first-expect: to contain
   it("refuses an unreadable item, a misfit and one too many, names it, and creates no run", async () => {
     const unreadable = await item(VOICE, { level: "user", id: "someone-else" });
     const misfit = await item(IDEA, { level: "organization", id: ORG });
@@ -297,7 +295,6 @@ describeDb("items chosen for an agent when it is started (cinatra#7756)", () => 
     );
   });
 
-  // red-first-expect: of every scope
   it("takes an item of each scope the person reads, and refuses the same scope of others", async () => {
     const scopes: { scope: string; project?: string; mine: Owner; others: Owner }[] = [
       { scope: "personal", mine: { level: "user", id: PERSON }, others: { level: "user", id: "someone-else" } },
@@ -318,7 +315,6 @@ describeDb("items chosen for an agent when it is started (cinatra#7756)", () => 
     }
   });
 
-  // red-first-expect: to contain
   it("refuses an item outside the scope of the agent, though the person can read it", async () => {
     directory.teams = [TEAM, SECOND_TEAM];
     const outside = await item(IDEA, { level: "team", id: SECOND_TEAM });
