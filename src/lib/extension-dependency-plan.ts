@@ -192,6 +192,13 @@ export type PlannedMember = {
    */
   action: "install" | "update" | "install-side-by-side";
   /**
+   * For a DEPENDENCY with `"update"`: the place of the installed row that the plan
+   * judged (cinatra#9267). It can be another one than `rowOwnership`, for example the
+   * workspace's row of an agent. A bundled row describes the image and is never
+   * rewritten, so there it is the member's own place, beside that row.
+   */
+  updateAt?: RowOwnership;
+  /**
    * For an `"install-side-by-side"` member: the computed conflict evidence
    * (the live dependents whose edges refuse the pin + the closure engine's
    * dependent+constraint message) — carried so the surface can say WHY the
@@ -945,6 +952,7 @@ export async function planDependencyInstall(
     let action: PlannedMember["action"] = "install";
     let sideBySideEvidence: PlannedMember["sideBySideEvidence"];
     let sideBySideScopeOrgId: string | null | undefined;
+    let updateAt: RowOwnership | undefined;
     // cinatra#2696: THE MEMBER'S OWN anchor, resolved BEFORE the installed-row
     // check so the conflict basis is read at that anchor's scope. Equals the
     // root tuple for every member of a non-workspace install (decision 4).
@@ -1055,6 +1063,10 @@ export async function planDependencyInstall(
           }
           if (rowMutationAuthorized) {
             action = "update";
+            updateAt =
+              row.source.type === "bundled"
+                ? memberRowOwnership
+                : { ownerLevel: row.ownerLevel, ownerId: row.ownerId, organizationId: row.organizationId };
           } else {
             const requestedFrom = requestedBy?.from ?? root.packageName;
             throw new DependencyPlanError(
@@ -1147,6 +1159,7 @@ export async function planDependencyInstall(
       // conflict class, not the member's ownership.
       rowOwnership: memberRowOwnership,
       action,
+      ...(updateAt ? { updateAt } : {}),
       ...(sideBySideEvidence ? { sideBySideEvidence } : {}),
       ...(sideBySideScopeOrgId !== undefined ? { sideBySideScopeOrgId } : {}),
     };

@@ -236,6 +236,17 @@ describe("the direct agent installer and the instance's own registry (cinatra#63
     expect(m.installAgentFromPackage).not.toHaveBeenCalled();
   });
 
+  // cinatra#9267
+  it("an updated agent of the whole workspace keeps its place, and the agents it needs are the person's organization's", async () => {
+    plan();
+    await installAgentPackageWithDependencies(
+      { packageName: ROOT, packageVersion: "1.0.0", anchorOrgId: null, installerOrgId: "org-1", requireStorePayloadForRoot: true },
+      { registryUrl: MARKETPLACE, packageScope: "@acme-instance", token: "t", uiUrl: null },
+    );
+    expect(m.planDependencyInstall.mock.calls[0]![0]).toMatchObject({ orgId: "org-1" });
+    expect(m.installAgentFromPackage.mock.calls.map(([i]) => [i.packageName, i.claimantOrgId])).toEqual([[DEP, "org-1"], [ROOT, null]]);
+  });
+
   it("an integrity that cannot be read refuses", async () => {
     plan();
     m.records.set(`${DEP}@1.0.0`, "sha512-helper-1-0-0");

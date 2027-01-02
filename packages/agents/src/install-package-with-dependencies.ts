@@ -452,6 +452,10 @@ export type InstallAgentPackageWithDependenciesInput = {
   /** cinatra#793: store-payload resolution scope for the ROOT node (see
    *  InstallAgentFromPackageInput.anchorOrgId). */
   anchorOrgId?: string | null;
+  /** cinatra#9267: the organization of the person who updates an agent that stands
+   *  elsewhere, for example for the whole workspace. The agents it needs are looked
+   *  for there, and they are claimed for it. The root keeps its own place. */
+  installerOrgId?: string;
   /** cinatra#793: require the ROOT node's finalized store payload (the
    *  dispatcher path); transitive dependency nodes always keep the registry
    *  extract (they never routed through the dispatcher pipeline). */
@@ -545,7 +549,8 @@ async function _installAgentPackageWithDependenciesImpl(
   // PLATFORM scope and never see its own org rows). Deliberately decoupled
   // from the TEMPLATE-ROW stamping below, which keeps forwarding the caller's
   // literal `orgId`/owner tier so org/owner columns behave exactly as before.
-  const scopeOrgId = input.orgId ?? input.anchorOrgId ?? null;
+  const rootOrgId = input.orgId ?? input.anchorOrgId ?? null;
+  const scopeOrgId = input.installerOrgId ?? rootOrgId;
   const rowOwnership = agentRowOwnershipFromInstallInput({
     ...(scopeOrgId !== null ? { orgId: scopeOrgId } : {}),
     ...(input.ownerLevel !== undefined ? { ownerLevel: input.ownerLevel } : {}),
@@ -614,14 +619,17 @@ async function _installAgentPackageWithDependenciesImpl(
     // executable, which is the takeover this issue exists to stop. The shared
     // dependencies every instance actually has in common are boot-seeded and
     // org-less, and an org-less row is unclaimed — those keep installing.
-    const memberClaim = deriveAgentTemplateIdentityClaim({
+    const rootClaim = deriveAgentTemplateIdentityClaim({
       orgId: input.orgId ?? null,
       anchorOrgId: input.anchorOrgId ?? null,
     });
+    const memberClaim = input.installerOrgId
+      ? deriveAgentTemplateIdentityClaim({ claimantOrgId: input.installerOrgId })
+      : rootClaim;
     for (const member of plan.ordered) {
       await resolveAgentTemplateIdentityClaim({
         packageName: member.packageName,
-        claim: memberClaim,
+        claim: member.packageName === input.packageName ? rootClaim : memberClaim,
       });
     }
 
@@ -680,12 +688,13 @@ async function _installAgentPackageWithDependenciesImpl(
         packageVersion: member.version,
         orgId: input.orgId,
         // cinatra#2616 — EVERY member claims as the installing organization,
-        // root and transitive alike. `scopeOrgId` is the same
+        // root and transitive alike (the root of an update as the organization it
+        // stands at, cinatra#9267). `scopeOrgId` is the same
         // `orgId ?? anchorOrgId` rule this file already uses for planning;
         // without it a transitive node (which never receives `anchorOrgId`)
         // would claim as the instance operator and launder a takeover through
         // a dependency edge.
-        claimantOrgId: scopeOrgId,
+        claimantOrgId: isRootNode ? rootOrgId : scopeOrgId,
         creatorId: input.creatorId,
         status: input.status,
         // cinatra#793: only the ROOT node is dispatcher-routed (its store

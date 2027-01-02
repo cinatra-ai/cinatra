@@ -47,6 +47,10 @@ if (hasDb) process.env.SUPABASE_SCHEMA = schema;
 const WORKSPACE = { ownerLevel: "workspace", ownerId: "__platform__", organizationId: null } as const;
 const organization = (id: string) => ({ ownerLevel: "organization", ownerId: id, organizationId: id }) as const;
 const LIST = "to /configuration/extensions/installations";
+const FROM = [
+  { from: "the settings", returnTo: "settings", end: undefined },
+  { from: "the card", returnTo: undefined, end: LIST },
+] as const;
 const REFUSED = { ok: false, category: "unrecoverable", reference: expect.stringMatching(/^REF-/) };
 
 describe.skipIf(!hasDb)("one press of Update", () => {
@@ -110,22 +114,39 @@ describe.skipIf(!hasDb)("one press of Update", () => {
 
   beforeEach(() => { person.role = "admin"; });
 
-  async function publish(name: string, version: string, requires: string[] = []) {
+  async function publish(name: string, version: string, requires: string[] = [], kind: "artifact" | "agent" = "artifact", from = "0.0.0") {
     const root = await mkdtemp(path.join(work, "pack-"));
     const slug = name.split("/")[1]!;
     const manifest = {
       name, version, description: slug, license: "Apache-2.0",
-      cinatra: {
-        apiVersion: "cinatra.ai/v1", kind: "artifact",
+      cinatra: kind === "agent" ? {
+        kind, type: "flow", packageType: "agent", manifestVersion: 1,
+        sourceTemplateId: slug, sourceVersionId: slug + version, sourceVersionNumber: 1,
+        riskLevel: "low", hasApprovalGates: false, toolAccess: [], ownerOrgId: null,
+      } : {
+        apiVersion: "cinatra.ai/v1", kind,
         artifact: { accepts: { file: { mimeTypes: ["text/plain"] } } },
         dependencies: requires.map((packageName) => ({
-          packageName, kind: "artifact", edgeType: "runtime", requirement: "required",
-          versionConstraint: { kind: "semver-range", range: "*" },
+          packageName, kind: packageName.endsWith("-helper") ? "agent" : "artifact", edgeType: "runtime", requirement: "required",
+          versionConstraint: { kind: "semver-range", range: `>=${from}` },
         })),
       },
     };
-    await mkdir(path.join(root, "package"));
+    await mkdir(path.join(root, "package/cinatra"), { recursive: true });
     await writeFile(path.join(root, "package/package.json"), JSON.stringify(manifest));
+    if (kind === "agent") {
+      const node = (id: string, component_type: string) => ({ component_type, id, name: id, inputs: [], outputs: [] });
+      await writeFile(path.join(root, "package/cinatra/oas.json"), JSON.stringify({
+        agentspec_version: "26.1.0", component_type: "Flow", id: slug, name: slug, description: slug,
+        metadata: { cinatra: { packageName: name, packageVersion: version, type: "flow" } },
+        inputs: [], outputs: [], start_node: { $component_ref: "start" },
+        nodes: [{ $component_ref: "start" }, { $component_ref: "end" }],
+        control_flow_connections: [{ component_type: "ControlFlowEdge", id: "edge", name: "edge",
+          from_node: { $component_ref: "start" }, to_node: { $component_ref: "end" } }],
+        data_flow_connections: [],
+        $referenced_components: { start: node("start", "StartNode"), end: node("end", "EndNode") },
+      }));
+    }
     const file = path.join(root, "package.tgz");
     await tar.c({ gzip: true, cwd: root, file }, ["package"]);
     const bytes = await readFile(file);
@@ -157,8 +178,13 @@ describe.skipIf(!hasDb)("one press of Update", () => {
       id: "iext_" + randomUUID().slice(0, 12), packageName: name, kind: "artifact", status: "active",
       ownerLevel: "platform", ownerId: null, organizationId: null, source: staticBundleAnchorSource(name, "0.4.2"),
       requiredInProd: false, dependencies: [], manifestHash: null,
-    }, { actor: { source: "test" } });
+    }, { actor: { source: "test" }, reason: "test" });
     return (await rows(name))[0]!;
+  }
+
+  async function archive(id: string) {
+    const { transitionExtensionLifecycle } = await import("@cinatra-ai/extensions/lifecycle-primitive");
+    await transitionExtensionLifecycle(id, "archive", { actor: { source: "test" }, reason: "test" });
   }
 
   async function rows(name: string) {
@@ -173,10 +199,7 @@ describe.skipIf(!hasDb)("one press of Update", () => {
       .catch((error: Error) => error.message);
   }
 
-  it.each([
-    { from: "the settings", returnTo: "settings", end: undefined },
-    { from: "the card", returnTo: undefined, end: LIST },
-  ] as const)("updates the row of the whole workspace in its place, from $from", async ({ returnTo, end }) => {
+  it.each(FROM)("updates the row of the whole workspace in its place, from $from", async ({ returnTo, end }) => {
     const name = `@x9267/workspace-${returnTo ?? "card"}`;
     const [before, ...more] = await installed(name, WORKSPACE);
     expect([before, more]).toEqual([expect.objectContaining({ org: null, level: "workspace", version: "0.4.2" }), []]);
@@ -218,27 +241,73 @@ describe.skipIf(!hasDb)("one press of Update", () => {
     expect((await rows(name)).map(({ org, version }) => [org, version])).toEqual([[OTHER_ORG, "0.4.2"], [ORG, "0.5.0"]]);
   });
 
-  it("leaves an archived extension archived when the page was opened before", async () => {
-    const name = "@x9267/archived";
+  it.each(FROM)("leaves an archived extension archived, from $from", async ({ returnTo }) => {
+    const name = `@x9267/archived-${returnTo ?? "card"}`;
     const [before] = await installed(name, WORKSPACE);
-    const { transitionExtensionLifecycle } = await import("@cinatra-ai/extensions/lifecycle-primitive");
-    await transitionExtensionLifecycle(before!.id, "archive", { actor: { source: "test" } });
-    expect(await press(name, "settings")).toEqual(REFUSED);
+    await archive(before!.id);
+    expect(await press(name, returnTo)).toEqual(REFUSED);
     expect(await rows(name)).toEqual([{ ...before, status: "archived" }]);
   });
 
-  // After "Roll back to bundled" the card shows the bundled version and may offer the update.
-  it("still updates from the card after a return to the bundled version", async () => {
-    const name = "@x9267/returned";
+  // "Roll back to bundled" archives the workspace's row; the organization's was archived when that one came.
+  it.each(FROM)("updates beside the bundled version after a return to it, from $from", async ({ returnTo, end }) => {
+    const name = `@x9267/returned-${returnTo ?? "card"}`;
     const image = await bundled(name);
-    await publish(name, "0.5.0");
-    await press(name);
-    const update = (await rows(name))[1]!;
-    const { transitionExtensionLifecycle } = await import("@cinatra-ai/extensions/lifecycle-primitive");
-    await transitionExtensionLifecycle(update.id, "archive", { actor: { source: "test" } });
-    await publish(name, "0.6.0");
-    expect(await press(name, "settings", "0.6.0")).toEqual(REFUSED);
-    expect(await press(name, undefined, "0.6.0")).toBe(LIST);
-    expect(await rows(name)).toEqual([image, { ...update, version: "0.6.0" }]);
+    await installed(name, organization(ORG));
+    await installed(name, WORKSPACE);
+    const workspace = (await rows(name)).find((row) => row.level === "workspace");
+    await archive(workspace!.id);
+    const before = await rows(name);
+    expect(before.map(({ level, status }) => [level, status])).toEqual([["platform", "active"], ["organization", "archived"], ["workspace", "archived"]]);
+    expect(await press(name, returnTo)).toBe(end);
+    expect(await rows(name)).toEqual([image, { ...before[1], status: "active", version: "0.5.0" }, before[2]]);
+  });
+
+  // An agent stands at the organization of the person who installs it, never silently for everyone.
+  it.each([
+    { state: "is not there yet", at: undefined, needed: "1.0.0", then: organization(ORG) },
+    { state: "stands there already", at: organization(ORG), needed: "1.0.0", then: organization(ORG) },
+    { state: "stands there with an older version", at: organization(ORG), needed: "2.0.0", then: organization(ORG) },
+    { state: "stands for the whole workspace with an older version", at: WORKSPACE, needed: "2.0.0", then: WORKSPACE },
+  ])("finds or installs an agent that the new version needs at the own organization: it $state", async ({ at, needed, then }) => {
+    const name = `@x9267/with-agent-${at?.ownerLevel}-${needed[0]}`;
+    const agent = `${name}-helper`;
+    await installed(name, WORKSPACE);
+    const ref = await publish(agent, "1.0.0", [], "agent");
+    if (at) {
+      const { extensionRegistry } = await import("@/lib/extensions");
+      await extensionRegistry.install("agent", ref, { actorType: "human", source: "ui", userId: "user-update", orgId: ORG } as Actor, { rowOwnership: at });
+    }
+    const before = await rows(agent);
+    if (needed !== "1.0.0") await publish(agent, needed, [], "agent");
+    await publish(name, "0.5.0", [agent], "artifact", needed);
+    expect(await press(name, "settings")).toBeUndefined();
+    expect(await rows(name)).toEqual([expect.objectContaining({ level: "workspace", version: "0.5.0" })]);
+    expect(await rows(agent)).toEqual([
+      expect.objectContaining({ ...before[0], org: then.organizationId, level: then.ownerLevel, status: "active", version: needed }),
+    ]);
+  });
+
+  it("installs beside a bundled row that is too old for the new version, and asks no archived row", async () => {
+    const name = "@x9267/with-bundled";
+    const extra = `${name}-extra`;
+    await installed(name, WORKSPACE);
+    await bundled(extra);
+    const [, own] = await installed(extra, organization(ORG));
+    await archive(own!.id);
+    const before = await rows(extra);
+    await publish(name, "0.5.0", [extra], "artifact", "0.5.0");
+    expect(await press(name, "settings")).toBeUndefined();
+    expect(await rows(extra)).toEqual([...before, expect.objectContaining({ org: null, level: "workspace", version: "0.5.0" })]);
+  });
+
+  it("refuses a version that another extension of the workspace cannot work with", async () => {
+    const name = "@x9267/needed";
+    const before = await installed(name, WORKSPACE);
+    const ref = await publish(`${name}-by`, "1.0.0", [name], "artifact", "0.4.0 <0.5.0");
+    const { extensionRegistry } = await import("@/lib/extensions");
+    await extensionRegistry.install("artifact", ref, { actorType: "human", source: "ui", userId: "user-update" } as Actor, { rowOwnership: WORKSPACE });
+    expect(await press(name, "settings")).toEqual(REFUSED);
+    expect(await rows(name)).toEqual(before);
   });
 });

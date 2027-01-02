@@ -1703,6 +1703,10 @@ class ExtensionRegistryImpl {
        *  existing row through it and rewrites THAT row's version in place —
        *  never re-anchoring the install to the actor's scope. */
       rowSelector?: LifecycleRowSelector | null;
+      /** cinatra#9267: the place of the row to update, where the caller has found the
+       *  row and checked the right over it. The actor then stays who it is: its
+       *  organization is not the place. Without it the row is found with the actor. */
+      rowOwnership?: InstallRowOwnership;
     },
   ): Promise<void> {
     await this.runHostInstall(typeId, ref, actor, "update", options);
@@ -1845,7 +1849,8 @@ class ExtensionRegistryImpl {
       const { assertUpdateDoesNotBreakDependents } = await import("./dependency-closure");
       const allRows = await listInstalledExtensions({});
       assertUpdateDoesNotBreakDependents(ref.packageName, ref.version, allRows, {
-        organizationId: actor.orgId ?? null,
+        organizationId:
+          (op === "update" && options?.rowOwnership ? options.rowOwnership.organizationId : actor.orgId) ?? null,
       });
     }
 
@@ -1892,7 +1897,7 @@ class ExtensionRegistryImpl {
     //    read/write below must use; `actor.orgId` stays the ACTOR's scope and
     //    keeps driving the actor-scoped gates above.
     const updateTarget =
-      op === "update"
+      op === "update" && !options?.rowOwnership
         ? await readRowsAndAnchorForUpdate(ref.packageName, actor, options?.rowSelector)
         : null;
     const rowAnchor =
@@ -2074,7 +2079,7 @@ class ExtensionRegistryImpl {
     //      handler never leaves a live-but-non-anchorable row.
     try {
       if (op === "update") {
-        await handler.update(ref, actor);
+        await handler.update(ref, actor, ...(options?.rowOwnership ? [{ rowOwnership: rowAnchor }] : []));
       } else {
         await handler.install(ref, actor, options);
       }

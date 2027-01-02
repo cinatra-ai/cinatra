@@ -108,9 +108,8 @@ vi.mock("../utils", () => ({
     typeId: "connector",
   })),
 }));
-const store = vi.hoisted(() => ({ rows: [] as unknown[] }));
 vi.mock("../canonical-store", () => ({
-  readInstalledExtensionsByPackageName: vi.fn(async () => store.rows),
+  readInstalledExtensionsByPackageName: vi.fn(async () => []),
   readInstalledExtensionByIdentity: vi.fn(async () => null),
   listInstalledExtensions: vi.fn(async () => []),
 }));
@@ -214,7 +213,6 @@ beforeEach(() => {
   seam.orgRole = "org_owner";
   seam.orgRoleThrows = false;
   seam.adminGateThrows = false;
-  store.rows = [];
 });
 
 // ---------------------------------------------------------------------------
@@ -281,7 +279,6 @@ describe("every lifecycle form action builds a session-derived actor", () => {
     orgId: ORG,
   };
 
-  // With an installed row its place may replace the organization: see "the row an update works on".
   it("update → the standing-free envelope (NO platformRole into the dependency batch)", async () => {
     await run(() =>
       updateExtensionPackageFormAction({ packageName: PKG, packageVersion: VERSION }),
@@ -433,45 +430,6 @@ describe("requireAdminSession is the action-level gate", () => {
       }),
     ).rejects.toThrow(/non-empty reason/);
     expect(registry.forceDelete).not.toHaveBeenCalled();
-  });
-});
-
-// ---------------------------------------------------------------------------
-// Which row an update works on (cinatra#9267). The role finds it and goes no
-// further; its place goes on. The rows themselves, in a database, are in
-// src/lib/__tests__/extension-update-row.integration.test.ts.
-// ---------------------------------------------------------------------------
-describe("the row an update works on", () => {
-  const row = (ownerLevel: string, organizationId: string | null, more: object = {}) => ({
-    id: `iext_${ownerLevel}`, packageName: PKG, kind: "connector", status: "active", ownerLevel, organizationId,
-    ownerId: ownerLevel === "workspace" ? "__platform__" : organizationId, source: { type: "verdaccio" }, ...more,
-  });
-  const update = (returnTo?: "settings") =>
-    run(() => updateExtensionPackageFormAction({ packageName: PKG, packageVersion: VERSION, ...(returnTo ? { returnTo } : {}) }));
-
-  it.each([
-    ["the whole workspace's: no organization", [row("workspace", null)], undefined],
-    ["the own organization's", [row("organization", ORG), row("organization", "org-y")], ORG],
-    ["a bundled one: the update stands beside it", [row("platform", null, { source: { type: "bundled" } })], ORG],
-  ])("%s", async (_case, rows, orgId) => {
-    store.rows = rows;
-    await update();
-    expect(registry.update.mock.calls.map(([, , actor]) => actor)).toEqual([
-      { actorType: "human", userId: "u-admin", source: "ui", orgId },
-    ]);
-  });
-
-  it.each([
-    ["another organization's", [row("organization", "org-y")], undefined],
-    ["an archived one, from a settings page that was opened before", [row("workspace", null, { status: "archived" })], "settings" as const],
-  ])("refuses %s", async (_case, rows, returnTo) => {
-    store.rows = rows;
-    expect(await update(returnTo)).toEqual({
-      ok: false,
-      category: "unrecoverable",
-      reference: expect.stringMatching(/^REF-/),
-    });
-    expect(registry.update).not.toHaveBeenCalled();
   });
 });
 

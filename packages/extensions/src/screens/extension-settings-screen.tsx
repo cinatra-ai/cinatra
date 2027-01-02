@@ -62,6 +62,7 @@ import {
   describeLifecycleCapabilities,
   lifecycleRowSelectorFor,
 } from "../lifecycle-target-resolver";
+import { readUpdateTarget } from "../update-target";
 import { ExtensionAccessControl } from "./extension-access-control";
 import { ExtensionSettingsView } from "./extension-settings-view";
 
@@ -205,10 +206,15 @@ export async function ExtensionSettingsScreen({
 
   // cinatra#2762: the Update row stops calling the installed version "current"
   // when it is not the version in service, and says both instead.
+  // Whether an update can run is the question that its own action asks (cinatra#9267).
+  const updateTarget =
+    updateRowInput.state === "update-available"
+      ? await readUpdateTarget(packageName, lifecycleActor)
+      : null;
   const updateRow = resolveUpdateRow({
     ...updateRowInput,
     servingVersion: servingState.named ? servingState.servingVersion : null,
-    isArchived: lifecycleIsArchived,
+    refusal: updateTarget?.ok === false ? updateTarget.reason : null,
   });
 
   // Locked / system disabled-action reasons (#1036 mechanism) → the capability

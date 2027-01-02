@@ -13,6 +13,7 @@ import type { Actor } from "@cinatra-ai/extension-types";
 // TYPE-only: `lifecycle-target-resolver` is `server-only` and is already reached
 // through the dynamic imports below — this adds no static edge.
 import type { LifecycleRowSelector } from "./lifecycle-target-resolver";
+import type { UpdateTarget } from "./update-target";
 import type { DanglingReferences } from "./audit-log";
 import { requireAdminSession } from "@/lib/auth-session";
 // cinatra#2416: THE shared session-derived actor builders. The settings page
@@ -461,6 +462,17 @@ export async function updateExtensionPackage(
 }> {
   "use server";
   await requireAdminSession();
+  return runUpdate(packageName, packageVersion, actor);
+}
+
+/** Not exported: a browser cannot name the row. Without a target the update finds its
+ *  row with the actor alone. */
+async function runUpdate(
+  packageName: string,
+  packageVersion: string,
+  actor: Actor,
+  target?: UpdateTarget,
+): Promise<Awaited<ReturnType<typeof updateExtensionPackage>>> {
   // #1539 AC6 (symmetry with install): reject a missing/empty version before any
   // update request — it cannot succeed and must not surface as a "gone version".
   if (packageVersion == null || packageVersion.trim() === "") {
@@ -473,6 +485,11 @@ export async function updateExtensionPackage(
     };
   }
   try {
+    if (target && !target.ok) {
+      throw target.error ?? new Error(`"${packageName}" cannot be updated: ${target.reason}`);
+    }
+    const { lifecycleRowAnchor } = await import("./lifecycle-target-resolver");
+    const place = target?.row ? lifecycleRowAnchor(target.row) : null;
     // #1039 Option B (update-time slice): on the dev/non-gatekept path route the
     // update THROUGH the dependency planner/batch (rootAction:'update') instead
     // of the bare `extensionRegistry.update` — so the new version's newly
@@ -490,6 +507,7 @@ export async function updateExtensionPackage(
         typeId,
         { registryUrl: "", packageName, version: packageVersion },
         actor,
+        ...(place ? [{ rowOwnership: place }] : []),
       );
     } else {
       const { installExtensionWithDependencies } = await import(
@@ -503,7 +521,7 @@ export async function updateExtensionPackage(
       // the org-anchored copies would be invisible to every other organization
       // the root serves. `null` (no addressable row) keeps the batch's
       // actor-derived default, exactly as before this slice.
-      const rootRowAnchor = await resolveRowAnchorForLifecycle(packageName, actor);
+      const rootRowAnchor = place ?? (await resolveRowAnchorForLifecycle(packageName, actor));
       await installExtensionWithDependencies({
         packageName,
         version: packageVersion,
@@ -1321,45 +1339,6 @@ export async function installExtensionPackageFormAction(input: {
   redirect("/configuration/extensions/installations");
 }
 
-/**
- * The actor of an update: no role, and the place of the row that is updated.
- *
- * The row is found with the administrator's real standing, and that standing is
- * checked over it, as on the settings page. The role ends here, because the actor
- * goes on into the dependency batch (see `buildLifecycleActorFromSession`). What goes
- * on is the row's organization, or none for a row of the whole workspace: with the
- * administrator's own organization such an update was refused, or made a second row.
- *
- * A bundled row stays as it is: it describes the image, and each start writes the
- * image's version back on it. Its update is an install that overrides it, at the
- * administrator's own place (static-bundle-anchor.ts). A package without any row is
- * installed there too.
- */
-async function buildUpdateActor(
-  session: FormActionSession,
-  packageName: string,
-  refuseArchived: boolean,
-): Promise<Actor> {
-  const own = buildActorEnvelope(session);
-  const { readInstalledExtensionsByPackageName } = await import("./canonical-store");
-  const rows = await readInstalledExtensionsByPackageName(packageName);
-  if (rows.length === 0) return own;
-  const { pickLifecycleTargetRow, assertActorWriteStandingOverRow } = await import(
-    "./lifecycle-target-resolver"
-  );
-  const standing = await buildLifecycleActorFromSession(session, "update", packageName);
-  const row = pickLifecycleTargetRow(rows, standing);
-  assertActorWriteStandingOverRow(standing, row);
-  // An update makes an archived extension active again (cinatra#9267). The page offers
-  // none for it, but a page that was opened before still can. The card asks for its own
-  // row: after "Roll back to bundled" it offers the update of the bundled one.
-  if (refuseArchived && row.status === "archived") {
-    throw new Error(`"${packageName}" is archived. Activate it to update it.`);
-  }
-  if (row.source.type === "bundled") return own;
-  return { ...own, orgId: row.organizationId ?? undefined };
-}
-
 export async function updateExtensionPackageFormAction(input: {
   packageName: string;
   packageVersion: string;
@@ -1368,20 +1347,20 @@ export async function updateExtensionPackageFormAction(input: {
 }): Promise<MarketplaceInstallActionResult | void> {
   "use server";
   const session = await requireAdminSession();
-  let actor: Actor;
-  try {
-    actor = await buildUpdateActor(session, input.packageName, input.returnTo === "settings");
-  } catch (err) {
-    const { category, reference } = classifyAndLogInstallFailure(
-      "update",
-      input.packageName,
-      input.packageVersion,
-      err,
-    );
-    logMarketplaceFailureForOperator("update", input.packageName, category, err);
-    return { ok: false, category, reference };
-  }
-  const result = await updateExtensionPackage(input.packageName, input.packageVersion, actor);
+  // The administrator's real standing finds the row and is checked over it, as on the
+  // settings page (cinatra#9267). It ends here: the actor of the update is the
+  // standing-free envelope with the administrator's own organization, because it goes
+  // on into the dependency batch (see installExtensionPackageFormAction). The place of
+  // the row goes on beside it.
+  const standing = await buildLifecycleActorFromSession(session, "update", input.packageName);
+  const { readUpdateTarget } = await import("./update-target");
+  const target = await readUpdateTarget(input.packageName, standing);
+  const result = await runUpdate(
+    input.packageName,
+    input.packageVersion,
+    buildActorEnvelope(session),
+    target,
+  );
   if (!result.success) {
     // cinatra#685: return the classified category (see install action note).
     const category = result.failureCategory ?? "unrecoverable";

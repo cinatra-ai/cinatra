@@ -292,6 +292,44 @@ describe("cinatra#2696 — the executor consumes the planned per-member rowOwner
   });
 });
 
+describe("cinatra#9267 — an update names the place of each row it works on", () => {
+  const PLATFORM: RowOwnership = { ownerLevel: "platform", ownerId: null, organizationId: null };
+  const update = async (plan: PlannedMember[], rowOwnership?: RowOwnership) => {
+    const h = makeHarness({ plan });
+    await installExtensionWithDependencies(
+      { packageName: ROOT, version: "1.0.0", actor, rootAction: "update", ...(rowOwnership ? { rowOwnership } : {}) },
+      h.deps,
+    );
+    return vi.mocked(h.deps.updateMemberPackage).mock.calls.map(([m, by, , place]) => [m.packageName, by.orgId, place]);
+  };
+  const plan = (place: RowOwnership) => [
+    member(ART_DEP, { action: "update", rowOwnership: place, updateAt: PLATFORM }),
+    member(AGENT_DEP, { typeId: "agent", action: "update", updateAt: ORG_ANCHOR }),
+    member(ROOT, { action: "update", rowOwnership: place }),
+  ];
+
+  it("for the whole workspace: every row at its own place, and the actor keeps the own organization", async () => {
+    expect(await update(plan(WORKSPACE), WORKSPACE)).toEqual([
+      [ART_DEP, ORG, PLATFORM],
+      [AGENT_DEP, ORG, ORG_ANCHOR],
+      [ROOT, ORG, WORKSPACE],
+    ]);
+    expect(await update([member(ROOT, { action: "update", rowOwnership: WORKSPACE })], WORKSPACE)).toEqual([[ROOT, ORG, WORKSPACE]]);
+  });
+
+  it("for an organization only the root's: no row outside it is named", async () => {
+    expect(await update(plan(ORG_ANCHOR), ORG_ANCHOR)).toEqual([
+      [ART_DEP, ORG, undefined],
+      [AGENT_DEP, ORG, undefined],
+      [ROOT, ORG, ORG_ANCHOR],
+    ]);
+  });
+
+  it("without a named root none, as before", async () => {
+    expect((await update(plan(ORG_ANCHOR))).map(([, , place]) => place)).toEqual([undefined, undefined, undefined]);
+  });
+});
+
 describe("cinatra#2696 — rollback of a failed workspace-target install", () => {
   it("leaves NO rows behind, compensating each member at its OWN anchor", async () => {
     const h = makeHarness({ plan: MIXED_PLAN(), installFail: ROOT });

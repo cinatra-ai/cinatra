@@ -15,6 +15,7 @@ import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 const mocks = vi.hoisted(() => ({
   requireAdminSession: vi.fn(),
   loadInstalledCardRows: vi.fn(),
+  readInstalledExtensionsByPackageName: vi.fn(),
   readInstalledUpdateReadouts: vi.fn(),
   update: vi.fn(),
   toastError: vi.fn(),
@@ -66,9 +67,10 @@ vi.mock("@cinatra-ai/extensions/actions", () => ({
   restoreExtensionPackageFormAction: vi.fn(),
   updateExtensionPackageFormAction: mocks.update,
 }));
-vi.mock("@cinatra-ai/extensions/lifecycle-target-resolver", () => {
+vi.mock("@cinatra-ai/extensions/lifecycle-target-resolver", async (original) => {
   const allowed = { allowed: true, code: "ok", reason: null };
   return {
+    ...(await original<object>()),
     describeLifecycleCapabilities: async () => ({
       resolution: { ok: false },
       lockedRow: null,
@@ -79,6 +81,7 @@ vi.mock("@cinatra-ai/extensions/lifecycle-target-resolver", () => {
 });
 vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
   listInstalledExtensions: async () => [],
+  readInstalledExtensionsByPackageName: mocks.readInstalledExtensionsByPackageName,
 }));
 vi.mock("@cinatra-ai/extensions/dependency-closure", () => ({
   listArchiveClosureBlockers: () => [],
@@ -120,6 +123,9 @@ function seed({
   mocks.loadInstalledCardRows.mockResolvedValue(
     status === "archived" ? { active: [], archived: [row] } : { active: [row], archived: [] },
   );
+  mocks.readInstalledExtensionsByPackageName.mockResolvedValue([
+    { packageName: PACKAGE, status, ownerLevel: "workspace", organizationId: null, source: { type: "verdaccio" } },
+  ]);
   mocks.readInstalledUpdateReadouts.mockResolvedValue([
     { packageName: PACKAGE, stale, entry: { latestVersion: latest, latestSdkAbiRange: range } },
   ]);

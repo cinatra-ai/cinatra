@@ -64,6 +64,14 @@ describe("the skill handler installs at the PLANNED anchor", () => {
     await handler.install(suppliedRef as never, actor as never);
     expect(verdaccioMock).toHaveBeenCalledWith(expect.objectContaining({ orgId: "org-1" }));
   });
+
+  // cinatra#9267
+  it("an update reads its payload at the place of the row that is updated", async () => {
+    await createSkillExtensionHandler().update(suppliedRef as never, actor as never, {
+      rowOwnership: { ownerLevel: "workspace", ownerId: "__platform__", organizationId: null },
+    });
+    expect(verdaccioMock).toHaveBeenCalledWith(expect.objectContaining({ orgId: null }));
+  });
 });
 
 /**

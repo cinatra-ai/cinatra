@@ -91,8 +91,9 @@ export type SettingsUpdateRow =
  * verdict the installed card's chip renders from) to the §V Maintenance ·
  * Update row. Per-state wording from the design spec:
  *   • update-available → "Currently on version X — version Y is available."
- *     (the only live-button state); for an archived extension it is greyed and
- *     says "Version Y is available. Activate the extension to update it.";
+ *     (the only live-button state); where the update would be refused it is greyed
+ *     and says why, for example "Version Y is available. Activate the extension to
+ *     update it." (`refusal`, from ../update-target);
  *   • incompatible     → "Newer version needs a newer Cinatra.";
  *   • non-comparable   → "No registry version to compare." (github/dev/local
  *     sources — `installedVersion` may be null here);
@@ -115,7 +116,7 @@ export function resolveUpdateRow(input: {
   installedVersion: string | null;
   latestVersion: string | null;
   servingVersion?: string | null;
-  isArchived?: boolean;
+  refusal?: string | null;
 }): SettingsUpdateRow {
   const { state, installedVersion, latestVersion } = input;
   const servingVersion = input.servingVersion ?? null;
@@ -125,14 +126,13 @@ export function resolveUpdateRow(input: {
     : `Currently on version ${installedVersion}`;
   switch (state) {
     case "update-available": {
-      // An update would make an archived extension active again without a word
-      // (cinatra#9267). The Marketplace card offers no update for one either.
-      // The row says so itself: a greyed button shows its `title` to nobody.
-      if (input.isArchived) {
+      // The row says itself why the update would be refused (cinatra#9267): a greyed
+      // button shows its `title` to nobody.
+      if (input.refusal) {
         return {
           enabled: false,
-          description: `Version ${latestVersion} is available. Activate the extension to update it.`,
-          disabledReason: "Activate the extension to update it",
+          description: `Version ${latestVersion} is available. ${input.refusal}`,
+          disabledReason: input.refusal.replace(/\.$/, ""),
         };
       }
       return {

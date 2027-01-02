@@ -84,8 +84,8 @@ export function buildActorEnvelope(session: LifecycleActorSession): Actor {
  * (archive / restore / reinstall / force-delete) AND by the settings page that
  * renders their affordances.
  *
- * DELIBERATELY NOT the actor of an install or an update (the update asks it only
- * which row it works on, see `buildUpdateActor`). Their actor is handed to
+ * DELIBERATELY NOT the actor of an install or an update (it only finds the row of an
+ * update, see ./update-target). Their actor is handed to
  * the dependency BATCH (`installExtensionWithDependencies`), whose abort path
  * compensates member installs through `uninstallMember` →
  * `extensionRegistry.uninstall(…, actor)`. Platform standing there would route a

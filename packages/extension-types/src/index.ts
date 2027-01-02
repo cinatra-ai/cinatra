@@ -393,7 +393,13 @@ export interface ExtensionTypeHandler {
       };
     },
   ): Promise<void>;
-  update(ref: PackageRef, actor: Actor): Promise<void>;
+  /** `rowOwnership`: the place of the row that is updated, where it is not the
+   *  actor's own (cinatra#9267). The finalized files stand there. */
+  update(
+    ref: PackageRef,
+    actor: Actor,
+    options?: { rowOwnership?: { ownerLevel: string; ownerId: string | null; organizationId: string | null } },
+  ): Promise<void>;
   /** `force`: a force delete, which has already deleted the runs. The caller still
    *  has to clean up after them, so a step that is new here must not stop it. */
   uninstall(ref: PackageRef, actor: Actor, options?: { force?: boolean }): Promise<void>;
