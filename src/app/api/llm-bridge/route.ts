@@ -929,7 +929,8 @@ export function buildAgentRunInjectionPorts(
       });
       if (omitted.length) {
         console.warn(
-          `[skill-injection] run ${runId} omitted skills outside its assignment scope: ${omitted.join(", ")}`,
+          `[skill-injection] run ${runId} left out chosen skills that are no longer assigned ` +
+            `in its scope or role: ${omitted.join(", ")}`,
         );
       }
       return withoutExcluded(kept);
@@ -948,6 +949,15 @@ export function buildAgentRunInjectionPorts(
       }
     },
   };
+}
+
+/** A chosen skill that is still assigned and cannot be delivered to the step. */
+class ChosenSkillNotDeliverableError extends Error {
+  readonly code = "SKILL_NOT_DELIVERABLE";
+  constructor(skillId: string, reason: string) {
+    super(`The chosen skill ${skillId} cannot be delivered to this run (reason: ${reason}).`);
+    this.name = "ChosenSkillNotDeliverableError";
+  }
 }
 
 // The assigned skills a step is checked against: for a choice the list of the
@@ -973,12 +983,25 @@ export function bridgeAssignments(
     }
     // Both ports derive the owner from this same vetted run. No owner resolves actor-less.
     // "run" checks a recorded choice; "dispatch" is the list of a run without one.
+    const refused = new Map<string, string>();
     const ids = !agentId
       ? []
       : scope === "run"
-        ? await resolveSkillIdsForRecordedChoice(run, agentId)
+        ? await resolveSkillIdsForRecordedChoice(run, agentId, (skillId, reason) => refused.set(skillId, reason))
         : await resolveAssignedSkillIdsForRun(run, agentId, { failOnReadError: false });
-    if (scope === "run") permitted = ids;
+    if (scope === "run") {
+      // A chosen skill that cannot be delivered stops the step by name.
+      const stopped = refused.size
+        ? runSelectedSkills({ runId: run?.id })?.find(({ skillId }) => refused.has(skillId))
+        : undefined;
+      if (stopped) {
+        const reason = refused.get(stopped.skillId)!;
+        console.warn(`[skill-injection] run ${run?.id} stops: chosen skill ${stopped.skillId} is ${reason}`);
+        if (reason === "archived" || reason === "not-installed") throw new SkillNotInstalledError(stopped.skillId);
+        throw new ChosenSkillNotDeliverableError(stopped.skillId, reason);
+      }
+      permitted = ids;
+    }
     return ids;
   };
 }
@@ -1368,7 +1391,9 @@ export async function POST(req: Request): Promise<Response> {
   try {
     return await handleBridge(req, (release) => { releases.push(release); });
   } catch (error) {
-    if (isSkillNotInstalled(error)) return NextResponse.json({ code: error.code, error: error.message }, { status: 422 });
+    if (isSkillNotInstalled(error) || error instanceof ChosenSkillNotDeliverableError) {
+      return NextResponse.json({ code: error.code, error: error.message }, { status: 422 });
+    }
     throw error;
   } finally {
     for (const release of releases) await release();
@@ -2207,6 +2232,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
         try {
           chosen = matched.entry ? null : await readChosenOwnSkill(runFromToken, mountedSkillIds, assignments);
         } catch (err) {
+          if (isSkillNotInstalled(err) || err instanceof ChosenSkillNotDeliverableError) throw err;
           // The step stops and says why, as an unreadable injected skill does below.
           const detail = err instanceof Error ? err.message : "Internal server error";
           console.error("[llm-bridge] the agent's own chosen skill cannot be delivered:", err);
@@ -2899,7 +2925,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     await recordFiledAnswer(verifiedExecutedSource, policyRead.filed, response);
     return response;
   } catch (err) {
-    if (isSkillNotInstalled(err)) throw err;
+    if (isSkillNotInstalled(err) || err instanceof ChosenSkillNotDeliverableError) throw err;
     const message = err instanceof Error ? err.message : "Internal server error";
     const stack = err instanceof Error ? err.stack : undefined;
     console.error("[llm-bridge] LLM task failed:", message, stack);

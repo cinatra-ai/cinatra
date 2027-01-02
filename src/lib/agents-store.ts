@@ -975,7 +975,12 @@ export async function writeManualSkillMatchRemove(args: {
  * rank-and-truncate-to-8 keep/drop set stays a pure function of the surviving
  * tiers.
  */
-function filterToRuntimeDeliverableSkillIds(ids: string[], onUnread: (what: string) => void): string[] {
+function filterToRuntimeDeliverableSkillIds(
+  ids: string[],
+  onUnread: (what: string) => void,
+  // Set by the check of a choice: a skill the gate refuses is reported and stays.
+  refuse?: (skillId: string, reason: string) => void,
+): string[] {
   if (ids.length === 0) return ids;
   const lifecycle = readSkillLifecycleStates(ids);
   if (!lifecycle.ok) {
@@ -985,12 +990,18 @@ function filterToRuntimeDeliverableSkillIds(ids: string[], onUnread: (what: stri
     );
     return [];
   }
-  return ids.filter((id) =>
-    isRuntimeDeliverableLifecycleState(
-      lifecycle.states.has(id) ? lifecycle.states.get(id) : undefined,
-    ),
-  );
+  return ids.filter((id) => {
+    const state = lifecycle.states.has(id) ? lifecycle.states.get(id) : undefined;
+    if (isRuntimeDeliverableLifecycleState(state)) return true;
+    refuse?.(id, `lifecycle-state-${state}`);
+    return refuse !== undefined;
+  });
 }
+
+// The reasons for which an assigned skill may leave the list of a check of a
+// choice without a word: it is no longer assigned in the run's scope or role.
+// Every other reason, one added later too, keeps it for the caller to refuse.
+const MAY_LEAVE_A_CHOICE: ReadonlySet<string> = new Set(["not-injectable"]);
 
 export async function getAssignedSkillIdsForAgent(
   agentId: string,
@@ -1004,15 +1015,26 @@ export async function getAssignedSkillIdsForAgent(
   // cannot parse, and it scans the extensions strict.
   // `beforeRunLimit: true` keeps every assignment of the scopes, for the same
   // caller: the limit per run only shapes what is delivered without a choice.
-  options: { snapshot?: boolean; failOnReadError?: boolean; beforeRunLimit?: boolean; runOrgId?: string | null } = {},
+  // `onRefused` hears of each skill such a caller's list keeps although it cannot
+  // be delivered. A caller that delivers has to refuse it.
+  options: {
+    snapshot?: boolean;
+    failOnReadError?: boolean;
+    beforeRunLimit?: boolean;
+    runOrgId?: string | null;
+    onRefused?: (skillId: string, reason: string) => void;
+  } = {},
 ) {
   const tierReads = {
     ...(options.beforeRunLimit ? { cap: Number.POSITIVE_INFINITY } : {}),
-    ...(options.failOnReadError ? { strictScan: true } : {}),
+    ...(options.failOnReadError ? { strictScan: true, keepUnresolved: true } : {}),
   };
   const onUnread = (what: string, cause?: unknown) => {
     if (options.failOnReadError) throw new Error(`Assigned skills: ${what} could not be read.`, { cause });
   };
+  const refuse = options.failOnReadError
+    ? (skillId: string, reason: string) => options.onRefused?.(skillId, reason)
+    : undefined;
   // cinatra#2815 S3 (epic #2812) — WHICH assigned skills this resolution
   // receives is decided by the scopes the run FROZE at creation. The surface
   // that holds the vetted run row passes that immutable payload; a caller with
@@ -1052,7 +1074,7 @@ export async function getAssignedSkillIdsForAgent(
     tier: { skillIds: string[]; customSkillIds: string[] },
     skills: Array<{ id: string; packageId?: string }> = [],
   ) {
-    const visible = filterToRuntimeDeliverableSkillIds(ids, onUnread);
+    const visible = filterToRuntimeDeliverableSkillIds(ids, onUnread, refuse);
     // The check of a recorded choice keeps a skill that is not installed, so a
     // chosen one stops the step by name at its read instead of being left out.
     if (options.failOnReadError || (!runScope && options.runOrgId === undefined)) return visible;
@@ -1079,9 +1101,18 @@ export async function getAssignedSkillIdsForAgent(
       return undefined;
     });
     const full = agentId.includes("/");
-    const short = full ? installed?.find((a) => a.packageId === agentId)?.id : agentId;
+    // For the check of a choice, an agent that is no longer installed keeps its
+    // short name while no installed agent has it.
+    const gone = options.failOnReadError && full && !installed?.some((a) => a.packageId === agentId);
+    const short = !full
+      ? agentId
+      : gone
+        ? agentId.slice(agentId.indexOf("/") + 1)
+        : installed?.find((a) => a.packageId === agentId)?.id;
     const matches = installed?.filter((a) => a.id === short);
-    const other = matches?.length === 1 ? (full ? short : matches[0].packageId) : undefined;
+    const unclaimed = gone && matches?.length === 0;
+    const single = !gone && matches?.length === 1;
+    const other = unclaimed ? short : single ? (full ? short : matches[0].packageId) : undefined;
     const unique = new Map<string, AssignedSkillScopeRow>();
     for (const name of new Set([agentId, other])) {
       if (name === undefined) continue;
@@ -1340,6 +1371,21 @@ export async function getAssignedSkillIdsForAgent(
   }
   const assignedSkillIds = assignedTier.skillIds;
   const customAssignmentIds = assignedTier.customSkillIds;
+  const keptToRefuse = refuse
+    ? assignedTier.withheld.filter((skill) => !MAY_LEAVE_A_CHOICE.has(skill.reason))
+    : [];
+  // Reported unless another tier grants the same skill.
+  const granted = new Set([
+    ...directAgentMatches,
+    ...assignedSkillIds,
+    ...customAssignmentIds,
+    ...matchedSkillIds,
+    ...systemSkillIds,
+    ...sortedSystemGlobalIds,
+  ]);
+  for (const { skillId, reason } of keptToRefuse) {
+    if (!granted.has(skillId)) refuse?.(skillId, reason);
+  }
 
   // Deduplicated union — agent self-matches first (most specific), then the
   // DIRECTLY ASSIGNED skills, then custom assignments (the older table of the
@@ -1369,6 +1415,7 @@ export async function getAssignedSkillIdsForAgent(
   for (const id of [
     ...directAgentMatches,
     ...assignedSkillIds,
+    ...keptToRefuse.map((skill) => skill.skillId),
     ...customAssignmentIds,
     ...matchedSkillIds,
     ...systemSkillIds,

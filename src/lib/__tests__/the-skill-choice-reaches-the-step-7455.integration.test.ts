@@ -779,6 +779,46 @@ describe.skipIf(!HAS_DB)("Which skills reach the model step", () => {
       }
     });
 
+    // Each leaves the skill assigned in the run's scope and unable to be delivered.
+    const undeliverable: Array<[string, () => Promise<() => Promise<unknown>>]> = [
+      ["an archived installation", async () => {
+        const set = (status: string) => admin.query(
+          `UPDATE "${schema}".installed_extension SET status = $2 WHERE package_name = $1`, [storedPackage, status]);
+        await set("archived");
+        return () => set("active");
+      }],
+      ["no installation record", async () => {
+        const rename = (from: string, to: string) => admin.query(
+          `UPDATE "${schema}".installed_extension SET package_name = $2 WHERE package_name = $1`, [from, to]);
+        await rename(storedPackage, `${storedPackage}-moved`);
+        return () => rename(`${storedPackage}-moved`, storedPackage);
+      }],
+      ["an agent that is no longer installed", async () => {
+        const set = (status: string) => admin.query(
+          `UPDATE "${schema}".agent_templates SET status = $2 WHERE id = $1`, [storedTemplate, status]);
+        await set("archived");
+        return () => set("active");
+      }],
+    ];
+
+    it.each(undeliverable)("A chosen skill stops the step by name and stays recorded with %s -7455", async (_case, breakIt) => {
+      const runId = await newRun(storedTemplate);
+      expect(choices.replaceRunSelectedSkillRevisionsBeforeStart({
+        runId, scopeSkillIds: [storedSkill],
+        selections: [{
+          skillId: storedSkill, skillRevisionId: revision(storedSkill), selectionSource: "recommended_confirmed",
+        }],
+      })).toBe(true);
+      expect(injectedCatalogSkillIds(await step(runId))).toEqual([storedSkill]);
+      const restore = await breakIt();
+      try {
+        await expect(step(runId)).rejects.toThrow(storedSkill);
+        expect(await recordedByTheWorker(runId)).toEqual([storedSkill]);
+      } finally {
+        await restore();
+      }
+    });
+
     it("A later start that reads less keeps what a run nobody answered recorded -7455", async () => {
       const runId = await newRun(storedTemplate);
       expect(await recordedByTheWorker(runId)).toEqual([storedSkill]);

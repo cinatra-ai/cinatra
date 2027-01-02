@@ -25,7 +25,7 @@ beforeAll(async () => {
   const specifier = "@cinatra-ai/skills/run-skill";
   runSkill = await import(/* @vite-ignore */ specifier).catch(() => null);
 });
-import { describe, it, expect, beforeEach, vi, beforeAll } from "vitest";
+import { describe, it, expect, beforeEach, vi, beforeAll, afterEach } from "vitest";
 
 const {
   runResolvedSkillAwareDeterministicLlmTaskMock,
@@ -425,6 +425,8 @@ function deliveredCatalogIds(): string[] {
   return [...injectedCatalogSkillIds(deliveredSet())];
 }
 
+import { readInstalledAgentTemplates } from "@cinatra-ai/agents/store";
+
 describe("an assigned skill REACHES THE MODEL on all three run shapes (AC 1)", () => {
   // red-first-expect: the run-skill module
   it.each(["assigned", "selected"])("stops a missing %s skill at the read", async kind => {
@@ -793,5 +795,35 @@ describe("selected-revision parity", () => {
       makeRequest({ user: "hi", agent_id: AGENT_SLUG }, { "x-cinatra-run-token": RUN_TOKEN }),
     );
     expect(deliveredCatalogIds()).toEqual([ASSIGNED, AUTO_ONLY]);
+  });
+});
+
+describe("a chosen skill that is still assigned and cannot be delivered", () => {
+  const notInstalled = `The skill ${ASSIGNED} is not installed for this organization. `
+    + "Install it for this organization or for the workspace, then run it again.";
+  const installed = [{ packageName: AGENT_PKG, name: "Page Scrape", description: "" }];
+  afterEach(() => {
+    vi.mocked(readInstalledAgentTemplates).mockResolvedValue(installed as never);
+  });
+
+  it.each([
+    ["its package is archived", () => { installStatus = { ...installStatus, [OWNER_PKG]: "archived" }; }, notInstalled],
+    ["its package has no installation record", () => { installStatus = { [OTHER_PKG]: "active" }; }, notInstalled],
+    ["the agent of the run is no longer installed",
+      () => { vi.mocked(readInstalledAgentTemplates).mockResolvedValue([]); },
+      `The chosen skill ${ASSIGNED} cannot be delivered to this run (reason: agent-unresolved).`],
+  ])("stops the step by name when %s", async (_case, breakIt, says) => {
+    readAgentRunByTokenHashMock.mockResolvedValue(PROBE);
+    readAgentRunByIdMock.mockResolvedValue({ ...VERIFIED_RUN, templateId: "template-1" });
+    readAgentTemplateByIdMock.mockResolvedValue({ packageName: AGENT_PKG });
+    buildActorContextFromRunMock.mockResolvedValue(SCOPED_ACTOR);
+    readRunSelectedSkillRevisionsMock.mockReturnValue([{
+      runId: VERIFIED_RUN.id, skillId: ASSIGNED, skillRevisionId: "rev", selectionSource: SELECTION_SOURCES.userForced,
+    }]);
+    breakIt();
+    const response = await POST(makeRequest({ user: "hi", agent_id: AGENT_SLUG }, { "x-cinatra-run-token": RUN_TOKEN }));
+    expect(response.status).toBe(422);
+    expect((await response.json()).error).toBe(says);
+    expect(runResolvedSkillAwareDeterministicLlmTaskMock).not.toHaveBeenCalled();
   });
 });
