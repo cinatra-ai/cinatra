@@ -1,0 +1,7 @@
+{
+  "seq": "0178",
+  "file": "core/core__0178_agent-run-context-picks.mjs",
+  "summary": "Add nullable agent_runs.context_picks text: the context items a person chose when the run was started, as JSON per context slot. The context card shows them ticked; they are not an answer. No backfill. Down drops the column.",
+  "destructive": false,
+  "tables": ["agent_runs"]
+}

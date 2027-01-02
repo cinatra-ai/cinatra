@@ -100,6 +100,7 @@ export type ChatSystemPromptFragments = {
    * it.
    */
   userContext: string;
+  /** The stored items behind the attached files the person can read (cinatra#7756), or `""`. */
   attachedFiles: string;
   /**
    * THE RUN A PROMPT WINDOW OUTSIDE THE CHAT SITS UNDER (cinatra#3016,
@@ -281,34 +282,36 @@ export function composeChatSystemPrompt(
 }
 
 // cinatra#7756: the model receives the content of an attached file, but not which
-// stored item it is. This names each one, so that a later tool call can point to
-// it. The titles are user-supplied: they stand in the user-controlled part of the
-// system prompt, quoted, each on one line. Naming an item grants nothing; every
-// tool that takes an id checks the right of the person itself.
+// stored item it is. This names each item the person of the turn can read, so that
+// a later tool call can point to it. The titles are user-supplied: they stand in
+// the user-controlled part of the system prompt, quoted, each on one line. Naming
+// an item grants nothing; every tool that takes an id checks the right itself.
 
-/** The most files named in one turn; the newest ones are kept. */
+/** The most files named in one turn: the newest ones. */
 export const ATTACHED_FILES_NAMED_MAX = 50;
 
-type AttachedRef = { artifactId?: unknown; title?: unknown; filename?: unknown };
-type MessageWithAttachments = { attachments?: readonly AttachedRef[] };
+type MessageWithAttachments = { role?: unknown; attachments?: readonly { artifactId?: unknown }[] };
 
-const oneLine = (value: unknown): string =>
-  typeof value === "string" ? value.replace(/\s+/g, " ").trim().slice(0, 200) : "";
-
-export function attachedFilesContext(messages: readonly MessageWithAttachments[]): string {
-  const named = new Map<string, string>();
+/** The stored items behind the files a person attached, the newest last. */
+export function attachedArtifactIds(messages: readonly MessageWithAttachments[]): string[] {
+  const ids = new Set<string>();
   for (const message of messages) {
-    for (const ref of message.attachments ?? []) {
-      const id = oneLine(ref.artifactId);
-      if (!id) continue;
+    if (message.role !== "user") continue;
+    for (const { artifactId } of message.attachments ?? []) {
+      if (typeof artifactId !== "string" || !artifactId) continue;
       // A file attached again counts as the newest.
-      named.delete(id);
-      named.set(id, oneLine(ref.title) || oneLine(ref.filename) || "(no title)");
+      ids.delete(artifactId);
+      ids.add(artifactId);
     }
   }
-  if (named.size === 0) return "";
-  const lines = [...named]
-    .slice(-ATTACHED_FILES_NAMED_MAX)
-    .map(([id, title]) => `- ${JSON.stringify(title)}: artifact id ${JSON.stringify(id)}`);
+  return [...ids].slice(-ATTACHED_FILES_NAMED_MAX);
+}
+
+export function attachedFilesContext(readable: readonly { artifactId: string; title: string }[]): string {
+  if (readable.length === 0) return "";
+  const lines = readable.map(({ artifactId, title }) => {
+    const oneLine = title.replace(/\s+/g, " ").trim().slice(0, 200) || "(no title)";
+    return `- ${JSON.stringify(oneLine)}: artifact id ${JSON.stringify(artifactId)}`;
+  });
   return `\n\nFiles attached in this conversation, by stored item:\n${lines.join("\n")}`;
 }

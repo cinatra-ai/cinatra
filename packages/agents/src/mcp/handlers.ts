@@ -32,7 +32,7 @@ import {
   readAgentRunByIdempotencyKey,
   type AgentRunRecord,
 } from "../store";
-import { readAgentRunInput, statedTimePastRefusal, statedTimeRefusal, type AgentRunInput } from "../agent-run-input";
+import { checkContextItems, contextItemsRefusal, contextStartPicksHost, readAgentRunInput, statedTimePastRefusal, statedTimeRefusal, type AgentRunInput } from "../agent-run-input";
 import { verifiedHumanPresence } from "../lifecycle-coordinator";
 import { startKeyFlow } from "../run-start-creation-preflight";
 import { answerLaterStart, startAtPastRefusal, starterProjectForLaterStart } from "../later-start";
@@ -485,11 +485,9 @@ async function handleAgentBuilderRun(
 ): Promise<unknown> {
   const { templateId, packageName, timeoutSeconds, idempotencyKey, startAt, schedule, contextItems } = request.input;
   // Every rule that needs no store read, before any store read.
-  const timeRefusal = statedTimeRefusal(
-    request.input,
-    verifiedHumanPresence({ frame: request.actor, runBy: request.actor?.userId }),
-  );
-  if (timeRefusal) return timeRefusal;
+  const personPresent = verifiedHumanPresence({ frame: request.actor, runBy: request.actor?.userId });
+  const notForThisCaller = statedTimeRefusal(request.input, personPresent) ?? contextItemsRefusal(request.input, personPresent);
+  if (notForThisCaller) return notForThisCaller;
   const read = readAgentRunInput(request.input, request.actor?.userId);
   if ("error" in read) return read;
   const inputParamsParsed = read.inputParams;
@@ -761,41 +759,29 @@ async function handleAgentBuilderRun(
     const starterRunId = runStartedByFromFrame(mcpRequestContextStorage.getStore());
     // The gates above take time: a start time that came too near meanwhile is refused before a run exists.
     const tooLate = startAtPastRefusal(startAt); if (tooLate) return settleLater(await startFlow.refuse(tooLate));
-    // cinatra#7756 — a chosen item is checked before a run exists, with the
-    // starting person's rights; a wrong one refuses the start and names it.
-    let contextPicks: string | null = null;
-    if (contextItems && contextItems.length > 0) {
-      const host = contextStartPicksHost();
-      if (!host) return settleLater(await startFlow.refuse({ error: "Chosen context items cannot be checked here, so no run was started." }));
-      const checked = await host.checkStartPicks({
-        packageName: template.packageName ?? "",
-        picks: contextItems,
-        run: { id: runId, runBy: request.actor?.userId ?? null, orgId: organizationId },
-        projectId: projectIdForRun ?? undefined,
-      });
-      if (!checked.ok) return settleLater(await startFlow.refuse({ error: checked.error }));
-      contextPicks = checked.stored;
-    }
+    const create = {
+      // A run started by another run is never wider than that run (see starterRunCeiling).
+      id: runId, startedByRunId: starterRunId, parentOboCeiling: await starterRunCeiling(starterRunId, organizationId, actor.oboCeiling),
+      templateId: resolvedTemplateId,
+      versionId: latestVersionId,
+      inputParams: inputParamsParsed,
+      ...(schedule ? { statedSchedule: schedule } : {}),
+      timeoutSeconds: timeoutSeconds ?? null,
+      runBy: request.actor?.userId,
+      orgId: organizationId,
+      projectId: projectIdForRun,
+      delegatedActorSnapshot: delegatedActorSnapshotJson,
+      idempotencyKey: startFlow.key,
+      // cinatra#2485 C — install-scope run gate (see scopeActorFromFrame).
+      scopeActor: request.actor?.userId ? (scopeActorFromFrame as unknown as ActorContext) : null,
+    };
+    // cinatra#7756: a chosen context item is checked before a run exists; a wrong one refuses the start and is named.
+    const items = await checkContextItems(contextItems, template.packageName, create);
+    if ("error" in items) return settleLater(await startFlow.refuse(items));
     const launched = await createAgentRunForLaunchFrame({
       frame: request.actor,
       waitsForItsTime: laterStart !== null,
-      create: {
-        // A run started by another run is never wider than that run (see starterRunCeiling).
-        id: runId, startedByRunId: starterRunId, parentOboCeiling: await starterRunCeiling(starterRunId, organizationId, actor.oboCeiling),
-        templateId: resolvedTemplateId,
-        versionId: latestVersionId,
-        inputParams: inputParamsParsed,
-        ...(schedule ? { statedSchedule: schedule } : {}),
-        timeoutSeconds: timeoutSeconds ?? null,
-        runBy: request.actor?.userId,
-        orgId: organizationId,
-        projectId: projectIdForRun,
-        delegatedActorSnapshot: delegatedActorSnapshotJson,
-        contextPicks,
-        idempotencyKey: startFlow.key,
-        // cinatra#2485 C — install-scope run gate (see scopeActorFromFrame).
-        scopeActor: request.actor?.userId ? (scopeActorFromFrame as unknown as ActorContext) : null,
-      },
+      create: { ...create, contextPicks: items.contextPicks },
       template,
       // cinatra#1056 connector edges + cinatra#1062 LLM-provider package identity.
       enqueueOptions: enqueueDepsForTemplate(template),
@@ -902,23 +888,6 @@ async function handleAgentBuilderList(
 // agent_get
 // ---------------------------------------------------------------------------
 
-// cinatra#7756 — the host fills this slot at boot
-// (src/lib/register-context-start-picks.ts). Read through a global symbol, so the
-// agent tools take no import of the context readers.
-type ContextStartPicksHost = {
-  checkStartPicks: (input: {
-    packageName: string;
-    picks: ReadonlyArray<{ slotId: string; artifactId: string }>;
-    run: { id: string; runBy: string | null; orgId: string };
-    projectId: string | undefined;
-  }) => Promise<{ ok: true; stored: string } | { ok: false; error: string }>;
-  listAgentContextSlots: (packageName: string) => Promise<unknown[]>;
-};
-const contextStartPicksHost = (): ContextStartPicksHost | undefined =>
-  (globalThis as unknown as Record<symbol, ContextStartPicksHost | undefined>)[
-    Symbol.for("cinatra.agents.contextStartPicks.v1")
-  ];
-
 async function handleAgentBuilderGet(
   request: PrimitiveRequest<{ templateId?: string }>,
 ): Promise<unknown> {
@@ -929,7 +898,7 @@ async function handleAgentBuilderGet(
   try {
     const { readAgent } = await import("../agent-version-access");
     const found = await readAgent(request.actor as PrimitiveActorContext, templateId);
-    // cinatra#7756 — what the agent takes, so a chosen item can name its slot.
+    // cinatra#7756: what the agent takes, so a chosen item can name its slot.
     const packageName = "error" in found ? null : found.packageName;
     if (!packageName) return found;
     const contextSlots = (await contextStartPicksHost()?.listAgentContextSlots(packageName).catch(() => [])) ?? [];

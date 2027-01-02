@@ -273,6 +273,8 @@ const websitePrincipal = (userId: string): WidgetPrincipal => ({
 
 /** The system text of the model at the end of the last turn. It names each file that did not open. */
 let told = "";
+/** The system text that the turn itself gave the model. */
+let given = "";
 
 /** What the provider takes: every text, whatever the model. */
 const TAKES_TEXT = {
@@ -300,6 +302,9 @@ async function send(
   const became: string[] = [];
   const events: string[] = [];
   streamBehaviour = async (input) => {
+    given = String(input.system);
+    // The turn already asked which files it can name; here the files are opened.
+    way.refusals.length = 0;
     await beforeFiles?.();
     const ports = input.attachmentResolverPorts as AttachmentResolverPorts;
     let cacheFailed: unknown;
@@ -510,6 +515,17 @@ describeDb("the files of a message, opened with the rights of the person of the 
 
   it("gives a person the own file", async () => {
     expect((await send(inTheChat(PERSON), await file("own"))).uploaded).toEqual(["own"]);
+  });
+
+  // red-first-expect: names the own file
+  it("names to the model the files the person can read, and no other (cinatra#7756)", async () => {
+    const own = await file("own, named");
+    const foreign = await file("private of a colleague, not named", { level: "user", id: COLLEAGUE });
+    await send(inTheChat(PERSON), [own, foreign]);
+    expect(given, "names the own file").toContain(`- "A file": artifact id "${own.artifactId}"`);
+    expect(given).not.toContain(foreign.artifactId);
+    await send(onAWebsite(PERSON), own);
+    expect(given, "the chat window on a website").not.toContain(own.artifactId);
   });
 
   it("gives a person the own file in the chat window on a website", async () => {

@@ -1,6 +1,6 @@
 import "server-only";
 
-import { startChosenCandidates } from "@/lib/artifacts/context-start-chosen";
+import { startChoiceFor, startChosenCandidates } from "@/lib/artifacts/context-start-chosen";
 import { z } from "zod";
 import { NextResponse } from "next/server";
 import {
@@ -161,7 +161,7 @@ export async function POST(req: Request): Promise<Response> {
             snapshot: ctx.run.assignmentScopeSnapshot,
             durableOrgId: ctx.run.orgId,
           },
-          chosenAtStart: ctx.run.contextPicks,
+          chosenAtStart: startChoiceFor(ctx),
         },
         { fresh: true },
       );
@@ -226,7 +226,7 @@ export async function POST(req: Request): Promise<Response> {
       // provenance it actually had rather than asserting a person.
       declaredSelectionMode: slot.selectionMode,
     });
-    const chosen = inherited ? [] : startChosenCandidates(ctx.run, body.slotId, allocated.refs);
+    const chosen = inherited ? [] : startChosenCandidates(startChoiceFor(ctx), body.slotId, allocated.refs);
     const selectionMode = effectiveSelectionMode(slot.selectionMode, inherited, chosen.length > 0);
     if (body.selectionMode !== selectionMode) {
       throw new ContextRouteError(

@@ -238,7 +238,7 @@ function enforceContextAttestation(input: {
  * caller sets the one it works under.
  */
 export async function deriveContextPersonForRun(
-  run: AgentRunRecord,
+  run: Pick<AgentRunRecord, "id" | "orgId" | "runBy" | "sourceType" | "assignmentScopeSnapshot">,
 ): Promise<ActorContext | null> {
   if (!run.orgId || !run.runBy) return null;
   // The run-user actor with team + project visibility (canonical agent-run
@@ -297,6 +297,18 @@ export async function deriveContextPersonForRun(
   return originatingHumanUserId && originatingHumanUserId === run.runBy
     ? actor
     : ({ ...actor, principalId: undefined } as unknown as ActorContext);
+}
+
+/** The project whose context a run reads, from the scopes saved with it. The run's
+ *  own column answers only for a run without readable scopes. */
+export function contextProjectOfRun(
+  run: Pick<AgentRunRecord, "orgId" | "projectId" | "assignmentScopeSnapshot">,
+): string | undefined {
+  const { usedFallback, snapshot } = resolveAssignmentScopeChain({
+    snapshot: run.assignmentScopeSnapshot,
+    durableOrgId: run.orgId,
+  });
+  return normalizeProjectId(usedFallback ? run.projectId : (snapshot.projectId ?? null));
 }
 
 /** Resolve the run by token, build the run-user actor and verify slot ownership.
@@ -524,13 +536,7 @@ export async function deriveContextRouteContext(
   // The frozen snapshot is preferred, and the mutable column is the fallback
   // for a run whose payload predates it: that is the same order every other
   // scope decision on this road takes.
-  const scopeChain = resolveAssignmentScopeChain({
-    snapshot: run.assignmentScopeSnapshot,
-    durableOrgId: run.orgId,
-  });
-  const projectId = scopeChain.usedFallback
-    ? normalizeProjectId(run.projectId)
-    : normalizeProjectId(scopeChain.snapshot.projectId ?? null);
+  const projectId = contextProjectOfRun(run);
   const requestedProjectId = normalizeProjectId(body.projectId);
   if (requestedProjectId !== undefined && requestedProjectId !== projectId) {
     throw new ContextRouteError(

@@ -52,6 +52,27 @@ export type AttachmentReader =
   | { currentActor: () => Promise<ActorContext | undefined> }
   | { withoutPerson: string };
 
+/** Those of the named files that the person of the turn can read, with the title each one is stored with.
+ *  A file whose reading fails is left out. */
+export async function readableAttachedFiles(input: {
+  orgId: string;
+  currentActor: () => Promise<ActorContext | undefined>;
+  artifactIds: readonly string[];
+}): Promise<{ artifactId: string; title: string }[]> {
+  const actor = input.artifactIds.length > 0 ? await input.currentActor() : undefined;
+  if (!actor) return [];
+  return input.artifactIds.flatMap((artifactId) => {
+    try {
+      const row = readArtifactRowForActor({ artifactId, orgId: input.orgId, actor });
+      const title = (row?.data as { title?: unknown } | null | undefined)?.title;
+      return row ? [{ artifactId, title: typeof title === "string" ? title : "" }] : [];
+    } catch (error) {
+      console.error(`[attachments] reading the title of ${artifactId} failed`, error);
+      return [];
+    }
+  });
+}
+
 export function buildAttachmentResolverPorts(input: {
   orgId: string;
   reader: AttachmentReader;

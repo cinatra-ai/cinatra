@@ -109,6 +109,7 @@ import { issueChatMcpActorToken, type ChatMcpActor } from "@/lib/chat-mcp-actor-
 import {
   composeChatSystemPrompt,
   type ChatSystemPromptFragments,
+  attachedArtifactIds,
   attachedFilesContext,
 } from "./chat-system-prefix";
 import { issueWidgetMcpActorToken, type WidgetMcpActorTokenInput } from "@/lib/widget-mcp-actor-token";
@@ -130,7 +131,7 @@ import {
 import { buildPendingConfirmationContext } from "./pending-confirmation-context";
 // Chat-side resolver ports are scoped to the session's active org
 // (auth-derived; never caller-controlled).
-import { buildAttachmentResolverPorts } from "@/lib/artifacts/attachment-resolver-ports";
+import { buildAttachmentResolverPorts, readableAttachedFiles } from "@/lib/artifacts/attachment-resolver-ports";
 // S5 (cinatra#2390): terminal stream errors are CLASSIFIED (stable code +
 // sanitized actionable copy with an Administration pointer), never raw.
 import {
@@ -1724,8 +1725,18 @@ export async function runAssistantTurn(
     instanceContext,
     extensionConfirmationPolicy,
     userContext,
-    // cinatra#7756 — the stored items behind the attached files.
-    attachedFiles: attachedFilesContext(messages),
+    // cinatra#7756: the stored items behind the attached files, for the person of this turn. The chat window on
+    // another website does not get them.
+    attachedFiles:
+      fileReader && sessionOrgId && !widgetPrincipal
+        ? attachedFilesContext(
+            await readableAttachedFiles({
+              orgId: sessionOrgId,
+              currentActor: fileReader,
+              artifactIds: attachedArtifactIds(messages),
+            }),
+          )
+        : "",
     // Volatile: `agent_source_publish` can flip this mid-conversation, so it
     // must not sit in the head (convergence round 2, finding 2). It follows
     // `userContext` because it is policy-bearing text and policy is read after

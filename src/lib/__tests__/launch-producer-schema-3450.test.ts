@@ -60,6 +60,15 @@ it("declares the stated schedule the same way in the fresh install, Drizzle and 
   expect(read(`migrations/${fragment.file}`)).toContain("ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS stated_schedule jsonb;");
 });
 
+it("declares the chosen context items the same way in the fresh install, Drizzle and the upgrade -7756", () => {
+  const name = "core__0178_agent-run-context-picks";
+  expect(read("src/lib/drizzle-store.ts")).toContain('."agent_runs" ADD COLUMN IF NOT EXISTS context_picks text');
+  expect(read("packages/agents/src/schema.ts")).toContain('contextPicks: text("context_picks"),');
+  const fragment = JSON.parse(read(`migrations/manifest.d/${name}.json`));
+  expect(fragment).toMatchObject({ seq: "0178", file: `core/${name}.mjs`, tables: ["agent_runs"] });
+  expect(read(`migrations/${fragment.file}`)).toContain("ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS context_picks text;");
+});
+
 describe("the operator-upgrade half", () => {
   // Read INSIDE each arm rather than at describe scope: a missing module is
   // then the reading of the arm that needed it, and not a collection failure

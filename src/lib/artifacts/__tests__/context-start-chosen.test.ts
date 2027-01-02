@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 
-import { startChosenCandidates, withStartChoice } from "../context-start-chosen";
+import { startChoiceFor, startChosenCandidates, withStartChoice } from "../context-start-chosen";
 
 const ref = (id: string) => ({ artifactId: id, representationRevisionId: `${id}-rev` });
 const picks = (slot: string, ...ids: string[]) => JSON.stringify({ [slot]: ids.map(ref) });
@@ -23,6 +23,15 @@ describe("the choice made at the start in the allocation (cinatra#7756)", () => 
 
   it("finds the chosen items only in the revision that was chosen", () => {
     const offered = [ref("a"), { artifactId: "b", representationRevisionId: "b-newer" }];
-    expect(startChosenCandidates({ contextPicks: picks("s", "a", "b") }, "s", offered)).toEqual([ref("a")]);
+    expect(startChosenCandidates(picks("s", "a", "b"), "s", offered)).toEqual([ref("a")]);
+  });
+
+  // red-first-expect: startChoiceFor
+  it("counts for the slots of the started agent, not for a slot of the same name of an agent inside its flow", () => {
+    const run = { contextPicks: picks("s", "a") };
+    const own = { run, trustedPackageName: "@example/outer", trustedSlotPackageName: "@example/outer", verifiedSlots: null };
+    expect(startChoiceFor(own)).toBe(run.contextPicks);
+    expect(startChoiceFor({ ...own, trustedSlotPackageName: "@example/inner" })).toBeNull();
+    expect(startChoiceFor({ ...own, verifiedSlots: [] })).toBeNull();
   });
 });

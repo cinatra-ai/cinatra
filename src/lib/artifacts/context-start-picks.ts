@@ -1,74 +1,89 @@
 import "server-only";
 
-// cinatra#7756: context items chosen when a run is started. They are checked
-// before the run exists, with the rights of the person who starts it, kept with
-// the run in the form of the run's context answers, and shown ticked on the
-// context card. They are not an answer: nothing is chosen before Continue.
+// cinatra#7756: the context items a person chose when a run is started. They are
+// checked before the run exists and kept with it. The check plans the context of
+// the coming run with the functions of the context card, so an item is taken
+// exactly when the card will offer it: the starting person may read it, it lies
+// inside the limits stored with the run, and it fits the slot.
 
+import type { AgentRunRecord } from "@cinatra-ai/agents";
 import { readAgentContextSlotsFromOas } from "@cinatra-ai/extensions/agent-context-slots-reader";
-import { buildActorContextFromRun } from "@/lib/authz/build-actor-context-from-run";
-import { readInstalledOasForPackage, resolveCandidates } from "@/lib/artifacts/context-route-io";
+import { planAllocationForGate } from "./context-allocation-gate";
+import { allocationForSlot } from "./context-allocation-planner";
+import { contextProjectOfRun, deriveContextPersonForRun, readInstalledOasForPackage } from "./context-route-io";
 
-export type StartPick = { slotId: string; artifactId: string };
-
-export type StartPickRef = {
-  artifactId: string;
-  representationRevisionId: string;
-  semanticAssertionId: string;
-};
+/** What the coming run will store and the context card will read. */
+export type RunToStart = Pick<
+  AgentRunRecord,
+  "id" | "orgId" | "runBy" | "projectId" | "sourceType" | "oboCeiling" | "assignmentScopeSnapshot"
+>;
 
 export async function listAgentContextSlots(packageName: string) {
   const oas = await readInstalledOasForPackage(packageName);
   return oas ? readAgentContextSlotsFromOas(oas) : [];
 }
 
+const refused = (error: string) => ({ ok: false as const, error: `${error} Nothing was started.` });
+
 export async function checkStartPicks(input: {
   packageName: string;
-  picks: readonly StartPick[];
-  run: { id: string; runBy: string | null; orgId: string };
-  projectId: string | undefined;
+  picks: ReadonlyArray<{ slotId: string; artifactId: string }>;
+  run: RunToStart;
 }): Promise<{ ok: true; stored: string } | { ok: false; error: string }> {
-  if (!input.run.runBy) {
-    return { ok: false, error: "Items can be chosen only for a run that a person starts, so no run was started." };
-  }
-  const slots = await listAgentContextSlots(input.packageName);
-  const actor = await buildActorContextFromRun(input.run);
-  const stored: Record<string, StartPickRef[]> = {};
-  const named = slots.map((slot) => `"${slot.slotId}"`).join(", ");
+  const { packageName, picks, run } = input;
+  const slots = await listAgentContextSlots(packageName);
+  const named = slots.map((slot) => JSON.stringify(slot.slotId)).join(", ");
 
-  for (const pick of input.picks) {
-    const slot = slots.find((candidate) => candidate.slotId === pick.slotId);
+  const chosen = new Map<string, string[]>();
+  for (const { slotId, artifactId } of picks) {
+    const slot = slots.find((candidate) => candidate.slotId === slotId);
     if (!slot) {
-      return {
-        ok: false,
-        error: `Item ${pick.artifactId} was not taken: the agent has no context slot "${pick.slotId}"${
-          named ? ` (its slots: ${named})` : " (it has no context slot)"
-        }.`,
-      };
+      return refused(
+        `Item ${artifactId} was not taken: the agent has no context slot ${JSON.stringify(slotId)}. ` +
+          (named ? `Its slots: ${named}.` : "It has no context slot."),
+      );
     }
-    // Exactly what the context card would offer this person: readable and fitting.
-    const candidates = await resolveCandidates({ actor, slot, projectId: input.projectId, applyMaxItems: false });
-    const found = candidates.find((candidate) => candidate.artifactId === pick.artifactId);
-    if (!found) {
-      return {
-        ok: false,
-        error: `Item ${pick.artifactId} cannot be used for "${slot.slotId}": you may not read it, or the slot does not take it.`,
-      };
-    }
-    const chosen = (stored[slot.slotId] ??= []);
-    if (chosen.some((ref) => ref.artifactId === pick.artifactId)) continue;
+    const ids = chosen.get(slotId) ?? [];
+    if (ids.includes(artifactId)) continue;
     const max = slot.resolutionMode === "override" ? 1 : slot.maxItems;
-    if (typeof max === "number" && chosen.length >= max) {
-      return {
-        ok: false,
-        error: `Item ${pick.artifactId} is one too many: "${slot.slotId}" takes at most ${max}.`,
-      };
+    if (typeof max === "number" && ids.length >= max) {
+      return refused(`Item ${artifactId} is one too many: the slot ${JSON.stringify(slotId)} takes at most ${max}.`);
     }
-    chosen.push({
-      artifactId: found.artifactId,
-      representationRevisionId: found.representationRevisionId,
-      semanticAssertionId: found.semanticAssertionId,
-    });
+    chosen.set(slotId, [...ids, artifactId]);
+  }
+
+  const person = run.oboCeiling?.length ? await deriveContextPersonForRun(run) : null;
+  if (!person) return refused("The items cannot be checked: the person or the scope of the run is not known.");
+
+  const { allocation } = await planAllocationForGate(
+    {
+      actor: { ...person, oboCeiling: run.oboCeiling ?? undefined },
+      runId: run.id,
+      trustedSlotPackageName: packageName,
+      projectId: contextProjectOfRun(run),
+      assignmentScope: { snapshot: run.assignmentScopeSnapshot, durableOrgId: run.orgId },
+      chosenAtStart: JSON.stringify(
+        Object.fromEntries([...chosen].map(([slotId, ids]) => [slotId, ids.map((artifactId) => ({ artifactId }))])),
+      ),
+    },
+    { fresh: true },
+  );
+
+  const stored: Record<string, { artifactId: string; representationRevisionId: string; semanticAssertionId: string }[]> = {};
+  for (const [slotId, ids] of chosen) {
+    const offered = allocationForSlot(allocation, slotId)?.refs ?? [];
+    stored[slotId] = [];
+    for (const artifactId of ids) {
+      const found = offered.find((ref) => ref.artifactId === artifactId);
+      if (!found) {
+        return refused(
+          `Item ${artifactId} cannot be used for the slot ${JSON.stringify(slotId)}: ` +
+            "the person or the run may not read it, or the slot does not take it.",
+        );
+      }
+      const { representationRevisionId, semanticAssertionId } = found;
+      stored[slotId].push({ artifactId, representationRevisionId, semanticAssertionId });
+    }
   }
   return { ok: true, stored: JSON.stringify(stored) };
 }

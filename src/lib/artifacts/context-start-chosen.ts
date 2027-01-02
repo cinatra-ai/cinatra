@@ -1,24 +1,42 @@
-// cinatra#7756: the items chosen at the start of a run, among what the slot
-// offers now. Both context routes read it, so they agree on the slot's mode. An
-// item whose offered revision is no longer the chosen one is not ticked.
+// cinatra#7756: the items a person chose at the start of a run. They are no answer:
+// the context card opens with them ticked, and the person decides there.
 
 type Ref = { artifactId: string; representationRevisionId: string };
 
-export function startChosenCandidates<C extends Ref>(
-  run: { contextPicks?: string | null },
-  slotId: string,
-  candidates: readonly C[],
-): C[] {
-  if (!run.contextPicks) return [];
-  let chosen: unknown;
+/** The stored choice per slot. Nothing for a run without one, or with one that cannot be read. */
+function choiceBySlot(contextPicks: string | null | undefined): Map<string, Ref[]> {
+  if (!contextPicks) return new Map();
   try {
-    chosen = (JSON.parse(run.contextPicks) as Record<string, unknown>)[slotId];
+    const stored = JSON.parse(contextPicks) as Record<string, unknown> | null;
+    return new Map(Object.entries(stored ?? {}).filter((entry): entry is [string, Ref[]] => Array.isArray(entry[1])));
   } catch {
-    return [];
+    return new Map();
   }
-  if (!Array.isArray(chosen)) return [];
-  return (chosen as Ref[]).flatMap((ref) => {
-    const found = candidates.find(
+}
+
+/**
+ * The choice that counts for the slot a context step asks for. Items are chosen
+ * for the slots of the agent that was started. An agent inside its flow may
+ * declare a slot of the same name; no choice was made for that one.
+ */
+export function startChoiceFor(ctx: {
+  run: { contextPicks?: string | null };
+  trustedPackageName: string;
+  trustedSlotPackageName: string;
+  verifiedSlots: unknown[] | null;
+}): string | null {
+  const ownSlot = ctx.verifiedSlots === null && ctx.trustedSlotPackageName === ctx.trustedPackageName;
+  return ownSlot ? (ctx.run.contextPicks ?? null) : null;
+}
+
+/** The chosen items among what the slot offers now. One whose offered revision is no longer the chosen one is left out. */
+export function startChosenCandidates<C extends Ref>(
+  contextPicks: string | null,
+  slotId: string,
+  offered: readonly C[],
+): C[] {
+  return (choiceBySlot(contextPicks).get(slotId) ?? []).flatMap((ref) => {
+    const found = offered.find(
       (candidate) =>
         candidate.artifactId === ref.artifactId &&
         candidate.representationRevisionId === ref.representationRevisionId,
@@ -36,17 +54,9 @@ export function withStartChoice(
   contextPicks: string | null | undefined,
 ): Map<string, ReadonlyMap<string, number>> {
   const merged = new Map(assigned);
-  if (!contextPicks) return merged;
-  let chosen: Record<string, unknown>;
-  try {
-    chosen = JSON.parse(contextPicks) as Record<string, unknown>;
-  } catch {
-    return merged;
-  }
-  for (const [slotId, refs] of Object.entries(chosen ?? {})) {
-    if (!Array.isArray(refs)) continue;
+  for (const [slotId, refs] of choiceBySlot(contextPicks)) {
     const ranks = new Map<string, number>();
-    for (const ref of refs as Ref[]) ranks.set(ref.artifactId, ranks.size);
+    for (const ref of refs) if (!ranks.has(ref.artifactId)) ranks.set(ref.artifactId, ranks.size);
     const rest = [...(assigned.get(slotId) ?? [])].sort((a, b) => a[1] - b[1]);
     for (const [artifactId] of rest) if (!ranks.has(artifactId)) ranks.set(artifactId, ranks.size);
     merged.set(slotId, ranks);

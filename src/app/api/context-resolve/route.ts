@@ -1,6 +1,6 @@
 import "server-only";
 
-import { startChosenCandidates } from "@/lib/artifacts/context-start-chosen";
+import { startChoiceFor, startChosenCandidates } from "@/lib/artifacts/context-start-chosen";
 import { z } from "zod";
 import { NextResponse } from "next/server";
 import {
@@ -136,7 +136,7 @@ export async function POST(req: Request): Promise<Response> {
           snapshot: ctx.run.assignmentScopeSnapshot,
           durableOrgId: ctx.run.orgId,
         },
-        chosenAtStart: ctx.run.contextPicks,
+        chosenAtStart: startChoiceFor(ctx),
       });
     } catch (err) {
       throw new ContextRouteError(
@@ -184,7 +184,7 @@ export async function POST(req: Request): Promise<Response> {
         "a Regenerate reruns one step with the answers of the run that produced the revision, and that run's answer to this slot cannot be proven",
       );
     }
-    const chosen = inherited ? [] : startChosenCandidates(ctx.run, parsed.data.slotId, allocatedRefs);
+    const chosen = inherited ? [] : startChosenCandidates(startChoiceFor(ctx), parsed.data.slotId, allocatedRefs);
     const selectionMode = effectiveSelectionMode(slot.selectionMode, inherited, chosen.length > 0);
     // A chosen item is offered even when the card's own cut would leave it out.
     const offered = [

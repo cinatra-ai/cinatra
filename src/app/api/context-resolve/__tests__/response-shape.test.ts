@@ -169,7 +169,7 @@ describe("/api/context-resolve with items chosen at the start (cinatra#7756)", (
       })),
     });
 
-  async function answer(contextPicks: string | null, selectionMode: "interactive" | "autonomous") {
+  async function answer(contextPicks: string | null, selectionMode: "interactive" | "autonomous", slotOwner = "@example/draft-writer-agent") {
     deriveContextRouteContext.mockReset();
     deriveContextRouteContext.mockResolvedValue({
       actor: { sub: "user-1", organizationId: "org-1" },
@@ -177,7 +177,8 @@ describe("/api/context-resolve with items chosen at the start (cinatra#7756)", (
       servedBy: "context_id",
       projectId: undefined,
       trustedPackageName: "@example/draft-writer-agent",
-      trustedSlotPackageName: "@example/draft-writer-agent",
+      trustedSlotPackageName: slotOwner,
+      verifiedSlots: null,
     });
     loadTrustedSlot.mockReset();
     loadTrustedSlot.mockResolvedValue(makeSlot({ selectionMode, resolutionMode: "accumulate", maxItems: 3 }));
@@ -192,6 +193,11 @@ describe("/api/context-resolve with items chosen at the start (cinatra#7756)", (
     const body = await answer(picked(["b"]), "autonomous");
     expect(body.selectedRefs.map((ref) => ref.artifactId)).toEqual(["b"]);
     expect(body.selectionMode).toBe("interactive");
+  });
+
+  it("ticks nothing in a slot of the same name of an agent inside the flow", async () => {
+    const body = await answer(picked(["b"]), "autonomous", "@example/inner-agent");
+    expect(body.selectionMode).toBe("autonomous");
   });
 
   it("is unchanged without a choice, and with a choice the slot no longer offers", async () => {
