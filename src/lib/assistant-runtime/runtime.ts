@@ -61,7 +61,6 @@ import {
   issueTurnLentActionGrant,
   type TurnBoundCard,
 } from "@/lib/lifecycle/bound-card-binding";
-import { askBeforeTools } from "./ask-before-tools";
 import type { TurnSkillDeliveryRow } from "./skill-delivery-record";
 // CONTRACT.md section 5.2 ("One source"): the turn's tool assembly, the one
 // function this turn calls and the later tool-manifest report is to call.
@@ -80,7 +79,7 @@ import {
   resolveProviderAdapter,
   checkPublicMcpReachability,
 } from "@cinatra-ai/llm";
-import type { LlmToolReduction } from "@cinatra-ai/llm";
+import type { LlmTool, LlmToolReduction } from "@cinatra-ai/llm";
 // cinatra#2091 (epic #2086 S4): the assistant runtime routes through the ONE
 // typed injection contract + the provider delivery seam. Its former direct
 // `buildSkillTools` call was the last production bypass of that seam.
@@ -104,6 +103,7 @@ import { LIFECYCLE_PRODUCER_SERVER_LABEL } from "./lifecycle-view-envelope";
 import {
   observeSurfaceExecutionDispatches,
   resolveSurfaceExecutionBinding,
+  type SurfaceExecutionBinding,
 } from "@/lib/execution/surface-execution-session";
 import { evaluateExecutionProvenance } from "@cinatra-ai/llm/execution-plane";
 import { issueChatMcpActorToken, type ChatMcpActor } from "@/lib/chat-mcp-actor-token";
@@ -876,6 +876,38 @@ function mintTurnActorToken(issue: () => string): TurnActorToken {
   } catch (error) {
     return { ok: false, error };
   }
+}
+
+/**
+ * Let each tool that this process runs ask first (cinatra#7964).
+ *
+ * A process can stand still for longer than its answer keeps its place. When it wakes up,
+ * another answer can have the place, and the next renewal comes too late to stop a tool
+ * that is about to start. `mayGoOn` rejects when the answer has to end; then the tool does
+ * not start.
+ *
+ * NOT COVERED: a tool that the provider calls by itself (`type: "mcp"`). It does
+ * not start in this process.
+ */
+function askBeforeTools(
+  mayGoOn: () => Promise<void>,
+  offered: { tools: LlmTool[]; binding: SurfaceExecutionBinding },
+): { tools: LlmTool[]; binding: SurfaceExecutionBinding } {
+  const asking =
+    <Args extends unknown[], Result>(run: (...args: Args) => Promise<Result>) =>
+    async (...args: Args): Promise<Result> => {
+      await mayGoOn();
+      return run(...args);
+    };
+  const { executionExecutor } = offered.binding;
+  return {
+    tools: offered.tools.map((tool) =>
+      "execute" in tool ? ({ ...tool, execute: asking(tool.execute as (...args: unknown[]) => Promise<unknown>) } as LlmTool) : tool,
+    ),
+    binding: executionExecutor
+      ? { ...offered.binding, executionExecutor: asking(executionExecutor) }
+      : offered.binding,
+  };
 }
 
 /**
