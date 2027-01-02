@@ -3,6 +3,7 @@
 
 import { loadTypeScriptParser, ScannerError, SUBMISSION_RULES } from "./conformance-rules.mjs";
 import { checkExtensionFiles } from "./index.mjs";
+import { installationRefusalFindings } from "./installation-refusals.mjs";
 import { fileListFindings } from "./list-limits.mjs";
 import { lastOfEachPath } from "./package-files.mjs";
 import { readPackageTarball } from "./read-tarball.mjs";
@@ -108,7 +109,7 @@ async function ruleFindings({ bytes, files }, checks = {}) {
     // No rule about the package ran, so none for a submission runs either.
     if (endedEarly) return findings;
     const submitted = (await checkSubmission(data)).findings;
-    const all = [...findings, ...skillPackagingFindings(data), ...submitted];
+    const all = [...findings, ...skillPackagingFindings(data), ...installationRefusalFindings(data), ...submitted];
     return submitted.some(isKeyFinding) ? all.map(withoutDetails) : all;
   } catch (error) {
     // A finding made from a package that cannot be read can quote the text of a file

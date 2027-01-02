@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { regenerateFlowProblem, requiredArtifactDependencies as sharedRequiredArtifactDependencies } from "../../../extensions/check/src/agent-declarations.mjs";
 import { builtInRules } from "../../../extensions/check/src/constants.mjs";
 import type { ReviewFinding } from "../validate-agent-json";
 import {
@@ -214,62 +215,12 @@ export const REGENERATE_DECLARATION_INVALID = "REGENERATE_DECLARATION_INVALID";
 
 export type RegenerateDeclarationCheck = { ok: true } | { ok: false; error: string };
 
-type RegenerateRec = Record<string, unknown>;
-
-const REGENERATE_STEP_KINDS = new Set(["ApiNode", "AgentNode", "FlowNode"]);
-
-function isRegenerateRec(value: unknown): value is RegenerateRec {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-function regenerateRefId(value: unknown): string | null {
-  const id = isRegenerateRec(value) ? value.$component_ref : undefined;
-  return typeof id === "string" ? id : null;
-}
-
-/** Why `ports` does not carry exactly one canonical string port `name`, or null. */
-function regeneratePortProblem(ports: unknown, name: string, where: string): string | null {
-  const matching = Array.isArray(ports) ? ports.filter((p) => isRegenerateRec(p) && p.title === name) : [];
-  if (matching.length === 0) return `${where} has no port "${name}"`;
-  if (matching.length > 1) return `${where} has two ports titled "${name}"`;
-  if ((matching[0] as RegenerateRec).type !== "string") {
-    return `${where} port "${name}" is not a canonical { title, type: "string" } port`;
-  }
-  return null;
-}
-
-/** Why a node's `inputs` / `outputs` is present but not a list of port objects,
- * or null. An absent list is no problem here; the port checks refuse it where a
- * port is needed. */
-function regenerateListProblem(node: RegenerateRec, where: string): string | null {
-  for (const key of ["inputs", "outputs"]) {
-    const list = node[key];
-    if (list !== undefined && (!Array.isArray(list) || !list.every(isRegenerateRec))) {
-      return `${where} "${key}" is not a list of ports`;
-    }
-  }
-  return null;
-}
-
 /**
  * Check a regenerate declaration against the parsed OAS Flow document. Pure:
- * reads the document and the entries, never the filesystem.
- *
- * A Regenerate reruns one producing `step` of the flow with the reviewer's note
- * in the step's `noteInput` and files the result through `artifactNode`. Per
- * entry this check refuses unless:
- *   1. the entry passes `regenerateDeclarationSchema`;
- *   2. `step` and `artifactNode` are top-level nodes of the flow;
- *   3. `step` is an ApiNode, AgentNode or FlowNode, and `artifactNode` is an
- *      ApiNode (only an ApiNode signs its own step id when it files);
- *   4. a data edge runs from `step` to `artifactNode` (unless they are equal);
- *   5. the step exposes exactly one canonical `{ title: noteInput, type: "string" }`
- *      input (for a FlowNode: on its subflow's StartNode, and on its own
- *      `inputs` when it lists them); the step's, the subflow StartNode's and
- *      the StartNode's `inputs` / `outputs`, when present, are lists of ports;
- *   6. exactly one edge ends at (`step`, `noteInput`); it starts at the flow's
- *      StartNode on a canonical string output that the root `inputs` declare,
- *      and that output feeds nothing else.
+ * reads the document and the entries, never the filesystem. The entries pass
+ * `regenerateDeclarationSchema` first; what the flow must then hold for each is
+ * `regenerateFlowProblem` of the extension check, which says the same at a
+ * submission (cinatra#7704).
  */
 export function checkRegenerateDeclaration(
   parsedOas: unknown,
@@ -280,81 +231,8 @@ export function checkRegenerateDeclaration(
     const issues = schema.error.issues.map((i) => `${i.path.join(".") || "regenerate"}: ${i.message}`);
     return { ok: false, error: `${REGENERATE_DECLARATION_INVALID}: ${issues.join("; ")}` };
   }
-  const oas = isRegenerateRec(parsedOas) ? parsedOas : {};
-  const refs = isRegenerateRec(oas.$referenced_components) ? oas.$referenced_components : {};
-  const topIds = new Set((Array.isArray(oas.nodes) ? oas.nodes : []).map(regenerateRefId));
-  const edges = (Array.isArray(oas.data_flow_connections) ? oas.data_flow_connections : []).filter(isRegenerateRec);
-  const startId = regenerateRefId(oas.start_node);
-  const start = startId !== null ? refs[startId] : undefined;
-
-  for (const entry of schema.data) {
-    const { artifactNode, step, noteInput } = entry;
-    const refuse = (why: string): RegenerateDeclarationCheck => ({
-      ok: false,
-      error: `${REGENERATE_DECLARATION_INVALID}: ${why} (entry ${JSON.stringify(entry)})`,
-    });
-    for (const id of [step, artifactNode]) {
-      if (!topIds.has(id) || !isRegenerateRec(refs[id])) return refuse(`"${id}" is not a top-level node of the flow`);
-    }
-    const stepNode = refs[step] as RegenerateRec;
-    const stepListProblem = regenerateListProblem(stepNode, "step");
-    if (stepListProblem) return refuse(stepListProblem);
-    if (!REGENERATE_STEP_KINDS.has(stepNode.component_type as string)) {
-      return refuse(`step must be an ApiNode, AgentNode or FlowNode, not ${String(stepNode.component_type)}`);
-    }
-    if ((refs[artifactNode] as RegenerateRec).component_type !== "ApiNode") {
-      return refuse("artifactNode must be an ApiNode");
-    }
-    const linked = edges.some(
-      (e) => regenerateRefId(e.source_node) === step && regenerateRefId(e.destination_node) === artifactNode,
-    );
-    if (artifactNode !== step && !linked) return refuse("no data edge runs from step to artifactNode");
-
-    // 5. The note port.
-    let portProblem: string | null;
-    if (stepNode.component_type === "FlowNode") {
-      const subId = regenerateRefId(stepNode.subflow);
-      const sub = subId !== null ? refs[subId] : undefined;
-      if (!isRegenerateRec(sub) || sub.component_type !== "Flow") return refuse("step's subflow is missing or not a Flow");
-      const subStartId = regenerateRefId(sub.start_node);
-      const subRefs = isRegenerateRec(sub.$referenced_components) ? sub.$referenced_components : {};
-      const subStart = subStartId !== null ? (subRefs[subStartId] ?? refs[subStartId]) : undefined;
-      if (!isRegenerateRec(subStart) || subStart.component_type !== "StartNode") {
-        return refuse("step's subflow has no StartNode");
-      }
-      const subStartListProblem = regenerateListProblem(subStart, "the subflow's StartNode");
-      if (subStartListProblem) return refuse(subStartListProblem);
-      portProblem = regeneratePortProblem(subStart.inputs, noteInput, "the subflow's StartNode");
-      if (!portProblem && Array.isArray(stepNode.inputs)) {
-        portProblem = regeneratePortProblem(stepNode.inputs, noteInput, "step");
-      }
-    } else {
-      portProblem = regeneratePortProblem(stepNode.inputs, noteInput, "step");
-    }
-    if (portProblem) return refuse(portProblem);
-
-    // 6. Exclusive delivery from the StartNode.
-    const incoming = edges.filter(
-      (e) => regenerateRefId(e.destination_node) === step && e.destination_input === noteInput,
-    );
-    if (incoming.length !== 1) {
-      return refuse(`exactly one edge must end at step input "${noteInput}" (found ${incoming.length})`);
-    }
-    const output = incoming[0].source_output;
-    if (regenerateRefId(incoming[0].source_node) !== startId || !isRegenerateRec(start) || typeof output !== "string") {
-      return refuse("the note edge must start at the flow's StartNode");
-    }
-    const startListProblem = regenerateListProblem(start, "the StartNode");
-    if (startListProblem) return refuse(startListProblem);
-    const exposed = Array.isArray(start.outputs) ? start.outputs : start.inputs;
-    const startProblem =
-      regeneratePortProblem(exposed, output, "the StartNode") ??
-      regeneratePortProblem(oas.inputs, output, "the flow's root inputs");
-    if (startProblem) return refuse(startProblem);
-    const fanOut = edges.filter((e) => regenerateRefId(e.source_node) === startId && e.source_output === output);
-    if (fanOut.length !== 1) return refuse(`the StartNode output "${output}" feeds another input too`);
-  }
-  return { ok: true };
+  const problem: string | null = regenerateFlowProblem(parsedOas, schema.data);
+  return problem === null ? { ok: true } : { ok: false, error: `${REGENERATE_DECLARATION_INVALID}: ${problem}` };
 }
 
 // The `lifecycle` block (cinatra#2038 S0 → cinatra#2047 D-1) — the agent
@@ -979,48 +857,19 @@ export function readArtifactManifestClaimIds(manifest: unknown): Set<string> {
   }
 }
 
-/** The raw `cinatra.dependencies` edge fields this helper reads defensively
- *  (structural mirror of `cinatraExtensionDependencySchema`). */
-type RawDependencyEdge = {
-  packageName?: unknown;
-  kind?: unknown;
-  edgeType?: unknown;
-  requirement?: unknown;
-  versionConstraint?: unknown;
-};
-
 /** A required artifact-kind closure member + the RAW versionConstraint its edge
  *  pins — carried so the claim check resolves the manifest at the SAME version
  *  the install closure will select (never `latest`). */
 export type RequiredArtifactDependency = { packageName: string; versionConstraint: unknown };
 
 /** The REQUIRED, install-blocking, artifact-kind edges in a raw
- *  `cinatra.dependencies` array — the closure members a `produces` entry must
- *  resolve to (a required non-peer artifact-kind edge is guaranteed present in
- *  the transitive install closure), each with the raw `versionConstraint` its
- *  edge pins. Peer/optional edges do NOT guarantee closure membership and are
- *  excluded. Mirrors the shared `isAutoInstallableEdge` predicate (requirement
- *  === "required" && edgeType !== "peer") without importing it (keeps this
- *  contract leaf import-free). */
-export function requiredArtifactDependencies(
+ *  `cinatra.dependencies` array, each with the raw `versionConstraint` its edge
+ *  pins: the closure members a `produces` entry must resolve to. Peer and
+ *  optional edges do not count. The reading stands in the extension check, which
+ *  asks the same at a submission (cinatra#7704). */
+export const requiredArtifactDependencies = sharedRequiredArtifactDependencies as (
   cinatraDependencies: unknown,
-): RequiredArtifactDependency[] {
-  if (!Array.isArray(cinatraDependencies)) return [];
-  const deps: RequiredArtifactDependency[] = [];
-  for (const raw of cinatraDependencies as RawDependencyEdge[]) {
-    if (
-      raw &&
-      typeof raw.packageName === "string" &&
-      raw.packageName.length > 0 &&
-      raw.kind === "artifact" &&
-      raw.requirement === "required" &&
-      raw.edgeType !== "peer"
-    ) {
-      deps.push({ packageName: raw.packageName, versionConstraint: raw.versionConstraint });
-    }
-  }
-  return deps;
-}
+) => RequiredArtifactDependency[];
 
 /** The concrete registry version lookup a raw `versionConstraint` selects so the
  *  claim check resolves the EXACT manifest version the closure installs — never

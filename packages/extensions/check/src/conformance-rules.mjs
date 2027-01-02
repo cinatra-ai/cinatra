@@ -461,6 +461,11 @@ export const RULE_DAYS = Object.freeze({
     "manifest.context-slot-fit",
   ],
   "2027-01-02": [
+    "manifest.agent-package-name",
+    "manifest.agent-produced-type-without-dependency",
+    "manifest.agent-project-template-invalid",
+    "manifest.declared-tables-invalid",
+    "manifest.start-file-without-register",
     "manifest.skill-head-invalid",
     "manifest.skill-in-another-kind",
     "manifest.skill-name-mismatch",
@@ -478,6 +483,15 @@ export const SUBMISSION_RULES = Object.freeze({
   machineCode: "install.machine-code",
   secret: "secrets.key-in-package",
   imageOnlySetupPage: "connector.setup-page-only-in-image",
+});
+
+/** The rules of ./installation-refusals.mjs, which run at a submission: what an installation refuses that only the package shows. */
+export const INSTALLATION_REFUSAL_RULES = Object.freeze({
+  declaredTables: "manifest.declared-tables-invalid",
+  agentName: "manifest.agent-package-name",
+  projectTemplate: "manifest.agent-project-template-invalid",
+  producedType: "manifest.agent-produced-type-without-dependency",
+  startFileRegister: "manifest.start-file-without-register",
 });
 
 /** The rules of ./skill-packaging.mjs, which run at a submission: for a reason of the installation's verdict the rule that reports it. */
