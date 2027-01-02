@@ -170,6 +170,11 @@ vi.mock("@/lib/postgres-sync", () => ({
     }),
 }));
 
+// The end of an answer on the chat road (cinatra#7964).
+vi.mock("@/lib/assistant-answer-store", () => ({
+  endAnswer: async ({ status }: { status: string }) => state.ended.push(status) > 0,
+}));
+
 vi.mock("@cinatra-ai/agents", () => {
   const config = JSON.stringify({
     persona: "You are the Helper assistant.",
@@ -315,14 +320,16 @@ vi.mock("@/lib/auth-session", () => ({
     };
   },
 }));
-// The event log. The tail ends at once; the harness then waits for the turn.
+// The event log. The page reads the end at once; the harness then waits for the turn.
 vi.mock("@cinatra-ai/a2a", () => ({
   xaddRunEvent: async () => "1-1",
   expireRunStream: async () => undefined,
   readRecentRunEventsReverse: async () => [],
 }));
 vi.mock("@cinatra-ai/agent-ui-protocol/server", () => ({
-  subscribeToAgUiEventsWithId: async function* () {},
+  subscribeToAgUiEventsWithId: async function* () {
+    yield { id: "1-0", event: { type: "RUN_FINISHED" } };
+  },
 }));
 // The handle registry and the audience behind `assistant_send`.
 vi.mock("@/lib/better-auth-db", () => ({

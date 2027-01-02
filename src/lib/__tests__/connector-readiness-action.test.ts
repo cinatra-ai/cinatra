@@ -57,7 +57,7 @@ beforeEach(() => {
 
 describe("recheckConnectorReadiness — Check's road for a probe-less connector (#3214)", () => {
   it("re-runs the SAME readiness road that seeds the card, and returns its reading verbatim", async () => {
-    getActorContext.mockResolvedValue({ principalType: "HumanUser", principalId: "user-1" });
+    getActorContext.mockResolvedValue({ principalType: "HumanUser", principalId: "user-1", organizationId: "org-1" });
     resolveConnectorBadgeState.mockResolvedValue({ connected: true, connectedLabel: "2" });
 
     const reading = await recheckConnectorReadiness("@cinatra-ai/fixture-connector");
@@ -65,6 +65,7 @@ describe("recheckConnectorReadiness — Check's road for a probe-less connector 
     expect(resolveConnectorBadgeState).toHaveBeenCalledTimes(1);
     expect(resolveConnectorBadgeState).toHaveBeenCalledWith("@cinatra-ai/fixture-connector", {
       userId: "user-1",
+      organizationId: "org-1",
     });
     // Verbatim: the card shows what the product knows, not a reworded guess.
     expect(reading).toEqual({ connected: true, connectedLabel: "2" });
@@ -96,6 +97,7 @@ describe("recheckConnectorReadiness — Check's road for a probe-less connector 
 
     expect(resolveConnectorBadgeState).toHaveBeenCalledWith("@cinatra-ai/fixture-connector", {
       userId: null,
+      organizationId: null,
     });
   });
 

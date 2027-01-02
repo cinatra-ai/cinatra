@@ -156,10 +156,8 @@ describe("campaign-action degraded modes (R6)", () => {
     const actions = await import("@/app/campaigns/actions");
     const wrappers = Object.keys(actions).filter((name) => name.endsWith("ConnectionAction"));
     expect(wrappers.sort()).toEqual([
-      "disconnectTwentyConnectionAction",
       "saveNangoConnectionAction",
       "saveOpenAIConnectionAction",
-      "saveTwentyConnectionAction",
     ]);
   });
 });

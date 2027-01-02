@@ -293,8 +293,8 @@ describe.skipIf(!DB_URL)("the proxy route uses a registered server for the perso
     ["a registration of another organization is not open", true, "organization", MEMBER, "not_open_to_call", { scope: "org", orgId: OTHER }],
     ["a global registration that names another organization is not open", true, "organization", MEMBER, "not_open_to_call", { scope: "global", orgId: OTHER }],
     ["a registration for the workspace that names another organization is not open", true, "organization", MEMBER, "not_open_to_call", { scope: "workspace", orgId: OTHER }],
-    ["a registration for the workspace that names the own organization is open", true, "organization", MEMBER, null, { scope: "workspace", orgId: OWN }],
-    ["a registration for the workspace follows the record of its connection", true, "organization", MEMBER, null, { scope: "workspace" }],
+    ["a registration for the workspace is open to nobody, also when it names the own organization", true, "organization", MEMBER, "not_open_to_call", { scope: "workspace", orgId: OWN }],
+    ["a registration for the workspace is not open either when it names none", true, "organization", MEMBER, "not_open_to_call", { scope: "workspace" }],
   ];
 
   it.each(cases)("%s", async (_name, keyed, sharing, who, refused, over, session) => {

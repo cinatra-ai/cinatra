@@ -25,10 +25,10 @@ const isActorTeamMemberForChat = vi.fn();
 const createAssistantThread = vi.fn();
 const getAssistantThread = vi.fn();
 const appendAssistantTurn = vi.fn();
-const updateAssistantTurn = vi.fn();
+const endAnswer = vi.fn();
 const touchAssistantThread = vi.fn();
 const xaddRunEvent = vi.fn();
-/** The runs whose log was read, in their order. */
+/** The runs whose log was read, in their order. It can say after how many events a reading hangs. */
 const logReadOf = vi.fn();
 const expireRunStream = vi.fn();
 const resolveAssistantHandles = vi.fn();
@@ -85,6 +85,7 @@ vi.mock("@/lib/chat-thread-store", () => ({
   readChatThreadOwnershipById: (id: string) => readChatThreadOwnershipById(id),
   isActorTeamMemberForChat: (t: string, u: string) => isActorTeamMemberForChat(t, u),
 }));
+vi.mock("@/lib/assistant-answer-store", () => ({ endAnswer: (...a: unknown[]) => endAnswer(...a) }));
 vi.mock("@/lib/assistant-thread-store", async (importOriginal) => ({
   // The real rule of which assistant a chat belongs to.
   CINATRA_SELECTOR: ((await importOriginal()) as typeof import("@/lib/assistant-thread-store")).CINATRA_SELECTOR,
@@ -98,7 +99,8 @@ vi.mock("@/lib/assistant-thread-store", async (importOriginal) => ({
     return chat ? { ownerUserId: chat.ownerUserId, teamId: null, isActorTeamMember: false } : null;
   },
   appendAssistantTurn: (...a: unknown[]) => appendAssistantTurn(...a),
-  updateAssistantTurn: (...a: unknown[]) => updateAssistantTurn(...a),
+  // The response wrote the end with this before its run did (cinatra#7964).
+  updateAssistantTurn: () => null,
   touchAssistantThread: (id: string) => touchAssistantThread(id),
   freezeAssistantThreadAssignmentScopeIfAbsent: (...a: unknown[]) =>
     freezeAssistantThreadAssignmentScopeIfAbsent(...a),
@@ -112,7 +114,7 @@ vi.mock("@cinatra-ai/a2a", () => ({
 // mocked xaddRunEvent captured, with synthetic monotonic entry ids.
 vi.mock("@cinatra-ai/agent-ui-protocol/server", () => ({
   subscribeToAgUiEventsWithId: async function* (runId: string) {
-    logReadOf(runId);
+    const hangsAfter: number = logReadOf(runId) ?? Infinity;
     // Wait until a terminal event has been appended, then replay everything —
     // an adequate model of the durable log for a completed-turn test.
     for (let i = 0; i < 200; i++) {
@@ -122,6 +124,7 @@ vi.mock("@cinatra-ai/agent-ui-protocol/server", () => ({
       );
       if (terminalIdx >= 0) {
         for (let j = 0; j <= terminalIdx; j++) {
+          if (j === hangsAfter) await new Promise(() => {});
           const { channel: _c, ...event } = events[j];
           yield { id: `${j + 1}-0`, event };
           void _c;
@@ -164,6 +167,7 @@ beforeEach(() => {
   readChatThreadOwnershipById.mockReturnValue(null);
   getAssistantThread.mockReturnValue(null);
   createAssistantThread.mockImplementation((input: Record<string, unknown>) => input);
+  endAnswer.mockResolvedValue(true);
   appendAssistantTurn.mockImplementation((input: Record<string, unknown>) => ({ id: "turn-1", ...input }));
   xaddRunEvent.mockResolvedValue("1-0");
   expireRunStream.mockResolvedValue(undefined);
@@ -466,7 +470,8 @@ describe("POST /api/assistants/chat — the SSE turn lifecycle", () => {
     );
     // Terminal finalize now ALSO persists the durable per-turn content
     // (cinatra#1037 P5.6 drop-history PR1 EXPAND) alongside the status.
-    expect(updateAssistantTurn).toHaveBeenCalledWith("turn-1", {
+    expect(endAnswer).toHaveBeenCalledWith({
+      runId: expect.any(String),
       status: "completed",
       content: expect.objectContaining({ format: "assistant-turn-v1", role: "assistant", content: "Hi there" }),
     });
@@ -493,6 +498,33 @@ describe("POST /api/assistants/chat — the SSE turn lifecycle", () => {
     expect([message.content, status]).toEqual(["Hi there", "finished"]);
   });
 
+  it.each([["before its first event", 0], ["after its first event", 1], ["in the middle of the answer", 3]])(
+    "closes after ten silent seconds when its reading hangs %s, and the page gets the answer from the log (cinatra#7964)",
+    async (_name, events) => {
+      vi.useFakeTimers();
+      getAssistantThread.mockReturnValue({ id: "th1", ownerUserId: "user-1" });
+      logReadOf.mockReturnValueOnce(events);
+      const began = Date.now();
+      const asks: string[] = [];
+      vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+        const [, runId] = /^\/api\/assistants\/runs\/(.+)\/stream$/.exec(url) ?? [];
+        asks.push(`${Math.floor((Date.now() - began) / 1_000)} s: ${runId ? "log" : "turn"}`);
+        return runId
+          ? await readLog(new Request(`https://app.test${url}`, init), { params: Promise.resolve({ runId }) })
+          : await POST(chatReq({ threadId: "th1", messages: [{ role: "user", content: "hi" }] }));
+      });
+      let gets: unknown = "nothing in eleven seconds";
+      void streamAssistantTurn({ threadId: "th1", messages: [], signal: new AbortController().signal, onState: () => {} })
+        .then(({ message, status }) => { gets = [message.content, status]; }, (err: unknown) => { gets = err; });
+      await vi.advanceTimersByTimeAsync(11_000);
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+      expect(asks).toEqual(["0 s: turn", "10 s: log"]);
+      expect(gets).toEqual(["Hi there", "finished"]);
+      expect(endAnswer.mock.calls.map(([end]) => [end.status, end.content.content])).toEqual([["completed", "Hi there"]]);
+    },
+  );
+
   it("a done-less runtime return still terminates with exactly one RUN_FINISHED", async () => {
     runChatTurn.mockImplementation(async (args: { send: (e: string, d: unknown) => void }) => {
       args.send("text", { content: "explicit dispatch path" });
@@ -501,7 +533,8 @@ describe("POST /api/assistants/chat — the SSE turn lifecycle", () => {
     const res = await POST(chatReq({ threadId: "th1", messages: [{ role: "user", content: "hi" }] }));
     const body = await readSse(res);
     expect(body.match(/"type":"RUN_FINISHED"/g)).toHaveLength(1);
-    expect(updateAssistantTurn).toHaveBeenCalledWith("turn-1", {
+    expect(endAnswer).toHaveBeenCalledWith({
+      runId: expect.any(String),
       status: "completed",
       content: expect.objectContaining({ format: "assistant-turn-v1", content: "explicit dispatch path" }),
     });
@@ -513,7 +546,7 @@ describe("POST /api/assistants/chat — the SSE turn lifecycle", () => {
     const body = await readSse(res);
     expect(body).toContain('"type":"RUN_ERROR"');
     expect(body).toContain("runtime exploded");
-    expect(updateAssistantTurn).toHaveBeenCalledWith("turn-1", { status: "error" });
+    expect(endAnswer).toHaveBeenCalledWith({ runId: expect.any(String), status: "error" });
   });
 
   it("a durable publish failure aborts the run, delivers a synthetic RUN_ERROR, and errors the turn", async () => {
@@ -532,7 +565,10 @@ describe("POST /api/assistants/chat — the SSE turn lifecycle", () => {
     const body = await readSse(res);
     expect(body).toContain('"type":"RUN_ERROR"');
     expect(body).toContain("The assistant stream failed");
-    expect(updateAssistantTurn).toHaveBeenCalledWith("turn-1", { status: "error" });
+    // The page did not get the text, so the row is the only place that has it (cinatra#7964).
+    expect(endAnswer.mock.calls).toEqual([
+      [{ runId: expect.any(String), status: "error", content: expect.objectContaining({ content: "never lands" }) }],
+    ]);
     expect(expireRunStream).toHaveBeenCalledTimes(1);
     expect(sawAbort).toBe(true);
   });
@@ -546,9 +582,9 @@ describe("POST /api/assistants/chat — the SSE turn lifecycle", () => {
     const body = await readSse(res);
     expect(body).toContain('"type":"RUN_ERROR"');
     // An error terminal after partial content still persists the durable content
-    // produced so far (PR1 EXPAND) — the wire did NOT fail, so the else-branch
-    // writes both status and content.
-    expect(updateAssistantTurn).toHaveBeenCalledWith("turn-1", {
+    // produced so far (PR1 EXPAND).
+    expect(endAnswer).toHaveBeenCalledWith({
+      runId: expect.any(String),
       status: "error",
       content: expect.objectContaining({ format: "assistant-turn-v1", content: "partial" }),
     });

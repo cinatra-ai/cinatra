@@ -891,6 +891,26 @@ def test_a_flow_inside_a_flow_is_asked_about_too(application: Application, ai_ru
 
 
 @pytest.mark.parametrize("waits", [False, True])
+def test_a_step_behind_a_flow_inside_the_flow_runs_only_when_that_flow_left_no_call(application: Application, ai_runtime: Runtime, waits: bool) -> None:
+    """The composed form: the AI step of a sub-agent, and an AI step of the agent itself behind the sub-agent."""
+    nested = _nested("FlowNode")["$referenced_components"]
+    doc = _ai_flow({"child": nested["child"], "after": _ai_step("after")},
+                   [_data("start", "topic", "child", "topic"), _data("child", "text", "after", "given")], "after")
+    doc["$referenced_components"]["inner"] = nested["inner"]
+    _install(ai_runtime.agents, doc)
+    ai_runtime.start()
+    application.answers = [(200, {"waiting": waits})]
+    task = _start(ai_runtime)
+    inner = [("ai", "inner_ai"), ("question", "inner_ai")]
+    if waits:
+        assert (task["status"]["state"], _agent_parts(task, "data")) == ("failed", REFUSED), task
+        assert application.order() == inner
+    else:
+        assert task["status"]["state"] == "completed", task
+        assert application.order() == [*inner, ("ai", "after"), ("question", "after")]
+
+
+@pytest.mark.parametrize("waits", [False, True])
 def test_an_ai_step_whose_name_is_not_its_id_is_asked_about_under_its_id(application: Application, ai_runtime: Runtime, waits: bool) -> None:
     doc = _two_ai_steps()
     for name in ("draft", "polish"):

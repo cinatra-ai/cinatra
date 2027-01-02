@@ -13,6 +13,14 @@
 // canonical-store readers are INJECTED, so this test never loads the probe chain.
 import { describe, expect, it, vi } from "vitest";
 
+// One organization has a connection to Twenty. Only the last test loads the probe chain.
+vi.mock("@/lib/external-mcp-registry", () => ({
+  TWENTY_WORKSPACE_ROW_ID: "twenty-workspace",
+  getExternalMcpServerById: () => null,
+  getServerForCall: async (_packageName: string, call: { organizationId: string | null }) =>
+    call.organizationId === "org-1" ? { enabled: true, nangoConnectionId: "connection-1" } : null,
+}));
+
 import {
   AGENT_RUN_CONNECTIONS_UNCONFIGURED,
   assertAgentRunReadyByPackage,
@@ -139,7 +147,7 @@ describe("assertAgentRunReadyByPackage (injected deps — no DB / no probes)", (
     const readInstalled = vi.fn();
     const resolveNeeds = vi.fn();
     expect(
-      await assertAgentRunReadyByPackage(null, "x", { userId: "u1" }, {
+      await assertAgentRunReadyByPackage(null, "x", { userId: "u1", organizationId: null }, {
         readInstalled,
         resolveNeeds,
       }),
@@ -161,7 +169,7 @@ describe("assertAgentRunReadyByPackage (injected deps — no DB / no probes)", (
       await assertAgentRunReadyByPackage(
         "@example/social-note-connector",
         "@example/social-note-connector",
-        { userId: "u1" },
+        { userId: "u1", organizationId: null },
         { readInstalled, resolveNeeds },
       ),
     ).toBeNull();
@@ -183,7 +191,7 @@ describe("assertAgentRunReadyByPackage (injected deps — no DB / no probes)", (
     const result = await assertAgentRunReadyByPackage(
       "@cinatra-ai/social-agent",
       "@cinatra-ai/social-agent",
-      { userId: "u-owner" },
+      { userId: "u-owner", organizationId: "org-1" },
       { readInstalled, resolveNeeds, resolveAgentDisplayName },
     );
     expect(result).not.toBeNull();
@@ -198,7 +206,7 @@ describe("assertAgentRunReadyByPackage (injected deps — no DB / no probes)", (
     // the readiness ctx (owner userId) is threaded into the derivation.
     expect(resolveNeeds).toHaveBeenCalledWith(
       expect.objectContaining({ kind: "agent", packageName: "@cinatra-ai/social-agent" }),
-      { userId: "u-owner" },
+      { userId: "u-owner", organizationId: "org-1" },
     );
   });
 
@@ -215,7 +223,7 @@ describe("assertAgentRunReadyByPackage (injected deps — no DB / no probes)", (
     const result = await assertAgentRunReadyByPackage(
       "@cinatra-ai/social-agent",
       "@cinatra-ai/social-agent",
-      { userId: "u-owner" },
+      { userId: "u-owner", organizationId: "org-1" },
       { readInstalled, resolveNeeds, resolveAgentDisplayName },
     );
     expect(result!.agent).toBe("@cinatra-ai/social-agent");
@@ -233,7 +241,7 @@ describe("assertAgentRunReadyByPackage (injected deps — no DB / no probes)", (
       await assertAgentRunReadyByPackage(
         "@cinatra-ai/social-agent",
         "@cinatra-ai/social-agent",
-        { userId: "u-owner" },
+        { userId: "u-owner", organizationId: "org-1" },
         { readInstalled, resolveNeeds, resolveAgentDisplayName },
       ),
     ).toBeNull();
@@ -241,3 +249,33 @@ describe("assertAgentRunReadyByPackage (injected deps — no DB / no probes)", (
     expect(resolveAgentDisplayName).not.toHaveBeenCalled();
   });
 });
+
+it("an agent that needs Twenty starts only in an organization that is connected", async () => {
+  await import("@/lib/connector-readiness.server");
+  const { getConnectorRegistryEntryBySlug } = await import("@/lib/connectors-registry.server");
+  const connector = getConnectorRegistryEntryBySlug("twenty-connector")!.packageId;
+  const readInstalled = async () => [
+    {
+      kind: "agent" as ExtensionKind,
+      packageName: "@example/some-agent",
+      dependencies: [
+        {
+          packageName: connector,
+          kind: "connector",
+          edgeType: "runtime",
+          requirement: "required",
+          versionConstraint: { kind: "semver-range", range: "*" },
+        } satisfies ExtensionDependency,
+      ],
+    },
+  ];
+  const start = (organizationId: string | null) =>
+    assertAgentRunReadyByPackage("@example/some-agent", "@example/some-agent", { userId: "user-1", organizationId }, {
+      readInstalled,
+      resolveAgentDisplayName: async () => null,
+    });
+  expect(await start("org-1")).toBeNull();
+  for (const organizationId of ["org-2", null]) {
+    expect((await start(organizationId))?.unconfiguredConnectors.map((one) => one.packageName)).toEqual([connector]);
+  }
+}, 60_000);

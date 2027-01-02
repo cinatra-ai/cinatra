@@ -3,7 +3,9 @@ import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { expect, it } from "vitest";
+import * as shared from "../../../packages/extensions/check/src/conformance-rules.mjs";
 import { FIXES, formatFindings } from "../../../packages/extensions/check/src/result.mjs";
+import { VIOLATION_CODES } from "../../audit/_lib/skill-packaging-verdict.mjs";
 
 const src = fileURLToPath(new URL("../../../packages/extensions/check/src/", import.meta.url));
 // Every source of the package is read, so a new rule file cannot be left out.
@@ -16,6 +18,14 @@ const outside = new Set([
   "applyConnectorKnownFindingsFloor",
   "staleKnownFinding", "partitionAgainstBaseline",
 ]);
+
+// A rule read from a table by a key that only the run knows: the lookups that the parser follows, each with the keys
+// that its table must have. Every value of such a table is an emitted rule, so each one needs its fix.
+const MANIFEST_CODES = ["manifest-kind", "not-exactly-one-bundle", "stray-skill-md"];
+const LOOKUPS = {
+  "AGENT_FLOW_RULES[f.code]": (flowCodes) => [...flowCodes],
+  "SKILL_PACKAGING_RULES[code]": () => VIOLATION_CODES.filter((code) => !MANIFEST_CODES.includes(code)),
+};
 
 function check(condition, node) {
   if (!condition) {
@@ -193,8 +203,9 @@ function collectIds(program) {
     } else if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
       if (ts.isElementAccessExpression(node)) {
         const fields = frozenFields(node);
-        check(node.getText() === "AGENT_FLOW_RULES[f.code]", node);
-        expect(fields.map((p) => p.name.text).sort()).toEqual([...flowCodes].sort());
+        const keys = LOOKUPS[node.getText()];
+        check(keys, node);
+        expect(fields.map((p) => p.name.text).sort(), node.getText()).toEqual(keys(flowCodes).sort());
         for (const p of fields) resolve(p.initializer);
       } else {
         resolve(frozenText(node));
@@ -241,6 +252,13 @@ it("has a fix for every emitted rule and no unused fix", () => {
     expect(FIXES[rule], rule).not.toBe(fallback);
     expect(formatFindings([{ rule }])[0].fix).toBe(FIXES[rule]);
   }
+});
+
+it("reads every rule of the table of the skill rules, and each one has its fix", () => {
+  const ids = collectIds(ts.createProgram(sources.map((name) => join(src, name)), options));
+  const rules = Object.values(shared.SKILL_PACKAGING_RULES ?? {});
+  expect(rules).toContain("manifest.skill-head-invalid");
+  expect(rules.filter((rule) => !ids.has(rule) || !Object.hasOwn(FIXES, rule))).toEqual([]);
 });
 
 it.each([

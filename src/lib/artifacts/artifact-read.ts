@@ -119,10 +119,9 @@ function artifactRowResourceCheck(rec: ObjectRecord): ResourceForAccessCheck {
     organizationId: rec.orgId ?? null,
     ownerLevel: normalizeOwnerLevel(rec.ownerLevel),
     ownerId: rec.ownerId,
-    // Artifact rows may still carry composite visibility strings (the
-    // pre-#1428-vocabulary values); the kernel `can()` does not consult
-    // visibility, so pass null rather than coerce.
-    visibility: null,
+    // The reading rule of a run asks it: "organization" and "public" open the
+    // row to its organization, any other value does not. `can()` does not.
+    visibility: rec.visibility,
     projectId: rec.projectId,
   };
 }

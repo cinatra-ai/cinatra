@@ -34,6 +34,7 @@ import { z } from "zod";
 import type { ActorContext } from "@/lib/authz/actor-context";
 import { decideResourceAccessForActorContext } from "@/lib/authz/enforce-resource-access";
 import { normalizeOwnerLevel } from "@/lib/authz/resource-ref";
+import { rowWithinRunPlace } from "@/lib/derived-store-ownership";
 import { getObjectById } from "@/lib/objects-store";
 import {
   createMemoryRowPromotionRequest,
@@ -151,6 +152,9 @@ export async function requestMemoryPromotion(
     "object.read",
   );
   if (denial !== null) return notFound;
+  // Asking to widen a row is a step towards changing it, so a run asks only for
+  // rows inside its own place, not for everything it may read.
+  if (!rowWithinRunPlace(input.actor, visible)) return notFound;
 
   return createMemoryRowPromotionRequest({
     orgId: input.orgId,

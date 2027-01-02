@@ -33,7 +33,7 @@ When the MCP server is not reachable (no tunnel, no credentials), the helper is 
 
 ### Per-agent toolbox filtering
 
-`GenerateInput` and `StreamInput` now accept an optional `declaredToolboxIds: string[]` field. The LangGraph bridge route (`/api/internal/langgraph-llm-step`) populates it from the calling agent's compiled `CompiledAgentOas.toolboxes[].id`. When the field is set, `injectMcpTools` filters MCP injection to only those ids: `"cinatra-mcp"` → Cinatra self-MCP via `buildLlmMcpServerTool`; any other id → resolved via `buildSingleExternalMcpTool(id)` against `external_mcp_servers` (by id, with fallback to label match). Unmatched ids are silently dropped. When the field is undefined (chat and other non-agent callers), legacy behavior is preserved — the helper injects cinatra + WordPress + globally registered external MCPs.
+`GenerateInput` and `StreamInput` now accept an optional `declaredToolboxIds: string[]` field. The LangGraph bridge route (`/api/internal/langgraph-llm-step`) populates it from the calling agent's compiled `CompiledAgentOas.toolboxes[].id`. When the field is set, `injectMcpTools` filters MCP injection to only those ids: `"cinatra-mcp"` → Cinatra self-MCP via `buildLlmMcpServerTool`; any other id → resolved via `buildSingleExternalMcpTool(id)` against `external_mcp_servers` (the server whose connection the call takes, by its label or the package of its connector; then by id, with fallback to label match). Unmatched ids are silently dropped. When the field is undefined (chat and other non-agent callers), legacy behavior is preserved — the helper injects cinatra + WordPress + globally registered external MCPs.
 
 ## Tool types
 

@@ -71,32 +71,34 @@ export type ExtensionDevSetupHelpers = {
   /** Linear trailing-slash trim (ReDoS-safe; the shared host normaliser). */
   trimTrailingSlashes(input: string): string;
   /**
-   * Hand the install-made connection of one external-MCP server row from the
+   * Hand the install-made connection of the hook's connector from the
    * development fixture account this boot REFUSED to the first administrator
    * this boot adopted as the owner of the install's connections. OPTIONAL: an
    * older host does not offer it, so a hook feature-detects it
    * (`typeof helpers.reownRefusedFixtureConnection === "function"`).
    *
    * The HOST resolves the refused fixture account and the new owner itself; a
-   * hook never sees a user id. The hook names the row it wires (`serverId`) and
-   * answers `checkKey` — does the connector's service still accept the stored
+   * hook never sees a user id. The hook answers `checkKey` — does the connector's service still accept the stored
    * key (handed to it with the row's `serverUrl`)? — with "ok",
    * "unauthorized" or "unreachable". The host acts only when this boot refused
-   * the fixture account and adopted a first administrator, and only on a row
-   * whose live connection the refused fixture account owns:
+   * the fixture account and adopted a first administrator, and only on
+   * the connection that the refused fixture account saved for the connector:
    *   - "reowned": the key works; the key, the connection and the row stay as
    *     they are and only the ownership moves (same key);
    *   - "cleared": the key no longer works ("unauthorized"); the connection is
    *     removed so the hook attaches one fresh key for the new owner;
-   *   - "deferred": kept as it is (the key could not be read or checked, or the
-   *     hand-over did not complete and was undone); a later boot retries;
+   *   - "deferred": kept as it is (the key could not be read or checked);
+   *     a later boot retries;
    *   - "failed": not handed over on this boot (a throwing check included);
-   *   - "no-owner", "no-connection", "not-fixture-owned": nothing changed.
+   *   - "not-fixture-owned": the new owner keeps the connection in use; one that
+   *     the refused account still had beside the new owner's own is ended;
+   *   - "no-owner", "no-connection": nothing changed.
    * Never throws. SECRET BOUNDARY: the key goes to `checkKey` only; the host
    * never logs it.
    */
   reownRefusedFixtureConnection?(input: {
-    serverId: string;
+    /** Not read any more: the host knows the connector. */
+    serverId?: string;
     checkKey: (input: { apiKey: string; serverUrl: string }) => Promise<"ok" | "unauthorized" | "unreachable">;
   }): Promise<
     "no-owner" | "no-connection" | "not-fixture-owned" | "deferred" | "reowned" | "cleared" | "failed"

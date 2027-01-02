@@ -146,6 +146,7 @@ export default async function ConnectorDispatchPage(props: DispatchPageProps) {
     actor?.principalType === "HumanUser" ? actor.principalId : null;
   const badgeState = await resolveConnectorBadgeState(packageId, {
     userId: readinessUserId,
+    organizationId: actor?.organizationId ?? null,
   });
 
   // HOST-owned per-connection share surface (cinatra#953 W3): rendered on

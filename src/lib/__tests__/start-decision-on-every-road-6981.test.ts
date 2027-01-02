@@ -218,10 +218,22 @@ beforeEach(() => {
 });
 
 it("a check that throws is not readable, one that says no is missing -6981", async () => {
-  const read = (need: string) => resolveConnectorBadgeState(`@example/${need}-connector`, { userId: "user-1" });
+  const read = (need: string) => resolveConnectorBadgeState(`@example/${need}-connector`, { userId: "user-1", organizationId: null });
   for (const need of ["unreadable", "silent", "late"]) expect(await read(need)).toEqual({ connected: false, unknown: true });
   expect(await read("missing")).toEqual({ connected: false });
   expect(await read("present")).toEqual({ connected: true });
+});
+
+it.each(Object.keys(ROADS))("%s asks for the connections in the organization of the run", async (road) => {
+  const asked: unknown[] = [];
+  registerConnectorReadinessProbe("@example/present-connector", async (ctx) => {
+    asked.push(ctx);
+    return { connected: true };
+  });
+  state.needs = ["present"];
+  await ROADS[road]!();
+  expect(state.started).toEqual([RUN]);
+  expect(asked).toEqual([{ userId: "user-1", organizationId: "org-1" }]);
 });
 
 // red-first-pin: the release job 'missing beside present is refused' -6981

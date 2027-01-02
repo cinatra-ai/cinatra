@@ -1,7 +1,6 @@
 "use server";
 
-// The host's connector setup-page actions (mcp-server-connector, cinatra#612;
-// twenty-connector, twenty-connector#39), published through the capability
+// The host's connector setup-page actions (mcp-server-connector, cinatra#612), published through the capability
 // registry (src/lib/register-host-connector-services.ts). The connectors call
 // them in process, from server actions of their own. Do not bind one of these
 // into a form: the registry is filled at boot, where the compiler adds no
@@ -34,28 +33,6 @@ export async function deleteExternalMcpServerAction(
   formData: FormData,
 ): Promise<void> {
   const { deleteExternalMcpServerAction: impl } = await import(
-    "@/app/campaigns/actions"
-  );
-  await impl(formData);
-}
-
-/** Connect-form save for the Twenty CRM connector setup page
- * (twenty-connector#39). */
-export async function saveTwentyConnectionAction(
-  formData: FormData,
-): Promise<void> {
-  const { saveTwentyConnectionAction: impl } = await import(
-    "@/app/campaigns/actions"
-  );
-  await impl(formData);
-}
-
-/** Disconnect for the Twenty CRM connector setup page
- * (twenty-connector#39). */
-export async function disconnectTwentyConnectionAction(
-  formData: FormData,
-): Promise<void> {
-  const { disconnectTwentyConnectionAction: impl } = await import(
     "@/app/campaigns/actions"
   );
   await impl(formData);
