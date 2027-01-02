@@ -122,11 +122,11 @@ function resolveActorAndOrg(): {
     projectIds: a2a?.projectIds,
   }) as unknown as ActorContext;
   // Carry the transport-verified agent-run OBO scope-ceiling onto the actor:
-  // buildOwnershipFilter AND-s the ceiling over the visibility OR-set, so the
-  // capture composition and the resolver both stay inside a delegated run's
-  // ceiling — without it a delegated caller could mint/return org-visible
-  // claimed rows outside its user/team/project scope. Mirrors the REST
-  // reference (context-route-io.ts), which attaches the ceiling to its actor.
+  // buildOwnershipFilter AND-s the reading rule of a run's place over the
+  // visibility OR-set (`buildCeilingClause`), so the capture composition and the
+  // resolver offer a run only what its place may read: a run of a person or of a
+  // team also the rows open to their organization. Mirrors the REST reference
+  // (context-route-io.ts), which attaches the ceiling to its actor.
   // Narrow-only: absent ceiling (chat/session/machine callers) = unchanged.
   if (ctx?.oboCeiling) actor.oboCeiling = ctx.oboCeiling;
   return { orgId, userId, actor };

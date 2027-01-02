@@ -495,7 +495,18 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
     // The handler reads `actor.orgId` and falls back to null when absent,
     // which fails the upsertObjectAndEnqueue cross-tenant guard
     // (`orgId scope required for non-admin actor`).
+    // A run reads the rows of the team and of the project that its place names.
+    // Another team or project of the person is not on this actor.
+    const inPlace = (tier: string, id: string) =>
+      run.oboCeiling?.some((part) => part.tier === tier && part.id === id) ?? false;
+    const projectGrants = (actorContext.projectGrants ?? []).filter((grant) => inPlace("project", grant.projectId));
+    const standingInPlace = {
+      teamIds: (actorContext.teamIds ?? []).filter((id) => inPlace("team", id)),
+      projectGrants,
+      projectIds: projectGrants.map((grant) => grant.projectId),
+    };
     actor = {
+      ...standingInPlace,
       actorType: actorContext.principalType === "HumanUser" ? "human" : "system",
       userId:
         actorContext.principalType === "HumanUser" ? actorContext.principalId : undefined,

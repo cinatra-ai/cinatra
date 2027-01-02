@@ -57,6 +57,8 @@ export default defineConfig({
       "src/lib/__tests__/integration/scope-vantage-lockstep.integration.test.ts",
       // cinatra#7659: the object tools find the rows that only the team of a run may see; own schema.
       "src/lib/__tests__/object-tools-team-of-run.integration.test.ts",
+      // cinatra#7659: a flow step reads the rows of the run's own team and project by their identity; own schema.
+      "src/lib/__tests__/flow-step-reads-in-place-7659.integration.test.ts",
       "src/lib/assistant-runtime/__tests__/message-file-rights.integration.test.ts",
       "src/lib/__tests__/extension-lifecycle-lock.integration.test.ts",
     ],
