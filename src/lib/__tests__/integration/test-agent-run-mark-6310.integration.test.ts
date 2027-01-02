@@ -158,6 +158,11 @@ describe.skipIf(!HAS_DB)("the mark of an agent that is tried out (cinatra#6310)"
     expect((await inJobOf(testRun, "own", "second")).objectId).toBe(own);
     expect(await row(own)).toEqual({ text: "second", run: testRun });
 
+    // A call that a person released for the run wrote it last; the run did not create it.
+    await db.query(`UPDATE "${SCHEMA}".objects SET run_id = $2 WHERE id = $1`, [foreign, testRun]);
+    await expect(inJobOf(testRun, "foreign", "changed")).rejects.toMatchObject({ code: limits.TEST_RUN_REFUSED });
+    expect(await row(foreign)).toEqual({ text: "first", run: testRun });
+
     await inJobOf(ordinaryRun, "foreign", "changed");
     expect(await row(foreign)).toEqual({ text: "changed", run: null });
   });

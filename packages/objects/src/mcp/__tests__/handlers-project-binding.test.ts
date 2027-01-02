@@ -28,7 +28,8 @@ import { PrimitiveInvocationError } from "@cinatra-ai/mcp-client";
 
 vi.mock("server-only", () => ({}));
 const isTestAgentRun = vi.hoisted(() => vi.fn(async (_runId: string) => false));
-vi.mock("@/lib/authz/test-agent-run", async (original) => ({ ...(await original<object>()), isTestAgentRun }));
+const objectCreatedByRun = vi.hoisted(() => vi.fn(async (_objectId: string, _runId: string) => true));
+vi.mock("@/lib/authz/test-agent-run", async (original) => ({ ...(await original<object>()), isTestAgentRun, objectCreatedByRun }));
 
 // --- store seam -------------------------------------------------------------
 
@@ -977,6 +978,7 @@ describe("objects_save in a test run (cinatra#6310)", () => {
   const RUN_ACTOR = { actorType: "agent", source: "agent", orgId: ORG, userId: "usr-1", runId: "run-test", projectGrants: [] };
   beforeEach(() => {
     isTestAgentRun.mockReset().mockResolvedValue(true);
+    objectCreatedByRun.mockReset().mockResolvedValue(true);
     identityHash = "stable";
   });
 
@@ -989,12 +991,33 @@ describe("objects_save in a test run (cinatra#6310)", () => {
     expect(upsertCalls).toHaveLength(0);
   });
 
-  it("saves a new object, and again onto its own, without a look at the run", async () => {
+  it("does not save onto an object that it wrote last and did not create", async () => {
+    objectCreatedByRun.mockResolvedValue(false);
+    existingRows.set("obj-stable", makeRow({ runId: "run-test" }));
+    const err = await save({}, RUN_ACTOR).catch((refusal: unknown) => refusal);
+    expect(err).toMatchObject({ code: "test_run_only_reads" });
+    expect(objectCreatedByRun).toHaveBeenCalledWith("obj-stable", "run-test");
+    expect(upsertCalls).toHaveLength(0);
+  });
+
+  it("is known in the frame of its own execution job, which names the run as the attempt", async () => {
+    const job = { ...RUN_ACTOR, runId: undefined };
+    const frame = { runAttempt: { runId: "run-test", resetGeneration: 0 } };
+    runFrame = frame as never;
+    await save({}, job);
+    expect(upsertCalls).toHaveLength(1);
+    existingRows.set("obj-stable", makeRow({ runId: "run-other" }));
+    const err = await save({}, job).catch((refusal: unknown) => refusal);
+    expect(err).toMatchObject({ code: "test_run_only_reads" });
+    expect(upsertCalls).toHaveLength(1);
+  });
+
+  it("saves a new object, and again onto its own", async () => {
     await save({}, RUN_ACTOR);
+    expect(isTestAgentRun).not.toHaveBeenCalled();
     existingRows.set("obj-stable", makeRow({ runId: "run-test" }));
     await save({}, RUN_ACTOR);
     expect(upsertCalls).toHaveLength(2);
-    expect(isTestAgentRun).not.toHaveBeenCalled();
   });
 
   it("an ifAbsent save answers with the object it finds, writing nothing", async () => {

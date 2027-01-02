@@ -1716,11 +1716,19 @@ function makeJobs(packageName: string): ExtensionHostContext["jobs"] {
       const { enqueueBackgroundJob } = await import("@/lib/background-jobs");
       const { corePackageQueueRule } = await import("@/lib/background-jobs-registry");
       const fullName = await extensionJobFullName(packageName, jobName, data, corePackageQueueRule);
+      const ownJob = fullName.startsWith(`${packageName}/`);
+      // cinatra#6310: a core job carries no run, so a test run queues none.
+      if (!ownJob) {
+        const frame = mcpRequestContextStorage.getStore();
+        const runId = frame?.runId ?? frame?.runAttempt?.runId;
+        const { TEST_RUN_REFUSED_SENTENCE, isTestAgentRun } = await import("@/lib/authz/test-agent-run");
+        if (runId && (await isTestAgentRun(runId))) throw extensionJobRefusal(packageName, TEST_RUN_REFUSED_SENTENCE);
+      }
       // cinatra#6459 (maintainer decision of 2026-12-22): a package job queued
       // during an agent run runs later, outside the run. It carries the run and
       // the person's decision of the run's visit (null: none), so the MCP
       // boundary admits the job's outward calls only on that decision.
-      const agentRun = fullName.startsWith(`${packageName}/`) ? await packageJobAgentRunAtEnqueue() : null;
+      const agentRun = ownJob ? await packageJobAgentRunAtEnqueue() : null;
       const queued = agentRun ? { ...data, __agentRun: agentRun } : data;
       const id = await enqueueBackgroundJob(
         fullName as Parameters<typeof enqueueBackgroundJob>[0],
