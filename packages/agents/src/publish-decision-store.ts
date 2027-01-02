@@ -629,6 +629,15 @@ export async function reportComesAfterStop(runId: string, leg: number, executor:
   return rowsOf(found).length > 0;
 }
 
+/** cinatra#6469: whether the answer that reported a stop may still store what the finished steps handed over: no retry has set
+ *  the run back since its dispatch, the run is in the leg of the answer, and no stop of that leg is recorded. The run's row is
+ *  held FOR SHARE in `tx`, so a retry, a later leg and another report's stop wait until that transaction has ended. */
+export async function stopMayStoreOutputsInTx(tx: Pick<typeof db, "select" | "execute">, input: { runId: string; orgId: string; attemptGeneration: number; leg: number }): Promise<boolean> {
+  const held = await tx.select({ id: agentRuns.id }).from(agentRuns)
+    .where(and(eq(agentRuns.id, input.runId), eq(agentRuns.orgId, input.orgId), eq(agentRuns.resetGeneration, input.attemptGeneration))).for("share");
+  return held.length === 1 && !(await reportComesAfterStop(input.runId, input.leg, tx));
+}
+
 /** cinatra#6469: whether one of these decisions was recorded: null when none was; "waits" while the run waits at it; "left"
  *  when it is answered or ended, or the run does not wait any more. */
 export async function stopStandsRecorded(runId: string, decisionIds: readonly string[]): Promise<"waits" | "left" | null> {

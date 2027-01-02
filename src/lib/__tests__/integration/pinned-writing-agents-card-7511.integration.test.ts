@@ -538,9 +538,9 @@ async function exercise(t: Trial, answer: "decline" | "approve") {
   resumes.length = 0;
   const runId = randomUUID(), executionAttemptId = randomUUID(), contextId = randomUUID();
   await admin.query(`INSERT INTO "${schema}".agent_runs
-    (id,template_id,org_id,status,input_params,run_by,execution_attempt_id,a2a_context_id,execution_deadline_at,dispatch_publish_rows)
-    VALUES ($1,$2,$3,'running','{}',$4,$5,$6,now()+interval '1 hour',$7)`,
-    [runId, t.templateId, orgId, userId, executionAttemptId, contextId, JSON.stringify(t.rows)]);
+    (id,template_id,org_id,status,input_params,run_by,execution_attempt_id,a2a_context_id,execution_deadline_at,dispatch_publish_rows,obo_ceiling)
+    VALUES ($1,$2,$3,'running','{}',$4,$5,$6,now()+interval '1 hour',$7,$8)`,
+    [runId, t.templateId, orgId, userId, executionAttemptId, contextId, JSON.stringify(t.rows), JSON.stringify([{ tier: "organization", id: orgId }])]);
   const { sessionAuthorityFromResolvedRole } = await import("@/lib/org-write/authority");
   const authority = sessionAuthorityFromResolvedRole(orgId, "org_owner");
   const serde = await import("../../../../packages/agents/src/agent-run-serde");

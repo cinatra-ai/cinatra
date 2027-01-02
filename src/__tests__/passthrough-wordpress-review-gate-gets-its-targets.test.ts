@@ -173,7 +173,7 @@ beforeEach(() => {
     runBy: "user-1",
     templateId: "tpl-wp",
     packageVersion: "0.6.0",
-    oboCeiling: null,
+    oboCeiling: [{ tier: "organization", id: "org-1" }],
   });
   h.dispatchExtensionScopedTool.mockReset().mockResolvedValue({
     ok: true,

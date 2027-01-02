@@ -164,6 +164,14 @@ describe("cinatra#5278 — list_bind on the passthrough", () => {
     ]);
   });
 
+  it("is refused for a run without a valid stored scope, before any dispatch (cinatra#7659)", async () => {
+    h.readAgentRunById.mockResolvedValue({ ...RUN, oboCeiling: null });
+    const res = await POST(makeReq(sourceHeaders()));
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ code: "run_scope_missing" });
+    expect(h.scoped).not.toHaveBeenCalled();
+  });
+
   it("is refused for a caller without the bridge token, before any dispatch", async () => {
     h.authorized = false;
     const res = await POST(makeReq(sourceHeaders()));
