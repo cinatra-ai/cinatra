@@ -271,19 +271,33 @@ describe("the capability ids in the code", () => {
     }
   });
 
+  // The package's own name names the file that `exports` gives it, as Node resolves it.
+  const byOwnName = (files, exported) => findings(MODEL, files, ACCESS, { exports: exported }).map((f) => [f.rule, f.file]);
+  const OWN = "@example-org/helper-connector";
+
   it.each([
     ["exports as a text", "", "./src/ids.ts"],
     ["exports as one condition", "", { import: "./src/ids.ts" }],
     ["exports of the root", "", { ".": "./src/ids.ts" }],
     ["exports of a subpath", "/ids", { "./ids": "./src/ids.ts" }],
-    ["a node condition beside the default", "/ids", { "./ids": { node: "./src/other.ts", default: "./src/ids.ts" } }],
-  ])("does not read an import by the package's own name, %s", (_, subpath, exported) => {
-    const judged = (files) => findings(MODEL, files, ACCESS, { exports: exported }).map((f) => [f.rule, f.file]);
-    for (const [first, second] of [[SHARED, FINE], [FINE, SHARED]]) {
-      const files = { "src/a.ts": `import { ID } from "@example-org/helper-connector${subpath}";\n${CALL}`, "src/ids.ts": first, "src/other.ts": second };
-      expect(judged(files)).toEqual([]);
-      expect(judged({ ...files, ...CONTROL })).toEqual([[PROVIDER, "src/b.ts"]]);
-    }
+    ["a node condition before the default", "/ids", { "./ids": { node: "./src/ids.ts", default: "./src/other.ts" } }],
+    ["a pattern key", "/ids", { "./*": "./src/*.ts" }],
+  ])("reads an import by the package's own name, %s", (_, subpath, exported) => {
+    const files = { "src/a.ts": `import { ID } from "${OWN}${subpath}";\n${CALL}`, "src/ids.ts": SHARED, "src/other.ts": FINE };
+    expect(byOwnName(files, exported)).toEqual([[PROVIDER, "src/a.ts"]]);
+    expect(byOwnName({ ...files, "src/ids.ts": FINE, "src/other.ts": SHARED }, exported)).toEqual([]);
+  });
+
+  it.each([
+    ["without exports", OWN, undefined, {}],
+    ["by a subpath that exports do not offer", `${OWN}/ids`, { "./other": "./src/ids.ts" }, {}],
+    ["of another package", "@example-org/other/ids", { "./ids": "./src/ids.ts" }, {}],
+    ["from a file below a package.json of its own", `${OWN}/ids`, { "./ids": "./src/ids.ts" }, { "src/package.json": "{}" }],
+  ])("does not read a name %s", (_, spec, exported, more) => {
+    const files = { "src/a.ts": `import { ID } from "${spec}";\n${CALL}`, "src/ids.ts": SHARED };
+    expect(byOwnName({ ...files, ...more }, exported)).toEqual([]);
+    const offered = { "src/a.ts": `import { ID } from "${OWN}/ids";\n${CALL}`, "src/ids.ts": SHARED };
+    expect(byOwnName(offered, { "./ids": "./src/ids.ts" })).toEqual([[PROVIDER, "src/a.ts"]]);
   });
 
   // Correct code, and the forms that are not read yet; each stands beside the read form too.
