@@ -8,6 +8,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { Client } from "pg";
 import * as tar from "tar";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -173,6 +174,18 @@ describe.skipIf(!hasDb)("one press of Update", () => {
     return rows(name);
   }
 
+  /** A second version beside the extension, for another extension that needs it. */
+  async function copy(name: string, place: typeof PLATFORM | ReturnType<typeof organization>) {
+    const { installExtensionManifest } = await import("@cinatra-ai/extensions/lifecycle-primitive");
+    await installExtensionManifest({
+      id: "iext_" + randomUUID().slice(0, 12), packageName: name, kind: "artifact", status: "active", isDefault: false,
+      ...place,
+      source: { type: "verdaccio", packageName: name, version: "0.3.0", registryUrl, integrity: "sha512-" + createHash("sha512").digest("base64") },
+      requiredInProd: false, dependencies: [], manifestHash: null,
+    } as Parameters<typeof installExtensionManifest>[0], { actor: { source: "test" }, reason: "test" });
+    return (await rows(name)).find((row) => row.version === "0.3.0")!;
+  }
+
   async function bundled(name: string) {
     const { installExtensionManifest } = await import("@cinatra-ai/extensions/lifecycle-primitive");
     const { staticBundleAnchorSource } = await import("@cinatra-ai/extensions/static-bundle-anchor");
@@ -249,6 +262,31 @@ describe.skipIf(!hasDb)("one press of Update", () => {
     await archive(before!.id);
     expect(await press(name, returnTo)).toEqual(REFUSED);
     expect(await rows(name)).toEqual([{ ...before, status: "archived" }]);
+  });
+
+  // A second version for other extensions stands beside the main row: at its organization, or at the platform for the
+  // whole workspace. It is not the extension, and an update leaves it as it is.
+  it.each([
+    { main: "the organization's", image: false, at: organization(ORG), archived: false, second: organization(ORG), row: "organization active 0.5.0" },
+    { main: "the workspace's", image: false, at: WORKSPACE, archived: false, second: PLATFORM, row: "workspace active 0.5.0" },
+    { main: "the bundled", image: true, at: null, archived: false, second: PLATFORM, row: "organization active 0.5.0" },
+    { main: "the archived one of the organization beside the bundled", image: true, at: organization(ORG), archived: true, second: organization(ORG), row: "organization active 0.5.0" },
+    { main: "the archived one of the organization", image: false, at: organization(ORG), archived: true, second: organization(ORG), row: null },
+    { main: "the archived one of the workspace", image: false, at: WORKSPACE, archived: true, second: PLATFORM, row: null },
+  ])("beside a live second version, the main row is $main", async ({ main, image, at, archived, second, row }) => {
+    const name = "@x9267/second-" + main.replace(/[^a-z]+/g, "-");
+    if (image) await bundled(name);
+    const old = at && (await installed(name, at)).at(-1)!;
+    await copy(name, second);
+    if (!at) await publish(name, "0.5.0");
+    if (archived) await archive(old!.id);
+    const before = await rows(name);
+
+    expect(await press(name, "settings")).toEqual(row ? undefined : REFUSED);
+    const after = await rows(name);
+    expect(after.filter((r) => r.id !== old?.id && before.some((b) => b.id === r.id))).toEqual(before.filter((r) => r.id !== old?.id));
+    const updated = after.filter((r) => !before.some((b) => isDeepStrictEqual(b, r)));
+    expect(updated.map((r) => `${r.level} ${r.status} ${r.version}`)).toEqual(row ? [row] : []);
   });
 
   // "Roll back to bundled" archives the workspace's row; the organization's was archived when that one came.

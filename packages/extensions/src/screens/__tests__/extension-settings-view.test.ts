@@ -17,7 +17,6 @@ import { ExtensionSettingsView, type ExtensionSettingsActions } from "../extensi
 // The title needs neither the module that reads the installed extensions nor
 // the buttons and dialogs of the groups below it.
 vi.mock("../installed-rows", () => ({ KIND_LABEL: { agent: "Agent" } }));
-vi.mock("../marketplace-install-form", () => ({ MarketplaceInstallForm: () => null, MarketplaceInstallSubmit: () => null }));
 vi.mock("../extension-settings-actions", () => {
   const nothing = () => null;
   return {

@@ -23,15 +23,17 @@ export type UpdateTarget =
 
 /** Pure. The actor's right to write over the live row is part of the answer. */
 export function resolveUpdateTarget(rows: readonly InstalledExtension[], actor: Actor): UpdateTarget {
-  if (rows.length === 0) return { ok: true, row: null };
-  const live = rows.filter((row) => row.status !== "archived");
+  // A second version for other extensions (`isDefault: false`) is not the extension.
+  const main = rows.filter((row) => row.isDefault !== false);
+  if (main.length === 0) return { ok: true, row: null };
+  const live = main.filter((row) => row.status !== "archived");
   const right = evaluateLifecycleCapability(live, actor, "activate");
   if (right.allowed) {
     const row = pickLifecycleTargetRow(live, actor);
     return { ok: true, row: isStaticBundleAnchorSource(row.source) ? null : row };
   }
   const inReach = (some: readonly InstalledExtension[]) => addressableLifecycleRows(some, actor).all.length > 0;
-  const archived = !inReach(live) && inReach(rows);
+  const archived = !inReach(live) && inReach(main);
   return { ok: false, reason: archived ? "Activate the extension to update it." : right.reason };
 }
 

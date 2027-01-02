@@ -138,6 +138,18 @@ describe("the button and the action agree for every state (bundled, workspace, o
     expect(await outcome(returnTo)).toEqual(expected);
   });
 
+  // A second version for other extensions (`isDefault: false`) is not the extension.
+  it.each(Object.entries(STATES))("%s, and live second versions beside it change nothing", async (state, expected) => {
+    const status = state.split(" ");
+    const second = { ...row("organization", "active"), isDefault: false };
+    store.rows = [
+      { ...second, ...PLACES.bundled, id: "iext_second_platform" }, { ...second, id: "iext_second_organization" },
+      ...(["bundled", "workspace", "organization"] as const).flatMap((place, i) =>
+        status[i] === "-" ? [] : [row(place, status[i] === "L" ? "active" : "archived")]),
+    ];
+    expect(await outcome("settings")).toEqual(expected);
+  });
+
   it.each([
     ["only another organization has it", [row("other", "active")], "Not installed in your current scope."],
     ["another organization has it and the own one is archived", [row("other", "active"), row("organization", "archived")], "Activate the extension to update it."],
