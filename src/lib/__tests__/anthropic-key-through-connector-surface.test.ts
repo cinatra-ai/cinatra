@@ -210,7 +210,7 @@ describe("cinatra#3202 — a service-held key with the legacy row purged", () =>
   });
 });
 
-describe("cinatra#3202 — the surface is authoritative, the legacy row is only a degraded fallback", () => {
+describe("cinatra#3202 — the surface is authoritative, no old row is read", () => {
   it("a key the surface reports is preferred over a stale legacy row", async () => {
     legacyRow = { apiKey: "sk-ant-stale-plaintext" };
     expect(await resolveConfiguredAnthropicApiKey()).toBe(SERVICE_HELD_KEY);
@@ -223,21 +223,21 @@ describe("cinatra#3202 — the surface is authoritative, the legacy row is only 
     expect(await deriveApiKeyFingerprint()).toBeNull();
   });
 
-  it("an UNREADABLE surface degrades to the legacy row (unchanged pre-existing behaviour)", async () => {
+  it("an unreadable surface answers no key: no old row is read", async () => {
     legacyRow = { apiKey: "sk-ant-row-only" };
 
     surface = null; // connector not installed/active
-    expect(await resolveConfiguredAnthropicApiKey()).toBe("sk-ant-row-only");
+    expect(await resolveConfiguredAnthropicApiKey()).toBeNull();
 
     surface = {}; // installed, exposes no credential reader
-    expect(await resolveConfiguredAnthropicApiKey()).toBe("sk-ant-row-only");
+    expect(await resolveConfiguredAnthropicApiKey()).toBeNull();
 
     surface = {
       getConfiguredAPIKey: async () => {
         throw new Error("credential read failed");
       },
     };
-    expect(await resolveConfiguredAnthropicApiKey()).toBe("sk-ant-row-only");
+    expect(await resolveConfiguredAnthropicApiKey()).toBeNull();
   });
 
   it("no key anywhere ⇒ null, and the sync is inert", async () => {

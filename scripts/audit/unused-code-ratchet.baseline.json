@@ -517,21 +517,6 @@
     ],
     [
       "exports",
-      "packages/skills/src/skills-registry.ts",
-      "getInstalledSkillBySlug"
-    ],
-    [
-      "exports",
-      "packages/skills/src/skills-registry.ts",
-      "getInstalledSkillPackageBySlug"
-    ],
-    [
-      "exports",
-      "packages/skills/src/skills-registry.ts",
-      "getVisibleInstalledSkillPackageBySlug"
-    ],
-    [
-      "exports",
       "packages/trigger/src/mcp/metadata.ts",
       "triggerPrimitiveMetadata"
     ],

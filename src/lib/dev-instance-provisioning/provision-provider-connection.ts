@@ -5,9 +5,9 @@
 // first.
 //
 //   openai    — a non-browser road already exists and is reused AS-IS: the boot
-//               phase `provider-connection-bootstrap` seals the connection
-//               through the wizard's own `updateOpenAIConnection` and then
-//               completes the step through the same
+//               phase `provider-connection-bootstrap` hands the key to the
+//               connector, which stores it sealed, and then completes the step
+//               through the same
 //               `beginSetupProviderClaim` / `commitSetupProviderClaim` pair the
 //               wizard's Continue drives. This module hands that phase the key
 //               IN MEMORY, through the environment variable the phase already
@@ -144,6 +144,17 @@ async function provisionThroughEnvironmentBootstrap(
     if (input.projectId) process.env[OPENAI_PROJECT_ENV] = input.projectId;
     if (input.organizationId) process.env[OPENAI_ORG_ENV] = input.organizationId;
     try {
+      // The key is stored by the provider's connector. A command line process has
+      // activated none yet, so activate the bundled ones here.
+      const { getLlmProviderSurface } = await import("@/lib/llm-provider-surfaces");
+      if (!getLlmProviderSurface(input.provider)) {
+        await import("@/lib/register-host-connector-services");
+        const { loadStaticBundleExtensions } = await import("@/lib/static-bundle-loader");
+        await loadStaticBundleExtensions();
+        if (!getLlmProviderSurface(input.provider)) {
+          throw new Error("The connector that stores this key is not active, so nothing was written.");
+        }
+      }
       const [phase] = providerConnectionBootstrapPhases();
       await phase.run();
     } finally {

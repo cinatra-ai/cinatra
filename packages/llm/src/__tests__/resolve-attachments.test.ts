@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { LlmAttachmentInputSurface } from "@cinatra-ai/sdk-extensions/llm-provider-adapter-contract";
+import { validateLlmAttachmentInput } from "@cinatra-ai/sdk-extensions/llm-provider-contract";
 import {
   resolveEntryAttachments,
   resolveStreamMessageAttachments,
@@ -12,6 +13,7 @@ import {
   manifestToModelText,
 } from "../attachments/resolve-attachments";
 import type { LlmAttachmentRef } from "../types";
+import { GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS } from "@/lib/generated/extensions.server";
 import {
   AVAILABLE_PROVIDERS,
   STATED_PROVIDERS,
@@ -269,66 +271,12 @@ describe("resolveAttachments", () => {
 // ---------------------------------------------------------------------------
 
 const MB = 1024 * 1024;
-const COMMON_DOC = ["application/pdf", "text/plain", "text/markdown", "text/csv", "application/json"];
 
-// The rules core held until cinatra#5113 moved them into the provider
-// connectors (they were `packages/llm/src/attachments/capability-registry.ts`).
-// Kept here only as the record the pinned connectors' statements are compared
-// with, field by field and by decision; nothing outside this test reads them.
-// `modelPrefixes` is `modelPattern` written as the prefixes a statement names
-// (a test below keeps the two forms equal).
-const REMOVED_CORE_RULES = [
-  {
-    provider: "openai",
-    modelPattern: /^gpt-(5|4o)/i,
-    modelPrefixes: ["gpt-5", "gpt-4o"],
-    mimeAllow: [...COMMON_DOC, "image/"],
-    maxBytes: 32 * MB,
-    nativeKind: "openai_input_file",
-    cacheTtlMs: 6 * 60 * 60 * 1000,
-  },
-  {
-    provider: "anthropic",
-    modelPattern: /^claude/i,
-    modelPrefixes: ["claude"],
-    mimeAllow: [...COMMON_DOC, "image/"],
-    maxBytes: 32 * MB,
-    nativeKind: "anthropic_document",
-    cacheTtlMs: 6 * 60 * 60 * 1000,
-  },
-  {
-    provider: "gemini",
-    modelPattern: /^gemini/i,
-    modelPrefixes: ["gemini"],
-    mimeAllow: [...COMMON_DOC, "image/", "audio/", "video/"],
-    maxBytes: 100 * MB,
-    nativeKind: "gemini_file_data",
-    cacheTtlMs: 47 * 60 * 60 * 1000,
-  },
-] as const;
-
-/** The decision the removed core rules gave, reason text included. */
-function removedCoreDecision(input: { provider: string; model: string; mime: string; size?: number }) {
-  const rule = REMOVED_CORE_RULES.find((r) => r.provider === input.provider && r.modelPattern.test(input.model));
-  if (!rule) return { ingestible: false, reason: `no capability rule for ${input.provider}/${input.model}` };
-  const m = input.mime.toLowerCase();
-  const mimeOk = rule.mimeAllow.some((a) => (a.endsWith("/") ? m.startsWith(a) : m === a));
-  if (!mimeOk) {
-    return { ingestible: false, reason: `mime ${input.mime} is not natively ingestible by ${input.provider}/${input.model}` };
-  }
-  if (typeof input.size === "number" && input.size > rule.maxBytes) {
-    return {
-      ingestible: false,
-      reason: `attachment ${input.size} bytes exceeds the ${rule.maxBytes}-byte limit for ${input.provider}`,
-    };
-  }
-  return { ingestible: true, nativeKind: rule.nativeKind, maxBytes: rule.maxBytes, cacheTtlMs: rule.cacheTtlMs };
-}
-
+// The provider, its models and its statement are invented here: core knows none.
 const MODELS = [
-  "gpt-5.5", "GPT-5", "gpt-4o-mini", "Gpt-4O", "gpt-4.1", "gpt-3.5-turbo", "o3", "xgpt-5",
-  "claude-sonnet-4-6", "CLAUDE-3-opus", "claud", "gemini-3.5-flash", "GEMINI-pro", "gem",
-  "some-future-model", "", "Kclaude", "gemİni-pro",
+  "acme-5.5", "ACME-5", "acme-4o-mini", "Acme-4O", "acme-4.1", "acme-3.5-turbo", "a3", "xacme-5",
+  "zeta-one-4-6", "ZETA-3-max", "zet", "orbit-3.5-flash", "ORBIT-pro", "orb",
+  "some-future-model", "", "Kzeta", "orbİt-pro",
 ];
 const MIMES = [
   "application/pdf", "APPLICATION/PDF", "text/plain", "text/markdown", "text/markdown; charset=utf-8",
@@ -338,66 +286,96 @@ const MIMES = [
 ];
 const SIZES = [undefined, 0, 32 * MB, 32 * MB + 1, 100 * MB, 100 * MB + 1];
 
+// A statement made here. Core owes a decision by the statement it is handed,
+// whatever a connector states on the day.
+const FIRST_RULE = {
+  modelPrefixes: ["acme-5", "zeta"],
+  mimeTypes: ["application/pdf", "text/plain", "image/"],
+  maxBytes: 32 * MB,
+  nativeKind: "first_part",
+  cacheTtlMs: 1000,
+};
+const SECOND_RULE = {
+  modelPrefixes: ["acme-", "orb"],
+  mimeTypes: ["application/json", "audio/"],
+  maxBytes: 100 * MB,
+  nativeKind: "second_part",
+  cacheTtlMs: 0,
+  providerFileIdIsUrl: true,
+};
+/** Which rule of the made statement each model falls under (the first that matches). */
+const RULE_OF_MODEL = new Map([
+  ...["acme-5.5", "ACME-5", "zeta-one-4-6", "ZETA-3-max"].map((m) => [m, FIRST_RULE] as const),
+  ...["acme-4o-mini", "Acme-4O", "acme-4.1", "acme-3.5-turbo", "orbit-3.5-flash", "ORBIT-pro", "orb", "orb\u0130t-pro"].map(
+    (m) => [m, SECOND_RULE] as const,
+  ),
+]);
+const TYPES_OF_RULE = new Map([
+  [FIRST_RULE.nativeKind, ["application/pdf", "APPLICATION/PDF", "text/plain", "image/png", "IMAGE/JPEG", "image/svg+xml"]],
+  [SECOND_RULE.nativeKind, ["application/json", "audio/mpeg"]],
+]);
+
 describe("stated attachment rules (cinatra#5113)", () => {
-  it("the removed rules' two forms of the model rule agree", () => {
-    for (const core of REMOVED_CORE_RULES) {
-      for (const model of MODELS) {
-        const byPrefix = core.modelPrefixes.some((prefix) => model.toLowerCase().startsWith(prefix));
-        expect(byPrefix, `${core.provider}/${model}`).toBe(core.modelPattern.test(model));
+  it("decides exactly as the statement says, for every model, media type and size", () => {
+    const declared: LlmAttachmentInputSurface = { rules: [FIRST_RULE, SECOND_RULE] };
+    const provider = "acme-llm";
+    for (const model of MODELS) {
+      const rule = RULE_OF_MODEL.get(model);
+      for (const mime of MIMES) {
+        for (const size of SIZES) {
+          const expected = !rule
+            ? { ingestible: false, reason: `no capability rule for ${provider}/${model}` }
+            : !TYPES_OF_RULE.get(rule.nativeKind)!.includes(mime)
+              ? { ingestible: false, reason: `mime ${mime} is not natively ingestible by ${provider}/${model}` }
+              : size !== undefined && size > rule.maxBytes
+                ? { ingestible: false, reason: `attachment ${size} bytes exceeds the ${rule.maxBytes}-byte limit for ${provider}` }
+                : {
+                    ingestible: true,
+                    nativeKind: rule.nativeKind,
+                    maxBytes: rule.maxBytes,
+                    cacheTtlMs: rule.cacheTtlMs,
+                    providerFileIdIsUrl: rule === SECOND_RULE,
+                  };
+          expect(decideAttachment({ provider, model, mime, size, declared }), `${model} ${mime} ${size}`).toEqual(expected);
+        }
       }
     }
   });
 
   // The statements are read from the pinned connectors' adapter modules
   // (helpers/provider-attachment-statements): what an adapter really exports.
-  // A different limit, media type, prefix, native kind, time or URL flag fails here.
-  for (const core of REMOVED_CORE_RULES) {
-    it.skipIf(lacksOptionalConnector(core.provider))(`the pinned ${core.provider} adapter states the rule core held for that provider`, () => {
-      const pinned = pinnedAttachmentStatement(core.provider);
+  // Which models, media types and limits they name is the connector's own matter.
+  for (const provider of STATED_PROVIDERS) {
+    it.skipIf(lacksOptionalConnector(provider))(`the pinned ${provider} adapter states a well-formed attachment input`, () => {
+      const pinned = pinnedAttachmentStatement(provider);
       expect(
         pinned.statedByAdapter,
         `${pinned.adapterFile} must state its exported ${pinned.exportName} as its attachmentInput`,
       ).toBe(true);
-      expect(pinned.attachmentInput.rules, pinned.adapterFile).toHaveLength(1);
-      const [stated] = pinned.attachmentInput.rules;
-      expect(stated.maxBytes).toBe(core.maxBytes);
-      expect(stated.cacheTtlMs).toBe(core.cacheTtlMs);
-      expect(stated.nativeKind).toBe(core.nativeKind);
-      expect([...stated.mimeTypes].sort()).toEqual([...core.mimeAllow].sort());
-      expect([...stated.modelPrefixes].map((prefix) => prefix.toLowerCase()).sort()).toEqual([...core.modelPrefixes].sort());
-      // Core's former URL rule: only the Gemini file reference is a URL.
-      expect(stated.providerFileIdIsUrl === true).toBe(core.provider === "gemini");
+      const checked = validateLlmAttachmentInput(pinned.attachmentInput);
+      expect(checked.ok, pinned.adapterFile).toBe(true);
+      if (checked.ok) expect(checked.value.rules.length).toBeGreaterThan(0);
     });
   }
 
-  it("every provider core had a rule for has a pinned connector to read, unless the tree is presence-degraded", () => {
-    expect([...STATED_PROVIDERS].sort()).toEqual(REMOVED_CORE_RULES.map((r) => r.provider).sort());
-    expect(AVAILABLE_PROVIDERS.length).toBeGreaterThanOrEqual(1);
-    for (const provider of AVAILABLE_PROVIDERS) expect(pinnedAttachmentStatement(provider).attachmentInput.rules.length).toBeGreaterThan(0);
+  // Core combines two pinned facts: the models it offers for a connector (its
+  // generated declarations) and the statement it decides by. They agree.
+  it("through the pinned openai statement, a file goes along to every model the connector allows", () => {
+    const declared = statedAttachmentInput("openai");
+    const declarations = Object.values(GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS) as Array<{
+      provider?: string;
+      models?: { allowed?: string[] };
+    }>;
+    const models = declarations.find((entry) => entry.provider === "openai")?.models?.allowed ?? [];
+    expect(models.length).toBeGreaterThan(0);
+    const refused = models.filter(
+      (model) => !decideAttachment({ provider: "openai", model, mime: "application/pdf", declared }).ingestible,
+    );
+    expect(refused).toEqual([]);
   });
 
-  it("through each pinned provider's statement, every decision equals the removed core rules' decision", () => {
-    let compared = 0;
-    for (const provider of AVAILABLE_PROVIDERS) {
-      const declared = statedAttachmentInput(provider);
-      for (const model of MODELS) {
-        for (const mime of MIMES) {
-          for (const size of SIZES) {
-            const core = removedCoreDecision({ provider, model, mime, size });
-            const stated = decideAttachment({ provider, model, mime, size, declared });
-            if (stated.ingestible) {
-              const { providerFileIdIsUrl, ...rest } = stated;
-              expect(rest).toEqual(core);
-              expect(providerFileIdIsUrl).toBe(provider === "gemini");
-            } else {
-              expect(stated).toEqual(core);
-            }
-            compared += 1;
-          }
-        }
-      }
-    }
-    expect(compared).toBe(AVAILABLE_PROVIDERS.length * MODELS.length * MIMES.length * SIZES.length);
+  it("a pinned connector is read for a provider, unless the tree is presence-degraded", () => {
+    expect(AVAILABLE_PROVIDERS.length).toBeGreaterThanOrEqual(1);
   });
 
   it("an adapter that states nothing accepts no attachment: core holds no rule of its own", () => {

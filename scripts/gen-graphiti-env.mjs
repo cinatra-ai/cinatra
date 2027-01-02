@@ -95,7 +95,8 @@
 // guard moved onto the exec: when the stored configuration could not be READ
 // (`storedReadFailed` — a database that is not up yet, a key that will not
 // decrypt, a resolver that would not import), this script does NOT recreate the
-// service. It leaves whatever is running exactly as it is and says why.
+// service. It leaves whatever is running exactly as it is, starts a missing one
+// without a key, and says why.
 //
 // The guard is deliberately NOT "no key resolved". A configuration that reads
 // fine and holds no key means the operator DISCONNECTED or rotated the key
@@ -111,7 +112,7 @@
 // saying why. So the fallback IS applied — and the run says out loud that it
 // used a fallback while the stored configuration was unreadable, so an operator
 // whose container was running on a stored key can see that it has just been
-// moved onto the environment one and re-run once the database is up.
+// moved onto the environment one and re-run once the application runs.
 //
 // That is a deliberate change of verdict from the file era, where the same case
 // PRESERVED. It is safe here for a reason that only holds without a file: the
@@ -123,11 +124,10 @@
 // swap ends with the command: the container keeps running on the fallback until
 // the next bring-up, which is why the run says out loud that it used one.
 //
-// This also fixes a case the file never covered: a FIRST cold bring-up wrote a
-// keyless file (no database yet) and the operator had to re-run the bring-up to
-// get a key in. The entry points now bring the stack up FIRST and exec this
-// script afterwards, so the database is reachable by the time the key is
-// resolved and the very first bring-up gets it right.
+// THE SAVED KEY COMES FROM THE APPLICATION (cinatra#5114): the connector of the
+// selected provider reads it, so this script asks the running application. A
+// bring-up before the application runs gets the environment key, or starts a
+// missing indexer without one and leaves an existing one as it is.
 //
 // SECRETS: the resolved key is passed to ONE child process's environment and
 // NOWHERE else. It is never written to a file, never logged, never echoed, never
@@ -417,7 +417,7 @@ const INDEXER_FILES = {
 
 /** The only two commands this script runs. The file on standard input comes
  *  last, as a later file wins. */
-export const indexerStartCommand = (start) => [
+export const indexerStartCommand = (start, { keep = false } = {}) => [
   "docker",
   "compose",
   ...INDEXER_FILES[start].flatMap((file) => ["-f", file]),
@@ -425,6 +425,8 @@ export const indexerStartCommand = (start) => [
   "-",
   "up",
   "-d",
+  // Creates a missing container and leaves an existing one as it is.
+  ...(keep ? ["--no-recreate"] : []),
   "graphiti",
 ];
 
@@ -696,7 +698,15 @@ export function composeChildEnv(env, baseEnv = process.env) {
 async function resolveKey() {
   try {
     const mod = await import("@/lib/knowledge-graph-indexing");
-    return mod.resolveKnowledgeGraphProviderKey();
+    // The application reads the saved key through its connector, so it is asked.
+    const { askApplicationForIndexerKey } = await import("@/lib/indexer-request");
+    let appRuns = true;
+    const resolved = await mod.resolveKnowledgeGraphProviderKey(async () => {
+      const answer = await askApplicationForIndexerKey();
+      appRuns = answer.state !== "not-running";
+      return answer;
+    });
+    return { ...resolved, appNotRunning: !appRuns };
   } catch (err) {
     // Class only — a resolver/DB error must never carry key material.
     const cls = err instanceof Error ? err.constructor.name : "unknown error";
@@ -849,14 +859,29 @@ export async function generateGraphitiEnv({
   let ran = false;
   let status = 0;
   if (start) {
-    if (holdBack) {
+    if (holdBack && rejected === null) {
+      // The whole-stack start leaves the indexer out, so this is what creates a
+      // missing one; one that runs with a saved key has to stay as it is.
+      warn(
+        resolved.appNotRunning
+          ? `[gen-graphiti-env] ${resolved.reason}. A knowledge-graph indexer that exists is ` +
+              "left as it is; a missing one is started without a key."
+          : "[gen-graphiti-env] NOT recreating the knowledge-graph indexer this run — " +
+              `the stored provider configuration could not be read (${resolved.reason}), and ` +
+              "there is no key to put in its place. An indexer that exists is left as it is; " +
+              `a missing one is started without a key. Once the cause is fixed: ${USE_KG_UP}`,
+      );
+      const [bin, ...args] = indexerStartCommand(start, { keep: true });
+      status = run(bin, args, composeChildEnv(env, baseEnv), composeOverrideText());
+      ran = true;
+      // Nothing below holds for a start that kept what is there.
+      if (status === 0) return { state: "absent", embedder, keyCount: 0, ran, status, wrote, swept, sweptKeyBearing };
+    } else if (holdBack) {
       warn(
         "[gen-graphiti-env] NOT recreating the knowledge-graph indexer this run — " +
-          `the stored provider configuration could not be read (${resolved.reason}), and ` +
-          "there is no key to put in its place. Whatever the container is already running " +
-          "with is left untouched: recreating it now would start it keyless and silently " +
-          "turn extraction off on a working install. The indexer was not started. Once the " +
-          `database is up: ${USE_KG_UP}`,
+          `the stored provider configuration could not be used (${resolved.reason}), and ` +
+          "there is no key to put in its place. The indexer was neither changed nor started. " +
+          `Once the cause is fixed: ${USE_KG_UP}`,
       );
     } else {
       if (couldNotAsk) {
@@ -865,7 +890,7 @@ export async function generateGraphitiEnv({
             `configuration could not be read this run (${resolved.reason}). That is the ` +
             "first-bring-up case the fallback exists for, so the start gets that key. " +
             "An indexer that ran on a stored key and is recreated by it is now on the " +
-            `environment one. Once the database is up: ${USE_KG_UP}`,
+            `environment one. Once the application runs: ${USE_KG_UP}`,
         );
       }
       const [bin, ...args] = indexerStartCommand(start);

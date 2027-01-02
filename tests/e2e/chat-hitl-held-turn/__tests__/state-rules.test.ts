@@ -29,7 +29,6 @@ import {
   ROLE_TOKEN_TRIMMED_SQL,
   SNAPSHOT_SKIPPED_VERDICT,
   STRIP_ADMIN_ROLE_SQL,
-  connectionRevertPlan,
   fixtureOwnsMembership,
   mcpRevertPlan,
   QUEUE_STATES_NAMING_A_RUN,
@@ -39,7 +38,6 @@ import {
   memberIdFor,
   mintRunToken,
   roleCarriesAdmin,
-  sealedSecretFingerprint,
   snapshotClaim,
 } from "../state-rules";
 
@@ -281,120 +279,6 @@ describe("snapshotClaim — a teardown consumes only its own snapshot", () => {
 // B — the restore reverts only its own writes, and never deletes blindly
 // ---------------------------------------------------------------------------
 
-const PLACEHOLDER = sealedSecretFingerprint({ ciphertext: "sealed-placeholder", v: 1 });
-const REAL_KEY = sealedSecretFingerprint({ ciphertext: "sealed-real-operator-key", v: 1 });
-const FIXTURE_ROW = { defaultModel: "gpt-5", availableModels: [] };
-
-describe("connectionRevertPlan — never remove or clear what this fixture did not write", () => {
-  it("removes the row only when it is still exactly the row the fixture created", () => {
-    expect(
-      connectionRevertPlan({
-        fixtureWroteConnection: true,
-        rowExistedBefore: false,
-        fixtureKeyFingerprint: PLACEHOLDER,
-        liveKeyFingerprint: PLACEHOLDER,
-        fixtureWroteNonSecret: FIXTURE_ROW,
-        liveNonSecret: { availableModels: [], defaultModel: "gpt-5" },
-      }),
-    ).toBe("delete-row");
-  });
-
-  it("NEVER deletes a connection somebody stored during the run", () => {
-    // THE HAZARD: the snapshot recorded no row, so the restore called
-    // `deleteMetadataValueInternal(OPENAI_CONNECTION_METADATA_KEY)` — deleting the
-    // connection a developer created while the suite ran.
-    expect(
-      connectionRevertPlan({
-        fixtureWroteConnection: true,
-        rowExistedBefore: false,
-        fixtureKeyFingerprint: PLACEHOLDER,
-        liveKeyFingerprint: REAL_KEY,
-        fixtureWroteNonSecret: FIXTURE_ROW,
-        liveNonSecret: FIXTURE_ROW,
-      }),
-    ).toBe("leave");
-  });
-
-  it("NEVER clears a real key added over the placeholder", () => {
-    // THE HAZARD: `clearSecret: true` fired unconditionally, so a key stored
-    // during the run was wiped under a passing "restore verified".
-    expect(
-      connectionRevertPlan({
-        fixtureWroteConnection: true,
-        rowExistedBefore: true,
-        fixtureKeyFingerprint: PLACEHOLDER,
-        liveKeyFingerprint: REAL_KEY,
-        fixtureWroteNonSecret: FIXTURE_ROW,
-        liveNonSecret: FIXTURE_ROW,
-      }),
-    ).toBe("leave");
-  });
-
-  it("clears only the placeholder when the row pre-existed", () => {
-    expect(
-      connectionRevertPlan({
-        fixtureWroteConnection: true,
-        rowExistedBefore: true,
-        fixtureKeyFingerprint: PLACEHOLDER,
-        liveKeyFingerprint: PLACEHOLDER,
-        fixtureWroteNonSecret: FIXTURE_ROW,
-        liveNonSecret: FIXTURE_ROW,
-      }),
-    ).toBe("clear-secret");
-  });
-
-  it("does not delete a row it created once somebody has edited it", () => {
-    // The key is still the placeholder, so it goes; the row stays, because the
-    // developer's edit to it is not this fixture's to throw away.
-    expect(
-      connectionRevertPlan({
-        fixtureWroteConnection: true,
-        rowExistedBefore: false,
-        fixtureKeyFingerprint: PLACEHOLDER,
-        liveKeyFingerprint: PLACEHOLDER,
-        fixtureWroteNonSecret: FIXTURE_ROW,
-        liveNonSecret: { ...FIXTURE_ROW, defaultModel: "the-developer-changed-this" },
-      }),
-    ).toBe("clear-secret");
-  });
-
-  it("touches nothing when the fixture never wrote, or nothing is stored now", () => {
-    const base = {
-      rowExistedBefore: false,
-      fixtureKeyFingerprint: PLACEHOLDER,
-      liveKeyFingerprint: PLACEHOLDER,
-      fixtureWroteNonSecret: FIXTURE_ROW,
-      liveNonSecret: FIXTURE_ROW,
-    };
-    expect(connectionRevertPlan({ ...base, fixtureWroteConnection: false })).toBe("leave");
-    expect(
-      connectionRevertPlan({ ...base, fixtureWroteConnection: true, liveKeyFingerprint: null }),
-    ).toBe("leave");
-    expect(
-      connectionRevertPlan({ ...base, fixtureWroteConnection: true, fixtureKeyFingerprint: null }),
-    ).toBe("leave");
-  });
-
-  it("the fingerprint identifies a stored value without carrying it", () => {
-    expect(sealedSecretFingerprint(null)).toBeNull();
-    expect(sealedSecretFingerprint(undefined)).toBeNull();
-    expect(sealedSecretFingerprint("")).toBeNull();
-    expect(PLACEHOLDER).not.toBe(REAL_KEY);
-    expect(PLACEHOLDER).toBe(sealedSecretFingerprint({ v: 1, ciphertext: "sealed-placeholder" }));
-    expect(PLACEHOLDER).not.toContain("sealed-placeholder");
-  });
-
-  it("the delete is reached only through the plan", () => {
-    // RED before this round: `deleteMetadataValueInternal` fired inside
-    // `if (snapshot.openAIConnection === null)`, on the snapshot alone.
-    const source = flat(read("fixtures.mts"));
-    expect(source).toContain('if (connectionPlan === "delete-row") {');
-    expect(source).not.toContain(
-      "if (snapshot.openAIConnection === null) { deleteMetadataValueInternal(",
-    );
-  });
-});
-
 describe("mcpRevertPlan — the same rule for the origin pair", () => {
   const wrote = { publicBaseUrl: "http://localhost:3126", publicBaseUrlSource: "manual" };
 
@@ -532,5 +416,15 @@ describe("which queue jobs name the run", () => {
     const source = flat(read("probes.ts"));
     expect(source).toContain("const jobs = await queue.getJobs([...QUEUE_STATES_NAMING_A_RUN]);");
     expect(source).not.toContain("const job = await queue.getJob(runId); return job ? 1 : 0;");
+  });
+});
+
+// The suite writes no placeholder connection row any more (cinatra#5114), so no
+// rule for putting one back is left.
+describe("no rules for a placeholder connection row", () => {
+  it("exports neither the fingerprint nor the revert plan of such a row", async () => {
+    const names = Object.keys(await import("../state-rules"));
+    expect(names).not.toContain("sealedSecretFingerprint");
+    expect(names).not.toContain("connectionRevertPlan");
   });
 });

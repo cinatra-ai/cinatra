@@ -191,7 +191,7 @@ test.describe("authenticated arms", () => {
     // form is the surface under test.
     await deleteMetadataKeys([
       "setup_provider_commit",
-      "openai_connection",
+      "connector_config:openai",
       "connector_config:setup_provider_selection",
     ]);
     await page.waitForTimeout(11_000); // connector-config read cache

@@ -27,7 +27,7 @@ import {
   isRuntimeDeliverableLifecycleState,
 } from "@cinatra-ai/skills";
 
-import { readAnthropicConnectionFromDatabase, readSkillLifecycleStates } from "@/lib/database";
+import { readSkillLifecycleStates } from "@/lib/database";
 import {
   captureSkillBundleFromDisk,
   lintBundleRouterReferences,
@@ -84,43 +84,21 @@ export const ANTHROPIC_SKILL_LEASE_TTL_MS = 10 * 60 * 1000;
  * `llm-credential-fingerprint.ts` already takes, and the only road that sees a
  * key held by the connection service.
  *
- * WHY THIS IS NOT A DATABASE READ. The connector deliberately purges its legacy
- * plaintext connector-config row the moment it holds a verified
- * connection-service pointer, so that a stale plaintext key can never shadow
- * the securely held credential on later reads. Host code that read that row
- * therefore saw NOTHING for every connection-service-backed key, and every
- * consumer of that read silently degraded to "no Anthropic key configured" —
- * permanently, because the row is deleted rather than stale. The connector's
- * surface prefers the pointer and keeps the legacy row as ITS OWN fallback, so
- * asking the surface is strictly more correct than asking the row.
- *
- * THREE OUTCOMES, same discipline as `readLiveCredentialFingerprint`:
- *  - the surface answers a key      -> that key (authoritative);
- *  - the surface answers nothing    -> null (AUTHORITATIVE absent: the
- *                                     connector, which owns the fallback, says
- *                                     there is no key — never second-guess it
- *                                     by re-reading the row it just purged);
- *  - the surface is UNREADABLE      -> (connector not installed/active, no key
- *                                     reader, or the reader threw) degrade to
- *                                     the legacy row, which is exactly the
- *                                     behaviour every caller had before.
+ * THE CONNECTOR OWNS THE KEY, wherever it keeps it (its own settings or the
+ * connection service), so the host reads no row of it. No surface, no key
+ * reader, a reader that throws and an empty answer all mean: no key.
  */
 export async function resolveConfiguredAnthropicApiKey(): Promise<string | null> {
   const surface = getLlmProviderSurface("anthropic");
-  if (surface && typeof surface.getConfiguredAPIKey === "function") {
-    try {
-      const key = await surface.getConfiguredAPIKey();
-      const trimmed = typeof key === "string" ? key.trim() : "";
-      return trimmed.length > 0 ? trimmed : null;
-    } catch {
-      // UNREADABLE, not authoritative-absent. The thrown error may echo
-      // credential material, so it is deliberately neither logged nor
-      // propagated; fall through to the degraded read below.
-    }
+  if (!surface || typeof surface.getConfiguredAPIKey !== "function") return null;
+  try {
+    const key = await surface.getConfiguredAPIKey();
+    const trimmed = typeof key === "string" ? key.trim() : "";
+    return trimmed.length > 0 ? trimmed : null;
+  } catch {
+    // The error may repeat credential material: neither logged nor passed on.
+    return null;
   }
-  const conn = readAnthropicConnectionFromDatabase();
-  const apiKey = typeof conn?.apiKey === "string" ? conn.apiKey.trim() : "";
-  return apiKey.length > 0 ? apiKey : null;
 }
 
 /** The provider id this namespace's credential is bound to. */

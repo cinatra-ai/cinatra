@@ -26,8 +26,6 @@ import {
   readConnectorConfigFromDatabase,
   writeConnectorConfigToDatabase,
   deleteConnectorConfig,
-  readOpenAIConnectionFromDatabase,
-  readAnthropicConnectionFromDatabase,
   readAnthropicSkillSyncEnabledFromDatabase,
 } from "@/lib/database";
 import {
@@ -111,8 +109,6 @@ import {
   type HostRuntimeModeService,
   type HostNotificationsService,
   type HostSkillsCatalogService,
-  type HostOpenAIConnectionService,
-  type HostAnthropicConnectionService,
   getObjectsProviderOrNull,
   lookupCrmProvider,
   requireExtensionAction,
@@ -134,12 +130,6 @@ import {
   readGoogleOAuthConfigurationPresenceForPreflight,
   refreshGoogleOAuthAccessTokenIfNeeded,
 } from "@cinatra-ai/google-oauth-connection";
-import {
-  readOpenAIConnection,
-  updateOpenAIConnection,
-  clearOpenAIConnection,
-  updateOpenAILoggingEnabled,
-} from "@/lib/openai-connection-store";
 // Per-user / per-connector-instance WRITE authority for the CMS content path
 // (cinatra#409): the host-owned authority the wordpress/drupal content-editor
 // connectors call before EVERY write primitive. It resolves the TRUSTED user
@@ -1757,21 +1747,6 @@ export function registerHostConnectorServices(): void {
       return readSkillsCatalog();
     },
   } satisfies HostSkillsCatalogService);
-
-  // Provider-named host stores (the `googleOAuth` precedent): the openai /
-  // anthropic connection rows live in the host metadata store and are read by
-  // host configuration surfaces — NOT relocatable into the extensions.
-  register(svc.openaiConnection, {
-    readRowFromDatabase: readOpenAIConnectionFromDatabase,
-    read: readOpenAIConnection,
-    update: updateOpenAIConnection,
-    clear: clearOpenAIConnection,
-    updateLoggingEnabled: updateOpenAILoggingEnabled,
-  } satisfies HostOpenAIConnectionService);
-
-  register(svc.anthropicConnection, {
-    readRowFromDatabase: readAnthropicConnectionFromDatabase,
-  } satisfies HostAnthropicConnectionService);
 
   // Chat user-context providers register through each connector's own
   // `register(ctx)` (gmail-connector#7 / google-calendar-connector#7) via the

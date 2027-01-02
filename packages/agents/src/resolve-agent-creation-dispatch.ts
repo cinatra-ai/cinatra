@@ -7,7 +7,7 @@
  *
  * Standing invariants honoured:
  *   1. INACTIVE pin -> provider openai with the operator-configured OpenAI
- *      default model (openai_connection.defaultModel), falling back to the
+ *      default model (kept by the connector, cinatra#5114), falling back to the
  *      default model the provider's ACTIVE connector declares
  *      (`models.default` of its activated declaration, cinatra#5115) — never
  *      base gpt-5, and never a model id core keeps itself. With neither, no
@@ -29,7 +29,7 @@ import "server-only";
 
 // The default model the provider's active connector declares — same package,
 // no circular import. Used when the inactive-pin path has no
-// operator-configured openai_connection.defaultModel (unset, or the DB is
+// operator-configured default model (unset, or the DB is
 // unavailable), so dispatch NEVER falls through to base gpt-5 (cinatra#5115:
 // core keeps no default model id of its own).
 import { defaultModelIdFor } from "./llm-provider-policy";
@@ -114,35 +114,30 @@ export async function resolveAgentCreationDispatch(input: {
     isAgentCreationPinActive,
     readAgentCreationLlmProviderFromDatabase,
     readAgentCreationModelFromDatabase,
-    readOpenAIConnectionFromDatabase,
   } = await getDatabaseModule();
 
   if (!isAgentCreationPinActive()) {
     // INACTIVE pin (the live default today — `isAgentCreationPinActive`
     // returns false unconditionally). Provider stays openai, but the MODEL
-    // honors the operator-configured OpenAI default
-    // (`cinatra.metadata openai_connection.defaultModel`, set via /setup/model +
-    // /configuration/llm). `readOpenAIConnectionFromDatabase` returns that
-    // stored value, or none when unset.
+    // honors the default a person chose, which the connector keeps and answers
+    // through its provider surface (cinatra#5114).
     //
-    // The read can throw if the DB is unavailable (this path previously read
-    // no config and never threw); a throw must still NOT fall through to base
-    // gpt-5. With no stored value the model is the default the provider's
-    // ACTIVE connector declares (cinatra#5115); core keeps no model id of its
-    // own. With neither, no model is passed and the provider adapter applies
-    // its own default.
+    // The read can throw if the DB is unavailable; a throw must still NOT fall
+    // through to base gpt-5. With no stored value the model is the default the
+    // provider's ACTIVE connector declares (cinatra#5115); core keeps no model
+    // id of its own. With neither, no model is passed and the provider adapter
+    // applies its own default.
+    const dispatch = { provider: "openai" as const, useSkillAware: input.hasSkillIds };
     let stored: string | undefined;
     try {
-      stored = readOpenAIConnectionFromDatabase().defaultModel;
+      const { getLlmProviderSurface } = await import("@/lib/llm-provider-surfaces");
+      const surface = getLlmProviderSurface(dispatch.provider);
+      stored = (await surface?.readStoredSettings?.())?.defaultModel;
     } catch {
       stored = undefined;
     }
     const model = stored || defaultModelIdFor("openai");
-    return {
-      provider: "openai",
-      model,
-      useSkillAware: input.hasSkillIds,
-    };
+    return { ...dispatch, model };
   }
 
   const providerRaw = readAgentCreationLlmProviderFromDatabase();

@@ -2183,7 +2183,7 @@ describe("printed bring-ups are the guarded chain, not a bare compose up", () =>
     // `make` doubles the `$` for its own expansion; compare the shell text.
     const shell = recipe.trim().replace(/\$\$/g, "$");
     expect(shell.startsWith('CINATRA_COMPOSE_ENV="$(node scripts/dev-compose-env.mjs')).toBe(true);
-    expect(shell).toContain('&& eval "$CINATRA_COMPOSE_ENV" && docker compose');
+    expect(shell).toContain('&& eval "$CINATRA_COMPOSE_ENV" && STACK="$(docker compose');
   });
 });
 
@@ -3325,7 +3325,7 @@ describe("whole-stack entry points — the guard the Makefile and package.json a
     // helper fences `services:down`, `logs` and `clean`; the entry point that
     // must reach an `up` is asserted by name below.
     const upIndex = segments.findIndex((segment) =>
-      /(^|\s)docker compose\s[^|;]*\b(up|down|logs|restart|stop|start)\b|gen-graphiti-env\.mjs\s/.test(
+      /(^|\s|\$\()docker compose\s[^|;]*\b(up|down|logs|restart|stop|start|config)\b|gen-graphiti-env\.mjs\s/.test(
         segment,
       ),
     );

@@ -25,7 +25,7 @@ privileged host capability through the injected `ctx` ports — never via a
 
 ## ABI version
 
-The SDK ABI is **`2.33.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
+The SDK ABI is **`2.34.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
 [`src/register.ts`](src/register.ts) — the authoritative source of truth, also
 mirrored as `cinatra.sdkAbiVersion` in this package's `package.json`). A CI gate
 asserts this README, the `register.ts` constant, and the `package.json` field
@@ -252,6 +252,9 @@ section below says "NOT part of the ABI".
   them. It rejects with `severalSharedConnections: true` when several are shared.
   `resolveBearer` gives the key of such a server only to the connector that saved
   it, for a call that may use the connection (cinatra#7174).
+- **`2.34.0`** — removed the two provider connection host services and their
+  two types. A connector keeps its connection in its own settings. A connector
+  that still looks one of them up finds no provider (cinatra#5114).
 
 ### ABI-evolution policy
 

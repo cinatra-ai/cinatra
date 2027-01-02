@@ -289,11 +289,13 @@ info "Starting infrastructure (Postgres + Redis$WAYFLOW_LABEL)..."
 # COMPOSE_PROFILE_ARGS is empty or the deliberate `--profile wayflow` flag pair,
 # so the word split below is intended.
 #
-# This `up` starts the knowledge-graph indexer KEYLESS: `docker-compose.yml`
-# reads no provider key for it from this shell or from a `.env` file. `npm run kg:up`
-# below is the one step that gives it the key the app actually stored.
+# The knowledge-graph indexer is left out: `npm run kg:up` below alone starts,
+# keeps or changes it, so a running one keeps its key.
 # shellcheck disable=SC2086
-docker compose -f docker-compose.yml -f docker-compose.dev.yml $COMPOSE_PROFILE_ARGS up -d
+STACK_SERVICES="$(docker compose -f docker-compose.yml -f docker-compose.dev.yml $COMPOSE_PROFILE_ARGS config --services)" \
+  || error "Could not list the services of the stack. Nothing was started."
+# shellcheck disable=SC2046,SC2086
+docker compose -f docker-compose.yml -f docker-compose.dev.yml $COMPOSE_PROFILE_ARGS up -d $(echo "$STACK_SERVICES" | grep -vx graphiti)
 
 info "Waiting for Postgres to be ready..."
 until docker compose exec -T postgres pg_isready -U postgres >/dev/null 2>&1; do
@@ -353,7 +355,7 @@ if [ "$DEMO" = "1" ]; then
   fi
   info "Bringing up the demo app profiles (wordpress, drupal)..."
   docker compose -f docker-compose.yml -f docker-compose.dev.yml \
-    --profile wordpress --profile drupal up -d
+    --profile wordpress --profile drupal up -d wordpress-db wordpress drupal-db drupal wayflow
 
   # Bounded HTTP health-wait. $1=label $2=url $3=timeout-seconds.
   wait_for_app() {
@@ -533,22 +535,19 @@ fi
 # install: Graphiti then dropped every episode (extraction runs before the graph
 # write) and the graph stayed silently empty.
 #
-# `npm run kg:up` is ONE step that resolves the key in memory and recreates the
-# graphiti service with it set in the environment of that `docker compose up`.
-# NO FILE IS WRITTEN — docker/graphiti/.graphiti.env is never present, and a
-# leftover from the old road is deleted here and announced.
+# `npm run kg:up` is the ONE step that starts the knowledge-graph indexer. It
+# asks the running application for the key; NO FILE IS WRITTEN, and a leftover
+# docker/graphiti/.graphiti.env of the old road is deleted here and announced.
+# During a first setup the application is not running: an indexer that exists is
+# left as it is and a missing one is started without a key. The hint printed at
+# the end says how to hand the key over later.
 #
-# Run it HERE, after the database exists, so an install that already has a
-# stored key (a re-run, a restored backup) gets it into the container on this
-# pass. On a FRESH install there is no key yet and this reports "indexing OFF" —
-# the honest state, not an error; the hint printed at the end says how to turn
-# it on.
 # stdout is quiet (a bring-up's compose chatter is not setup's story), but
 # STDERR IS NOT REDIRECTED: that is where the generator says it deleted a
 # `.graphiti.env` that carried a real credential in clear, and that sentence is
 # the operator's cue to rotate the key. Swallowing it would hide the one thing
 # this step exists to tell them.
-info "Giving the knowledge-graph indexer its provider key..."
+info "Starting the knowledge-graph indexer..."
 npm run --silent kg:up >/dev/null \
   || warn "Could not give the knowledge-graph indexer its provider key; run \`npm run kg:refresh\` once the stack is up."
 

@@ -12,7 +12,7 @@
 // transparently mapped to the current shape. Once a write happens, the row is
 // persisted with the current keys.
 //
-// Pattern mirrors `openai-connection-store.ts` — single metadata key, JSON
+// Pattern: single metadata key, JSON
 // payload, in-process cache invalidation on every write.
 //
 // Cache split rationale: `invalidateInstanceIdentityCache` lives in a SEPARATE
@@ -375,7 +375,7 @@ const METADATA_KEY = "instance_identity";
  * shape. Once writeInstanceIdentity is called, the row is persisted with the
  * current keys.
  *
- * Unlike `openai-connection-store.readOpenAIConnection`, this function does
+ * This function does
  * NOT default-merge missing optional fields — callers explicitly differentiate
  * between "never configured" and "configured" by checking the null sentinel.
  */

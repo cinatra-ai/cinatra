@@ -516,7 +516,6 @@ function assertNoFlattenedCatalog(
 function registerInertConnectorDeps(development = false) {
   registerOpenAIConnector({
     // openai logging: unset ⇒ OFF, so the writer no-ops.
-    readOpenAIConnectionFromDatabase: () => null,
     readConnectorConfigFromDatabase: <T,>(_id: string, fallback: T) => fallback,
     isAppDevelopmentMode: () => development,
   } as never);

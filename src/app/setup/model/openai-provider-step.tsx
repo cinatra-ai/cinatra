@@ -28,7 +28,6 @@ import { Field, FieldLabel } from "@/components/ui/field";
 
 import { SetupProviderKeyInput } from "@/app/setup/model/provider-key-input";
 
-import { readOpenAIConnection } from "@/lib/openai-connection-store";
 // Every OpenAI reader resolves through the `llm-provider-surface` capability
 // the openai connector registers at activation (lazy/guarded host-access
 // cutover). Connector absent → the degraded info state below replaces the
@@ -42,9 +41,8 @@ const OPENAI_KEY_CONSOLE_URL = "https://platform.openai.com/api-keys";
 export async function isOpenAIConnectionReady(): Promise<boolean> {
   const surface = getLlmProviderSurface("openai");
   if (!surface) return false;
-  const connection = readOpenAIConnection();
-  const configured = await surface.getConfiguredConnection?.(connection ?? undefined);
-  return surface.isConnectionReady?.(configured ?? connection ?? undefined) === true;
+  const configured = await surface.getConfiguredConnection?.();
+  return surface.isConnectionReady?.(configured ?? (await surface.readStoredSettings?.())) === true;
 }
 
 export async function SetupOpenAIProviderStep({ keyReopened }: { keyReopened?: boolean }) {
@@ -64,13 +62,12 @@ export async function SetupOpenAIProviderStep({ keyReopened }: { keyReopened?: b
       </StatusAlert>
     );
   }
-  const connection = readOpenAIConnection();
-  const configuredConnection = (await openAISurface.getConfiguredConnection?.(
-    connection ?? undefined,
-  )) as { apiKey?: string } | null | undefined;
+  const configuredConnection = (await openAISurface.getConfiguredConnection?.()) as { apiKey?: string } | null | undefined;
   const isConnected =
-    openAISurface.isConnectionReady?.(configuredConnection ?? connection ?? undefined) === true;
-  const hasApiKey = Boolean(configuredConnection?.apiKey || connection?.apiKey);
+    openAISurface.isConnectionReady?.(
+      configuredConnection ?? (await openAISurface.readStoredSettings?.()),
+    ) === true;
+  const hasApiKey = Boolean(configuredConnection?.apiKey);
   // A ready stored connection hides the key field — unless the commit machine
   // reopened the key flow (fingerprint mismatch: re-entry is the remedy).
   const showKeyForm = !isConnected || keyReopened === true;

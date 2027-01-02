@@ -219,7 +219,7 @@ test("COMMIT REFUSED — a claim taken mid-flight fences the CREDENTIAL, not jus
   // The credential row EXACTLY as it stands before the fenced submission. The
   // assertion below compares against this, because "nothing was committed" is
   // a much weaker claim than "the key underneath the other run did not move".
-  const credentialBefore = await readMetadataValue("openai_connection");
+  const credentialBefore = await readMetadataValue("connector_config:openai");
 
   await seedClaim({ provider: "openai" });
   await form.locator('button[type="submit"]').click();
@@ -232,7 +232,7 @@ test("COMMIT REFUSED — a claim taken mid-flight fences the CREDENTIAL, not jus
 
   // THE POINT: the credential the claimed run is verifying was NOT rewritten
   // underneath it, and nothing was committed.
-  expect(await readMetadataValue("openai_connection")).toBe(credentialBefore);
+  expect(await readMetadataValue("connector_config:openai")).toBe(credentialBefore);
   expect(await readCommitment()).toBeNull();
 
   await captureStateShots(page, "2502e-04-commit-refused-fence");

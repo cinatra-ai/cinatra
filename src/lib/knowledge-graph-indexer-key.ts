@@ -59,6 +59,12 @@ export async function readIndexerKey(): Promise<IndexerKeyAnswer> {
     if (typeof key === "string" && key.trim()) return { state: "configured", provider, key };
     if (key !== null && typeof key !== "string") throw new Error();
     if (await isConnected(owner.packageName)) throw new Error();
+    // A saved key that cannot be decrypted answers null too; the connector still says that one is stored.
+    const stored = await withFreshConnectorConfig(() => {
+      const reader = owner.surface.readStoredSettings;
+      return typeof reader === "function" ? Reflect.apply(reader, owner.surface, []) : undefined;
+    });
+    if (stored?.keyStored) throw new Error();
     return { state: "absent", provider };
   } catch {
     // The cause stays out: an error of a connector or of the database can repeat what it read.

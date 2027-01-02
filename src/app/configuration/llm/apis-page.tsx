@@ -8,7 +8,7 @@ import { getNangoFrontendConfig, getNangoStatus, getPrimarySavedNangoConnection 
 import { PageHeader } from "@/components/page-header";
 import { PageContent } from "@/components/page-content";
 import { Main } from "@/components/layout/main";
-import { saveOpenAIConnectionAction } from "@/app/campaigns/actions";
+import { saveLlmProviderConnectionAction } from "@/app/campaigns/actions";
 // S3 (cinatra#2388): the Administration selector offers every provider that may
 // be the default, serialized for the client card. The list holds only providers
 // whose connector is active and declares it (cinatra#5115).
@@ -39,7 +39,6 @@ import { FieldGroup, Field, FieldLabel, FieldDescription } from "@/components/ui
 import { redirect } from "next/navigation";
 import { getConnectorSetupHref } from "@/lib/connectors-registry.server";
 import { ConnectorSettingsDialog } from "@/components/connector-settings-dialog";
-import { readOpenAIConnection, type OpenAIConnection } from "@/lib/openai-connection-store";
 // Connector status reads, model lists, and settings components resolve through
 // the generated extension manifest (entry modules + settings-page loaders) —
 // this page names no connector package. The structural types below are the
@@ -68,10 +67,12 @@ type OpenAIConnectionSnapshot = {
 };
 
 type OpenAIConnectorModule = {
+  /** The saved settings, without the key (cinatra#5114). */
+  readStoredOpenAISettings: () => (OpenAIConnectionSnapshot & { serviceTier?: string }) | null;
   getConfiguredOpenAIConnection: (
-    connection?: OpenAIConnection,
+    connection?: OpenAIConnectionSnapshot,
   ) => Promise<OpenAIConnectionSnapshot | null>;
-  isOpenAIConnectionReady: (connection?: OpenAIConnection | OpenAIConnectionSnapshot) => boolean;
+  isOpenAIConnectionReady: (connection?: OpenAIConnectionSnapshot) => boolean;
   listAvailableOpenAIModels: (input: {
     projectId?: string;
     organizationId?: string;
@@ -79,6 +80,10 @@ type OpenAIConnectorModule = {
   filterVisibleOpenAIModels: (models: string[]) => string[];
   filterSelectableOpenAIModels: (models: string[]) => string[];
   getDefaultOpenAIServiceTier: () => string;
+  /** The model of a connection that names none: the latest one of the key. */
+  resolveOpenAIDefaultModel: (connection: OpenAIConnectionSnapshot) => Promise<string>;
+  /** The value of the "Latest" choice; a save stores no model for it. */
+  LATEST_MODEL_OPTION: string;
   OPENAI_SERVICE_TIER_OPTIONS: Array<{ value: string; label: string }>;
 };
 
@@ -113,21 +118,17 @@ async function loadSettingsComponent(
 async function OpenAIModalContent() {
   const openai = await loadConnectorModule<OpenAIConnectorModule>("openai-connector");
   if (!openai) return null;
-  const connection = readOpenAIConnection();
+  const connection = openai.readStoredOpenAISettings() ?? undefined;
   const nangoStatus = getNangoStatus();
   const nangoFrontendConfig = getNangoFrontendConfig();
   const defaultServiceTier = openai.getDefaultOpenAIServiceTier();
-  const configuredConnection = await openai.getConfiguredOpenAIConnection(connection ?? undefined);
+  const configuredConnection = await openai.getConfiguredOpenAIConnection();
   const isConnected = openai.isOpenAIConnectionReady(configuredConnection ?? connection ?? undefined);
   const connectionServiceReady = nangoStatus.status === "connected";
   const hasNangoConnection = Boolean(getPrimarySavedNangoConnection("openai"));
   // Masked identification of the key actually in use (cinatra#1690) — masked
   // SERVER-side; the raw key never reaches the client.
   const maskedApiKey = maskApiKey(configuredConnection?.apiKey);
-  // With no saved default model, the picker shows the default the openai
-  // connector declares (cinatra#5115: core keeps no default model id).
-  const declaredDefaultModel = defaultModelIdFor("openai");
-
   let availableModels = connection?.availableModels ?? configuredConnection?.availableModels ?? [];
   if (configuredConnection?.apiKey) {
     try {
@@ -142,6 +143,13 @@ async function OpenAIModalContent() {
       // Keep the last validated model list if the live refresh fails.
     }
   }
+  // With no saved default model the picker shows "Latest", as the connector's own
+  // page does (cinatra#5115: core keeps no default model id).
+  const storedModel = connection?.defaultModel ?? "";
+  const latestModel = configuredConnection
+    ? await openai.resolveOpenAIDefaultModel({ ...configuredConnection, defaultModel: undefined })
+    : defaultModelIdFor("openai");
+
   availableModels = openai.filterVisibleOpenAIModels(availableModels);
   const selectableModels = new Set(openai.filterSelectableOpenAIModels(availableModels));
   const promptCachingEnabled = configuredConnection?.promptCachingEnabled ?? isAppDevelopmentMode();
@@ -168,7 +176,7 @@ async function OpenAIModalContent() {
             <span className="font-mono">{maskedApiKey}</span>
           </p>
         ) : null}
-        <form action={saveOpenAIConnectionAction} className="mt-5 grid items-start gap-4 border-t border-line pt-5 sm:grid-cols-2">
+        <form action={saveLlmProviderConnectionAction} className="mt-5 grid items-start gap-4 border-t border-line pt-5 sm:grid-cols-2">
           <Input type="hidden" name="redirectTo" value="/configuration/llm?modal=openai" />
           {/* These are OPENAI's identifiers (proj_… / org-…), forwarded as
               OpenAI request headers — NOT Cinatra's own project/organization
@@ -222,16 +230,18 @@ async function OpenAIModalContent() {
             <FieldLabel>Default model</FieldLabel>
             {availableModels.length > 0 ? (
               <>
-                <Select
-                  name="defaultModel"
-                  defaultValue={connection?.defaultModel && selectableModels.has(connection.defaultModel) ? connection.defaultModel : declaredDefaultModel}
-                >
+                <Select name="defaultModel" defaultValue={storedModel || openai.LATEST_MODEL_OPTION}>
                   <SelectTrigger className="w-full rounded-control border border-line bg-surface-strong px-4 py-3">
                     <SelectValue />
                   </SelectTrigger>
                   <BoundedSelectContent>
+                    <SelectItem value={openai.LATEST_MODEL_OPTION}>{`Latest (${latestModel})`}</SelectItem>
+                    {/* A stored model stays a choice, also when the key does not list it. */}
+                    {storedModel && !availableModels.includes(storedModel) ? (
+                      <SelectItem value={storedModel}>{storedModel}</SelectItem>
+                    ) : null}
                     {availableModels.map((model) => (
-                      <SelectItem key={model} value={model} disabled={!selectableModels.has(model)}>
+                      <SelectItem key={model} value={model} disabled={!selectableModels.has(model) && model !== storedModel}>
                         {model}
                       </SelectItem>
                     ))}
@@ -240,7 +250,8 @@ async function OpenAIModalContent() {
               </>
             ) : (
               <>
-                <Input name="defaultModel" defaultValue={connection?.defaultModel ?? declaredDefaultModel} />
+                <Input type="hidden" name="emptyModelChoice" value={openai.LATEST_MODEL_OPTION} />
+                <Input name="defaultModel" defaultValue={storedModel} />
                 <span className="text-xs font-normal text-muted-foreground">
                   Save a working key first to load available models.
                 </span>
@@ -403,7 +414,7 @@ export default async function APIsPage({ searchParams }: APIsPageProps) {
                 (no value → fires on any non-empty `saved`), so URL-supplied text
                 is never toasted. */}
             {/* `?notice=<code>` is the PARTIAL-SAVE channel (cinatra#2094 F9):
-                this modal posts to the plain `saveOpenAIConnectionAction` with
+                this modal posts to the plain `saveLlmProviderConnectionAction` with
                 `redirectTo=/configuration/llm?modal=openai`, so a save that stored
                 a live-validated key but could not complete the connection-service
                 copy lands back HERE. Without this entry that outcome would render

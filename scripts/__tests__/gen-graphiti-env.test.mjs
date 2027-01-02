@@ -494,8 +494,10 @@ describe("the materialization seam", () => {
       }),
     });
 
-    expect(result.ran).toBe(false);
-    expect(runs).toEqual([]);
+    expect(result.ran).toBe(true);
+    expect(runs).toHaveLength(1);
+    // Compose leaves a container that exists as it is.
+    expect(runs[0].args.slice(-4)).toEqual(["up", "-d", "--no-recreate", "graphiti"]);
     expect(warns.join("\n")).toContain("NOT recreating");
   });
 
@@ -528,6 +530,26 @@ describe("the materialization seam", () => {
     expectNotReported("sk-fake-stale-env-2582");
   });
 
+  it("keeps an existing indexer and creates a missing one when the application is not running", async () => {
+    const result = await generate({
+      start: "development",
+      resolveKey: async () => ({
+        key: null,
+        reason: "the application is not running",
+        storedReadFailed: true,
+        appNotRunning: true,
+      }),
+    });
+
+    expect(result).toMatchObject({ ran: true, status: 0 });
+    expect(runs).toHaveLength(1);
+    // Compose leaves a container that exists as it is.
+    expect(runs[0].args.slice(-4)).toEqual(["up", "-d", "--no-recreate", "graphiti"]);
+    expect(warns).toHaveLength(1);
+    expect(warns[0]).toContain("the application is not running");
+    expect(warns[0]).toContain("left as it is");
+  });
+
   it("holds back when it could not ask AND has nothing to offer", async () => {
     // The other half of the same rule, kept whole: with no key to put in its
     // place, recreating would start the container keyless and turn extraction
@@ -540,7 +562,8 @@ describe("the materialization seam", () => {
         storedReadFailed: true,
       }),
     });
-    expect(result.ran).toBe(false);
+    expect(runs).toHaveLength(1);
+    expect(runs[0].args.slice(-4)).toEqual(["up", "-d", "--no-recreate", "graphiti"]);
     expect(warns.join("\n")).toContain("no key to put in its place");
   });
 

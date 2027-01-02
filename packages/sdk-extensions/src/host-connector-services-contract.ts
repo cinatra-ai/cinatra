@@ -116,8 +116,6 @@ export const HOST_CONNECTOR_SERVICE_CAPABILITIES = {
   runtimeMode: "@cinatra-ai/host:runtime-mode",
   notifications: "@cinatra-ai/host:notifications",
   skillsCatalog: "@cinatra-ai/host:skills-catalog",
-  openaiConnection: "@cinatra-ai/host:openai-connection",
-  anthropicConnection: "@cinatra-ai/host:anthropic-connection",
 } as const;
 
 /** The legacy global connector-config KV (raw `connectorId`-keyed rows — NOT
@@ -941,22 +939,6 @@ export type HostSkillsCatalogService = {
       sourcePath?: string;
     }>;
   }>;
-};
-
-/** The host-owned openai connection row + the shared connection store
- * (`@/lib/openai-connection-store` is read by host configuration surfaces —
- * NOT relocatable into the extension; provider-named like `googleOAuth`). */
-export type HostOpenAIConnectionService = {
-  readRowFromDatabase(): unknown;
-  read(): unknown;
-  update(input: unknown): Promise<void>;
-  clear(): Promise<void>;
-  updateLoggingEnabled(loggingEnabled: boolean): Promise<void>;
-};
-
-/** The host-owned anthropic connection row (DB fallback credential). */
-export type HostAnthropicConnectionService = {
-  readRowFromDatabase(): unknown;
 };
 
 /** Google-OAuth runtime helpers (status / authed fetch / token refresh). */

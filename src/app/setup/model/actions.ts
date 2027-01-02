@@ -136,7 +136,7 @@ export async function selectSetupProviderAction(formData: FormData) {
 // The connector's registered non-redirecting `saveConnection` UI action does
 // the actual persistence, reached through the installed-extension dispatch (the
 // same authorization pipeline as the generic action endpoint). The pre-S5
-// redirecting path (`saveOpenAIConnectionAction` + error-in-URL) stays retired
+// redirecting path (`saveLlmProviderConnectionAction` + error-in-URL) stays retired
 // on this surface; the codes-only flash channel and every other consumer are
 // untouched.
 // ---------------------------------------------------------------------------

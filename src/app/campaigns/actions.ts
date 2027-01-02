@@ -68,7 +68,7 @@ import {
 // on every read.
 
 // The form binds this wrapper, which resolves the connector action at call time.
-export async function saveOpenAIConnectionAction(formData: FormData) {
+export async function saveLlmProviderConnectionAction(formData: FormData) {
   // Raised from the connector's own `manage` authorization to the PLATFORM-ADMIN
   // gate (cinatra#2700, epic #2699): the surface this action serves is
   // `/configuration/llm`, and every `/configuration` write is admin-only. The
@@ -80,6 +80,11 @@ export async function saveOpenAIConnectionAction(formData: FormData) {
   // freshly on every read (S3 cinatra#2388 removed the completion cache).
   const save = requireLlmProviderSurface("openai").actions?.saveConnection;
   if (!save) throw new Error("The OpenAI connector exposes no save-connection action.");
+  // A model field left empty means the choice the page sends beside it.
+  const emptyChoice = formData.get("emptyModelChoice");
+  if (typeof emptyChoice === "string" && formData.get("defaultModel") === "") {
+    formData.set("defaultModel", emptyChoice);
+  }
   await save(formData);
 }
 

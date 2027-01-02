@@ -116,7 +116,7 @@ describe("llm-provider-surface resolution", () => {
 describe("campaign-action degraded modes (R6)", () => {
   it("the OpenAI save wrapper throws the descriptive degraded error when the connector is absent", async () => {
     const actions = await import("@/app/campaigns/actions");
-    await expect(actions.saveOpenAIConnectionAction(new FormData())).rejects.toThrow(
+    await expect(actions.saveLlmProviderConnectionAction(new FormData())).rejects.toThrow(
       /openai.*not installed\/active/i,
     );
     // The openai skills-settings wrapper was REMOVED with the connector's
@@ -134,7 +134,7 @@ describe("campaign-action degraded modes (R6)", () => {
     const actions = await import("@/app/campaigns/actions");
     const formData = new FormData();
     formData.set("apiKey", "sk-test");
-    await actions.saveOpenAIConnectionAction(formData);
+    await actions.saveLlmProviderConnectionAction(formData);
     expect(saveConnection).toHaveBeenCalledTimes(1);
     expect(saveConnection.mock.calls[0]?.[0]).toBe(formData);
   });
@@ -149,15 +149,15 @@ describe("campaign-action degraded modes (R6)", () => {
       },
     });
     const actions = await import("@/app/campaigns/actions");
-    await expect(actions.saveOpenAIConnectionAction(new FormData())).rejects.toBe(redirectErr);
+    await expect(actions.saveLlmProviderConnectionAction(new FormData())).rejects.toBe(redirectErr);
   });
 
   it("exports one connection wrapper for the model providers: the OpenAI save", async () => {
     const actions = await import("@/app/campaigns/actions");
     const wrappers = Object.keys(actions).filter((name) => name.endsWith("ConnectionAction"));
     expect(wrappers.sort()).toEqual([
+      "saveLlmProviderConnectionAction",
       "saveNangoConnectionAction",
-      "saveOpenAIConnectionAction",
     ]);
   });
 });
