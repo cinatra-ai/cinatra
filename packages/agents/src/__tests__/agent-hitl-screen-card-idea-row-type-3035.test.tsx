@@ -4,7 +4,7 @@
  *
  * On a conversation host the card wraps its fields in the subordinate scope
  * (`.lifecycle-fields-subordinate`, src/app/globals.css). That scope draws a
- * field's label in the mono, uppercase, letter-spaced treatment, and it leaves
+ * field's label as the small label of the theme, and it leaves
  * alone a label that WRAPS its own control. The idea rows were such labels
  * (the pipeline's own chooser, now retired: the pinned pipeline declares the idea
  * step as a choice that Cinatra draws), and the rule's selector is read from the
@@ -21,7 +21,7 @@ const GLOBAL_STYLESHEET = join(REPO_ROOT, "src", "app", "globals.css");
 
 /**
  * The selector of the subordinate scope's label rule: the one rule in the
- * stylesheet that sets the mono face on a label inside the scope.
+ * stylesheet that gives a label inside the scope the small label of the theme.
  */
 function subordinateLabelSelector(): string {
   const css = readFileSync(GLOBAL_STYLESHEET, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
@@ -33,7 +33,7 @@ function subordinateLabelSelector(): string {
       body !== undefined &&
       selector.includes(".lifecycle-fields-subordinate") &&
       /\blabel\b/.test(selector) &&
-      /font-family:\s*var\(--font-mono\)/.test(body),
+      /text-transform:\s*var\(--retro-label-case, none\)/.test(body),
     )
     .map(([selector]) => selector!.replace(/\s+/g, " ").trim());
   expect(rules, "exactly one subordinate label rule").toHaveLength(1);

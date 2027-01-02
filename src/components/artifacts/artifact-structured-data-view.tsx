@@ -55,7 +55,7 @@ export function ArtifactStructuredDataView({
         >
           {artifact.objectType}
         </span>
-        <span className="font-mono text-badge-2xs tracking-widest text-muted-foreground">
+        <span className="font-mono text-badge-2xs label-tracking-widest text-muted-foreground">
           structured data
         </span>
       </div>

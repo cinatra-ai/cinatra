@@ -300,7 +300,7 @@ describe("cinatra#4265 — the type picker is built from the Command menu primit
   });
 });
 
-describe("cinatra#4265 — the picker's rows at 13px and section labels in 10px mono (§Command menu)", () => {
+describe("cinatra#4265 — the picker's rows at 13px and section labels at 10px (§Command menu)", () => {
   it("Z1: the size tokens read 13px (row title) and 10px (badge-xs) in the stylesheet", () => {
     expect(cssToken("--text-row-title")).toBe("13px");
     expect(cssToken("--badge-text-xs")).toBe("10px");
@@ -317,7 +317,7 @@ describe("cinatra#4265 — the picker's rows at 13px and section labels in 10px 
     }
   });
 
-  it("Z3: the section labels 'Installed types that accept' and 'Suggested' are 10px mono (text-badge-xs), not 9.5px", async () => {
+  it("Z3: the section labels 'Installed types that accept' and 'Suggested' are the small label of the theme at 10px (text-badge-xs), not 9.5px", async () => {
     answer({
       preselect: null,
       suggestions: [{ extension: POST_EXT, label: "Post · Blog Post", confidence: 0.61 }],
@@ -325,7 +325,7 @@ describe("cinatra#4265 — the picker's rows at 13px and section labels in 10px 
     const dialog = await openPicker();
     for (const text of ["Installed types that accept", "Suggested"]) {
       const label = sectionLabel(dialog, text);
-      expect(label.classList.contains("font-mono")).toBe(true);
+      expect(label.classList.contains("label-font")).toBe(true);
       expect(label.classList.contains("text-badge-xs")).toBe(true);
       expect(label.classList.contains("text-badge-2xs")).toBe(false);
     }

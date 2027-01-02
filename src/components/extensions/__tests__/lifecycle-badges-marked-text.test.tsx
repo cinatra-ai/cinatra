@@ -56,8 +56,8 @@ describe("LifecycleBadges draws the lifecycle state as the Extensions marked tex
     const chip = container.querySelector<HTMLElement>('[data-slot="installed-status-indicator"]');
     expect(chip, `${status} draws no Extensions status chip`).not.toBeNull();
     expect(chip!.getAttribute("data-status")).toBe(status);
-    expect(chip!.className).toContain("font-mono");
-    expect(chip!.className).toContain("uppercase");
+    expect(chip!.className).toContain("label-font");
+    expect(chip!.className).toContain("label-case");
     expect(chip!.querySelector("svg")).not.toBeNull();
     const badgeTexts = Array.from(container.querySelectorAll('[data-slot="badge"]')).map((b) => b.textContent);
     expect(badgeTexts).not.toContain(status === "locked" ? "Locked" : "Archived");

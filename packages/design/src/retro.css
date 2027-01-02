@@ -7,7 +7,8 @@
  * Five kinds of rules:
  *
  * The PACK rule sets values on the retro root and draws nothing. It holds
- * custom properties that the theme reads: the radius scale of the retro pack.
+ * custom properties that the theme reads: the radius scale and the small label
+ * of the retro pack.
  * The structure of the pack (the etched divider, the banded table, the
  * kicker) is a key of the token source (`--divider-style`, `--table-band`,
  * `--kicker-display`, cinatra#5875) that a style query reads.
@@ -61,6 +62,11 @@
      theme gives the stock shadcn scale. */
   [data-theme="retro"] {
     --retro-radius-scale: 1;
+    /* The small label of the retro pack: mono, capitals, and the weight and
+       the tracking that its class names. */
+    --retro-label-scale: 1;
+    --retro-label-case: uppercase;
+    --retro-label-font: var(--font-mono);
     /* The 56px rail of the folded sidebar. */
     --app-sidebar-width-icon: 3.5rem;
     --prompt-field-pad-y: 12px;
@@ -3346,4 +3352,46 @@
 [data-theme="retro"] [data-conformance-id="schedule-proposal-floor"] > button > svg {
   width: 0.875rem;
   height: 0.875rem;
+}
+
+/* The fields of a lifecycle card in a conversation: the region
+   `.lifecycle-fields-subordinate` of the host stylesheet (cinatra#7115). The
+   retro drawing gives each field there no box: a dashed baseline on a
+   transparent ground. The default pack draws the standard filled field.
+
+   The input group is treated as the field, not its child: the wrapper owns the
+   box, the ground and the focus ring. So each control arm leaves out the
+   control that a group holds; otherwise the group and its control would each
+   draw a baseline. A checkbox, a radio, a range, a file picker and a button are
+   no places to type and keep their own look. */
+[data-theme="retro"] .lifecycle-fields-subordinate textarea:not([data-slot="input-group-control"]),
+[data-theme="retro"] .lifecycle-fields-subordinate select:not([data-slot="input-group-control"]),
+[data-theme="retro"] .lifecycle-fields-subordinate [contenteditable="true"],
+[data-theme="retro"] .lifecycle-fields-subordinate [data-slot="select-trigger"],
+[data-theme="retro"] .lifecycle-fields-subordinate [data-slot="input-group"],
+[data-theme="retro"] .lifecycle-fields-subordinate input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="submit"]):not([type="button"]):not([data-slot="input-group-control"]) {
+  border: 0;
+  border-bottom: 1px dashed var(--line);
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  padding-left: 0;
+  padding-right: 0;
+}
+/* The focus stays visible without a ring: the baseline turns solid. */
+[data-theme="retro"] .lifecycle-fields-subordinate textarea:not([data-slot="input-group-control"]):focus-visible,
+[data-theme="retro"] .lifecycle-fields-subordinate select:not([data-slot="input-group-control"]):focus-visible,
+[data-theme="retro"] .lifecycle-fields-subordinate [contenteditable="true"]:focus-visible,
+[data-theme="retro"] .lifecycle-fields-subordinate [data-slot="select-trigger"]:focus-visible,
+[data-theme="retro"] .lifecycle-fields-subordinate [data-slot="input-group"]:focus-within,
+[data-theme="retro"] .lifecycle-fields-subordinate input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="submit"]):not([type="button"]):not([data-slot="input-group-control"]):focus-visible {
+  outline: none;
+  box-shadow: none;
+  border-bottom-style: solid;
+}
+/* A disabled field keeps the baseline and takes no filled ground. */
+[data-theme="retro"] .lifecycle-fields-subordinate textarea:not([data-slot="input-group-control"]):disabled,
+[data-theme="retro"] .lifecycle-fields-subordinate select:not([data-slot="input-group-control"]):disabled,
+[data-theme="retro"] .lifecycle-fields-subordinate input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="submit"]):not([type="button"]):not([data-slot="input-group-control"]):disabled {
+  background: transparent;
 }

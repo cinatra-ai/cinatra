@@ -93,7 +93,7 @@ export function PageHeader({
       <div className="flex items-start justify-between gap-4">
         <div>
           {label && (
-            <p className="font-mono text-xs uppercase tracking-page-label text-muted-foreground">
+            <p className="label-font label-weight-400 text-xs label-case tracking-page-label text-muted-foreground">
               {label}
             </p>
           )}

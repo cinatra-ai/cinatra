@@ -281,7 +281,7 @@ export function LibraryUploadButton() {
       data-conformance-id="artifacts-upload-affordance"
       data-action="upload-file -> typed"
     >
-      <span className="font-mono text-badge-xs tracking-wide text-muted-foreground">
+      <span className="font-mono text-badge-xs label-tracking-wide text-muted-foreground">
         or drop a file
       </span>
       <Button
@@ -654,8 +654,8 @@ function TypePickerPanel() {
             onConfirm={(extension) => void confirm(extension)}
           />
 
-          {/* Section labels in 10px mono (§Command menu). */}
-          <div className="mb-2 font-mono text-badge-xs uppercase tracking-kicker-wide text-muted-foreground">
+          {/* Section labels in 10px (§Command menu). */}
+          <div className="mb-2 label-font label-weight-400 text-badge-xs label-case tracking-kicker-wide text-muted-foreground">
             Installed types that accept {mimeShortLabel(mime)}
           </div>
           {error ? (
@@ -793,8 +793,8 @@ function SuggestedMeaningChips({
   if (suggestions.length === 0) return null;
   return (
     <>
-      {/* Section labels in 10px mono (§Command menu). */}
-      <div className="mb-2 font-mono text-badge-xs uppercase tracking-kicker-wide text-muted-foreground">
+      {/* Section labels in 10px (§Command menu). */}
+      <div className="mb-2 label-font label-weight-400 text-badge-xs label-case tracking-kicker-wide text-muted-foreground">
         Suggested
       </div>
       <div className="mb-3.5 flex flex-wrap gap-2">
@@ -971,7 +971,7 @@ function MarketplaceTabPanel() {
         >
           Marketplace
         </Button>
-        <span className="ml-auto font-mono text-badge-2xs uppercase tracking-kicker-wide text-muted-foreground">
+        <span className="ml-auto label-font label-weight-400 text-badge-2xs label-case tracking-kicker-wide text-muted-foreground">
           kind: artifact
         </span>
       </div>

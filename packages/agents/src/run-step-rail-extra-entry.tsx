@@ -455,13 +455,13 @@ export function RailExtraEntry({
       {/* Review I.3 draws one text run, including its lowercase settlement. */}
       {isGate && isResolved ? settledGateTitle : entry.label}
       {isVerification ? (
-        <span className="ms-1.5 text-badge-2xs uppercase tracking-widest text-muted-foreground">
+        <span className="ms-1.5 text-badge-2xs label-case label-tracking-widest text-muted-foreground">
           {entry.verification?.outcome ?? "verified"}
         </span>
       ) : null}
       {isLifecycle ? (
         <>
-          <span className="ms-1.5 text-badge-2xs uppercase tracking-widest text-muted-foreground">
+          <span className="ms-1.5 text-badge-2xs label-case label-tracking-widest text-muted-foreground">
             {entry.lifecycleDecision?.decidedBy ?? lifecycleOutcome ?? "policy"}
           </span>
           {/* The REASON is the point of the entry: a user must be able to

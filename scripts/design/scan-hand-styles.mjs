@@ -32,7 +32,8 @@
 //     attribute of an svg text, when its value holds a digit or is a keyword of
 //     CSS; of a condition, both sides count:
 //       size     `text-[11px]`, `fontSize`
-//       letters  `uppercase`, `tracking-[0.12em]`, `letterSpacing`,
+//       letters  `uppercase`, `tracking-[0.12em]`, the wide steps of Tailwind
+//                (`tracking-wide`, `-wider`, `-widest`), `letterSpacing`,
 //                `textTransform`
 //       corner   `rounded-[10px]`, `borderRadius`
 //       shadow   `shadow-[...]`, `boxShadow`
@@ -169,7 +170,7 @@ const cssName = (name) => name.replace(/^["']|["']$/g, "").replace(/[A-Z]/g, (si
 /** The kind of one class token, or null. */
 export function kindOfClass(token) {
   const name = bareClass(token);
-  if (name === "uppercase") return "letters";
+  if (/^(?:uppercase|tracking-wid(?:e|er|est))$/.test(name)) return "letters";
   const property = /^\[([a-z-]+):(.*)\]$/.exec(name);
   if (property) return byHand(property[2]) ? (STYLE_KINDS[property[1]] ?? null) : null;
   const size = bracketSize(name);
@@ -486,7 +487,7 @@ export function compareWithBaseline(inv, baseline) {
 
 const HINT = {
   size: "take a size of the scale (text-xs, text-sm, text-base)",
-  letters: "write the words as they are read; the theme decides on capitals and spacing",
+  letters: "write the words as they are read; the theme decides on capitals and spacing (the label utilities of theme.css)",
   corner: "take a corner of the theme (rounded-md, rounded-lg, rounded-2xl)",
   shadow: "take a shadow of the theme (shadow-xs, shadow-sm)",
   frame: "take the stock Card, Item, Alert or Empty",

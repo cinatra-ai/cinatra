@@ -111,7 +111,7 @@ function InstallBatchCard({ batch }: { batch: InstallBatch }) {
             </code>
             <span className="text-xs text-muted-foreground">v{row.version}</span>
             {row.isRoot && (
-              <span className="text-badge-xs uppercase tracking-kicker-wide text-muted-foreground">
+              <span className="label-weight-400 text-badge-xs label-case tracking-kicker-wide text-muted-foreground">
                 root
               </span>
             )}

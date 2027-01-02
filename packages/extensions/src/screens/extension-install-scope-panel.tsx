@@ -321,7 +321,7 @@ export function ExtensionInstallScopePanel({
         id={labelId}
         ref={headingRef}
         tabIndex={-1}
-        className="flex-none font-mono text-badge-xs font-bold tracking-wider uppercase text-muted-foreground outline-none"
+        className="flex-none label-font text-badge-xs label-weight-700 label-tracking-wider label-case text-muted-foreground outline-none"
       >
         {ready ? (
           <Label htmlFor={pickerId} className="cursor-default text-inherit">

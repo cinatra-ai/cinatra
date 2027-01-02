@@ -230,11 +230,13 @@ test("§II/§V — pill geometry, the check glyph, the connector, and the halvin
     expect(p.gap).toBe("8px");
     // 12 — 1px border.
     expect(p.borderWidth).toBe("1px");
-    // 13 — 12px sans, weight 600, uppercase, tracking 0.025em, nowrap.
+    // 13 — 12px sans, weight 500, as it is written, no tracking, nowrap: the
+    //      small label of the default theme (cinatra#7115).
     expect(p.fontSize).toBe("12px");
-    expect(p.fontWeight).toBe("600");
-    expect(p.textTransform).toBe("uppercase");
-    expect(Number.parseFloat(p.letterSpacing)).toBeCloseTo(12 * 0.025, 1);
+    expect(p.fontWeight).toBe("500");
+    expect(p.textTransform).toBe("none");
+    // Chrome gives a tracking of zero as `normal`.
+    expect(["normal", "0px"]).toContain(p.letterSpacing);
     expect(p.whiteSpace).toBe("nowrap");
     // 14 — a pill NEVER shrinks.
     expect(p.flexShrink).toBe("0");

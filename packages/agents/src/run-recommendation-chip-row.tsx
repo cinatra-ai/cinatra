@@ -554,7 +554,7 @@ function SettledChip({ skillId, name, mark }: RunRecommendationDecidedSkill): Re
           `resolveDecidedSkillNames`. The id stays machine-readable on
           `data-skill-id` where the conformance walk reads it. */}
       <span className="font-medium">{name}</span>
-      <span className="inline-flex items-center gap-1 font-mono text-badge-2xs uppercase tracking-kicker text-muted-foreground">
+      <span className="inline-flex items-center gap-1 label-font label-weight-400 text-badge-2xs label-case tracking-kicker text-muted-foreground">
         <MarkIcon mark={mark} />
         {MARK_LABEL[mark]}
       </span>

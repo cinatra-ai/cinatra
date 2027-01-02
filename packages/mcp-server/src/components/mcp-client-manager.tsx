@@ -229,7 +229,7 @@ function McpTestModal(props: { modal: McpTestModal; onClose: () => void }) {
           <div className="grid gap-6 lg:grid-cols-2">
             <div>
               <div className="mb-2 flex items-center gap-1.5">
-                <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Request</p>
+                <p className="text-xs label-weight-600 label-case label-tracking-wider text-muted-foreground">Request</p>
                 <CopyButton text={JSON.stringify(modal.request, null, 2)} />
               </div>
               <pre className="overflow-x-auto rounded-control border border-line bg-surface-muted p-4 text-xs leading-relaxed text-foreground">
@@ -238,7 +238,7 @@ function McpTestModal(props: { modal: McpTestModal; onClose: () => void }) {
             </div>
             <div>
               <div className="mb-2 flex items-center gap-1.5">
-                <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Response</p>
+                <p className="text-xs label-weight-600 label-case label-tracking-wider text-muted-foreground">Response</p>
                 <CopyButton text={JSON.stringify(modal.response, null, 2)} />
               </div>
               <pre className="overflow-x-auto rounded-control border border-line bg-surface-muted p-4 text-xs leading-relaxed text-foreground">

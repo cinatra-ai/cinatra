@@ -3,22 +3,24 @@ import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "./lib/utils";
 
 /**
- * Kicker — the canonical uppercase mono kicker label.
+ * Kicker: the canonical small label.
  *
  * The small contextual label that sits above a section title (and, in the
- * design spec, above sidebar groups, table headers, and card toplines):
- * JetBrains Mono, uppercase, muted, wide-tracked. Sizes and tracking come
- * from the `@cinatra-ai/design` type-scale tokens, so the treatment flexes
- * through named lanes instead of one hardcoded value — the rigidity that
+ * design spec, above sidebar groups, table headers, and card toplines).
+ * The theme decides on its look (`label-*` in the theme's style sheet):
+ * sans, weight 500, muted, as it is written and with no tracking in the
+ * default theme; mono, weight 600, capitals and wide tracking in the retro
+ * pack. Sizes and tracking come from the type-scale tokens, so the treatment
+ * flexes through named lanes instead of one hardcoded value, the rigidity that
  * made authors bypass the old `.section-kicker` utility class.
  *
- * Tracking lanes (design tokens):
+ * Tracking lanes of the retro pack (design tokens):
  *  - "kicker" (default) — 0.18em; the standard section/sidebar label.
  *  - "wide" — 0.2em; roomier labels (settings groups, empty-state tags).
  *  - "label" — 0.3em; the PageHeader-style page context label.
  */
 export const kickerVariants = cva(
-  "block font-mono font-semibold uppercase text-muted-foreground",
+  "block label-font label-weight-600 label-case text-muted-foreground",
   {
     variants: {
       size: {
@@ -85,7 +87,7 @@ export const sectionTitleVariants = cva(
 
 export interface SectionHeaderProps
   extends VariantProps<typeof sectionTitleVariants> {
-  /** Uppercase mono kicker label rendered above the title. */
+  /** Small label rendered above the title. */
   kicker?: ReactNode;
   /** Kicker size lane (see {@link kickerVariants}). */
   kickerSize?: VariantProps<typeof kickerVariants>["size"];
@@ -101,9 +103,8 @@ export interface SectionHeaderProps
 }
 
 /**
- * SectionHeader — the canonical section-header + uppercase-mono-kicker
- * pattern: kicker label, semibold title, optional description and
- * right-side actions.
+ * SectionHeader: the canonical section-header pattern: small label (kicker),
+ * semibold title, optional description and right-side actions.
  *
  * Replaces the hand-rolled `h1/h2 + font-mono uppercase` clusters (and
  * supersedes the rigid `.section-kicker` utility class, which remains only

@@ -142,7 +142,7 @@ export function ChatViewPanel() {
     <div ref={panelRef} className="absolute inset-y-0 left-0 z-20 flex w-80 flex-col border-r border-border bg-card shadow-md">
       {/* Header row with label + close */}
       <div className="flex shrink-0 items-center justify-between px-3 pb-1 pt-2">
-        <span className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+        <span className="text-xs font-medium label-case label-tracking-wide text-muted-foreground">
           {activePanel === "threads" ? "Threads" : "Teams"}
         </span>
         <Button

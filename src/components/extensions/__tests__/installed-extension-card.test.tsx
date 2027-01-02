@@ -412,9 +412,9 @@ describe("InstalledStatusIndicator — §VI lifecycle glyphs (cinatra#1570)", ()
   it("every status keeps the canonical badge kicker treatment (named tokens only)", () => {
     for (const status of ["active", "locked", "archived"] as const) {
       const html = render(status);
-      expect(html).toContain("font-mono");
+      expect(html).toContain("label-font");
       expect(html).toContain("text-badge-2xs");
-      expect(html).toContain("uppercase");
+      expect(html).toContain("label-case");
     }
   });
 });
@@ -428,8 +428,10 @@ describe("UpdateAvailableChip (§III blue action-accent chip)", () => {
     // Blue action accent = --info token, NOT the green success used by Active.
     expect(html).toContain("text-info");
     expect(html).not.toContain("text-success");
-    // Reuses the canonical badge kicker (named tokens, no arbitrary utilities).
-    expect(html).toContain("text-badge-2xs");
+    // The label beside it on the card (`Active`) has the same classes.
+    const label = (markup: string) => markup.match(/text-badge-2xs|label-[a-z0-9-]+|font-mono|uppercase/g);
+    expect(label(html)).toEqual(["label-font", "text-badge-2xs", "label-weight-700", "label-case"]);
+    expect(label(html)).toEqual(label(renderToStaticMarkup(<InstalledStatusIndicator status="active" />)));
   });
 });
 

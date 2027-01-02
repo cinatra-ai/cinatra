@@ -116,7 +116,7 @@ export default async function UserProfilePage({ params }: Props) {
 
         {sharedThreads.length > 0 && (
           <div className="soft-panel flex flex-col gap-3 p-6">
-            <h2 className="text-sm font-medium text-muted-foreground uppercase tracking-wide">Recent Conversations</h2>
+            <h2 className="text-sm font-medium text-muted-foreground label-case label-tracking-wide">Recent Conversations</h2>
             <ul className="flex flex-col gap-2">
               {sharedThreads.map((t) => (
                 <li key={t.id as string}>

@@ -81,6 +81,7 @@ import { approveReviewTask } from "../hitl-actions";
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
 const GLOBAL_STYLESHEET = join(REPO_ROOT, "src", "app", "globals.css");
+const RETRO_STYLESHEET = join(REPO_ROOT, "packages", "design", "src", "retro.css");
 
 const RUN_ID = "run-2930";
 const FIELDS_REGION = '[data-conformance-id="hitl-screen-fields"]';
@@ -311,7 +312,8 @@ describe("§I — with no chat box to be subordinate to, the field takes the pri
 // stylesheet rather than assumed.
 
 describe("§I — the subordinate scope declares the drawing's own treatment", () => {
-  const stylesheet = () => readFileSync(GLOBAL_STYLESHEET, "utf8");
+  // The dashed baseline is the look of the retro pack (cinatra#7115).
+  const stylesheet = () => readFileSync(RETRO_STYLESHEET, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
 
   function scopeBlocks(): string {
     const css = stylesheet();
@@ -335,10 +337,29 @@ describe("§I — the subordinate scope declares the drawing's own treatment", (
     expect(scopeBlocks()).toMatch(/border-bottom:\s*1px dashed var\(--line\)/);
   });
 
-  it("draws the label in the mono treatment", () => {
-    const blocks = scopeBlocks();
-    expect(blocks).toMatch(/font-family:\s*var\(--font-mono\)/);
-    expect(blocks).toMatch(/text-transform:\s*uppercase/);
+  it("gives no text field a look of its own outside the retro pack", () => {
+    // The default theme draws the standard filled field with the standard
+    // focus, so no rule of the host stylesheet draws on a field in the region.
+    document.body.innerHTML = `<div class="lifecycle-fields-subordinate">
+      <input type="text" /><input type="text" disabled /><textarea></textarea><select></select>
+      <div contenteditable="true"></div><button data-slot="select-trigger"></button>
+      <div data-slot="input-group"><input data-slot="input-group-control" /></div></div>`;
+    const fields = [...document.querySelectorAll(".lifecycle-fields-subordinate *")];
+    const css = readFileSync(GLOBAL_STYLESHEET, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+    const drawn = [...css.matchAll(/([^{}]*\.lifecycle-fields-subordinate[^{}]*)\{([^{}]*)\}/g)]
+      .filter(([, , body]) => /(?:^|[;\s])(?:border|background|box-shadow|outline)/.test(body!))
+      .map(([, selector]) => selector!.trim().replace(/:focus-(?:visible|within)/g, ""))
+      .filter((selector) => fields.some((field) => field.matches(selector)));
+    document.body.innerHTML = "";
+    expect(drawn).toEqual([]);
+  });
+
+  it("draws the label as the small label of the theme", () => {
+    const label = readFileSync(GLOBAL_STYLESHEET, "utf8")
+      .split("}")
+      .find((block) => /\.lifecycle-fields-subordinate\s+label/.test(block));
+    expect(label).toMatch(/font-family:\s*var\(--retro-label-font, var\(--font-sans\)\)/);
+    expect(label).toMatch(/text-transform:\s*var\(--retro-label-case, none\)/);
   });
 
   it("and that rule REACHES the label the renderer actually drew", async () => {

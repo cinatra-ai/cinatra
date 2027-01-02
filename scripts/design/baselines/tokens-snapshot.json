@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-30T22:13:34.090Z",
+  "generatedAt": "2027-01-02T09:16:05.443Z",
   "source": [
     "packages/design/src/tokens.css",
     "packages/design/src/theme.css"
@@ -528,7 +528,7 @@
       "--text-rating-average--line-height": "1",
       "--text-badge-xs": "var(--badge-text-xs)",
       "--text-badge-2xs": "var(--badge-text-2xs)",
-      "--text-badge-2xs--letter-spacing": "var(--badge-tracking)",
+      "--text-badge-2xs--letter-spacing": "calc(var(--badge-tracking) * var(--retro-label-scale, 0))",
       "--text-scope-caption": "14px",
       "--text-scope-caption--line-height": "1.5",
       "--text-scope-empty-title": "14px",
@@ -547,12 +547,12 @@
       "--text-message": "15px",
       "--text-micro": "11px",
       "--text-code-inline": "0.85em",
-      "--tracking-badge": "var(--badge-tracking)",
+      "--tracking-badge": "calc(var(--badge-tracking) * var(--retro-label-scale, 0))",
       "--tracking-title-tight": "var(--title-tracking-tight)",
-      "--tracking-kicker": "var(--kicker-tracking)",
-      "--tracking-kicker-wide": "var(--kicker-tracking-wide)",
-      "--tracking-page-label": "var(--page-label-tracking)",
-      "--tracking-picker-prefix": "var(--picker-prefix-tracking)",
+      "--tracking-kicker": "calc(var(--kicker-tracking) * var(--retro-label-scale, 0))",
+      "--tracking-kicker-wide": "calc(var(--kicker-tracking-wide) * var(--retro-label-scale, 0))",
+      "--tracking-page-label": "calc(var(--page-label-tracking) * var(--retro-label-scale, 0))",
+      "--tracking-picker-prefix": "calc(var(--picker-prefix-tracking) * var(--retro-label-scale, 0))",
       "--text-sm": "0.875rem",
       "--text-base": "1rem",
       "--color-chart-1": "var(--chart-1)",
