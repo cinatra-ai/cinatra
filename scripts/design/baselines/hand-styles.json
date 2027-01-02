@@ -7,7 +7,7 @@
     "shadow": 9,
     "frame": 231,
     "round": 33,
-    "restyle": 579
+    "restyle": 578
   },
   "files": {
     "packages/agents/src/a2ui-surface-renderer.tsx": {
@@ -852,8 +852,7 @@
     "src/components/scope-assignment/scope-assignment-page.tsx": {
       "letters": 2,
       "corner": 1,
-      "frame": 1,
-      "restyle": 1
+      "frame": 1
     },
     "src/components/scope-assignment/scope-assignment-skills.tsx": {
       "restyle": 2

@@ -11,6 +11,7 @@
 import type { ReactNode } from "react";
 import Link from "next/link";
 import { ExternalLink, RefreshCw, Store, TriangleAlert, Trash2 } from "lucide-react";
+import { PageHeaderRule } from "@/components/page-header-rule";
 import { Button } from "@/components/ui/button";
 import { ACCENT_PALETTE, deriveExtensionAccent } from "@/lib/extension-accent";
 import {
@@ -198,11 +199,10 @@ export function ExtensionSettingsView({
           </div>
         </div>
 
-        {/* Double-etched header rule. */}
-        <div className="my-5 h-[5px] border-y border-line-strong" />
+        <PageHeaderRule className="mt-5 mb-4.5" />
 
         {/* Permissions */}
-        <section data-slot="settings-permissions" className="border-b border-line py-5.5">
+        <section data-slot="settings-permissions" className="border-b border-line pt-6 pb-5.5">
           <h2 className="mb-3.5 text-lg font-bold text-foreground">Permissions</h2>
           {permissions}
         </section>

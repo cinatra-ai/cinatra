@@ -233,7 +233,9 @@ export default defineConfig({
         __dirname,
         "../../src/components/extension-kind-emblem.tsx",
       ),
+      "@/components/page-header-rule": path.join(__dirname, "../../src/components/page-header-rule.tsx"),
       "@/components/ui/button": path.join(__dirname, "../../src/components/ui/button.tsx"),
+      "@/components/ui/separator": path.join(__dirname, "../../src/components/ui/separator.tsx"),
       "@/lib/extension-accent": path.join(__dirname, "../../src/lib/extension-accent.ts"),
       "@/lib/extension-compat-badge": path.join(__dirname, "../../src/lib/extension-compat-badge.ts"),
       // The card description plain-text projection (cinatra#3570) — a pure
