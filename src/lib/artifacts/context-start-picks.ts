@@ -97,7 +97,7 @@ export async function checkStartPicks(input: {
       if (!found) {
         return refused(
           `Item ${artifactId} cannot be used for the slot ${JSON.stringify(slotId)}: ` +
-            "the person or the run may not read it, or the slot does not take it.",
+            "the person or the run may not read it, the slot does not take it, or it belongs to a project this run is not in.",
         );
       }
       const { representationRevisionId, semanticAssertionId } = found;

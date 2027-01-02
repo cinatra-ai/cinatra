@@ -268,8 +268,9 @@ function inheritRecordedAnswer(
  * The selection mode this run actually runs the slot in.
  *
  * `autonomous` for a repair inheriting its producing run's answered screen —
- * the child flow's own no-person branch — and the slot's own declared mode for
- * every other run. Both context routes derive it through THIS function from
+ * the child flow's own no-person branch. Otherwise `interactive` for a slot with
+ * items chosen at the start of the run (cinatra#7756), and the slot's own declared
+ * mode for every other slot. Both context routes derive it through THIS function from
  * server-read facts, never from the request body, so the resolve response and
  * the finalize check can never disagree about which road the flow took.
  */

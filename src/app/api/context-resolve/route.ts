@@ -156,9 +156,10 @@ export async function POST(req: Request): Promise<Response> {
     // to this slot the leaf can prove, the slot runs in the flow's own
     // no-person mode with THAT answer as the selection, so nothing human
     // stands between the press and the work. Every other run — and every
-    // repair whose producing run's answer the audit cannot prove complete —
-    // keeps the slot exactly as the slot declares it. The leaf says which
-    // answers it can prove (today: the empty one only).
+    // repair whose producing run's answer cannot be proven complete — keeps the
+    // slot as the slot declares it, except that a slot with items chosen at the
+    // start of the run shows its card (cinatra#7756). The leaf says which
+    // answers it can prove.
     const inherited = resolveInheritedContextSelection({
       run: ctx.run,
       slotId: parsed.data.slotId,

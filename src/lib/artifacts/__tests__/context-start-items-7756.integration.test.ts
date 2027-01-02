@@ -6,7 +6,8 @@
  * resolve route goes over the edges and the message of the flow runtime's own
  * context template into core's step, which makes the values of the card. An
  * untouched Continue sends those values through the product's own envelope to
- * the finalize route, and the run's items are read back. Substituted: the user
+ * the finalize route, and the run's items are read back. A repair run is made by
+ * the product's own dispatch of a stored repair. Substituted: the user
  * directory (who is a member, in which teams, with which projects), the probe of
  * the flow runtime, the job queue, the event stream that carries the card, and
  * the secret between the flow runtime and the route.
@@ -254,6 +255,33 @@ async function itemsAfterContinue(runId: string, slotId: string, shown: Card, ti
   return listPickedContextItems({ orgId: ORG, runId }).map((picked) => picked.artifactId);
 }
 
+/** The run that the product's dispatch makes for a repair of this run. */
+async function repairOf(runId: string): Promise<string> {
+  const id = `repair-${randomUUID()}`;
+  await admin.query(
+    `INSERT INTO ${S}."lifecycle_repair"
+       (id, lineage_id, gate_id, org_id, producer_run_id, base_artifact_id, base_representation_revision_id,
+        expected_base_revision_id, findings, continuation_mode, attempt, route, status, idempotency_key)
+     VALUES ($1,$1,$1,$2,$3,$1,$1,$1,'[]'::jsonb,'async_effects_gated',1,'producer_repair','requested',$1)`,
+    [id, ORG, runId],
+  );
+  const { dispatchPendingProducerRepairs, repairRunId } = await import(
+    "../../../../packages/agents/src/lifecycle-repair-dispatch-store"
+  );
+  expect(await dispatchPendingProducerRepairs()).toMatchObject({ dispatched: 1, failed: 0, escalated: 0 });
+  return repairRunId(id);
+}
+
+/** An item that the slot does not offer without a choice, chosen and confirmed; then what a repair of that run takes. */
+async function repairAfterChoosing(slotId: string, items: string[]) {
+  const planned = idsOf(((await step("resolve", (await start([])).runId!, slotId)) as { plannedRefs: Refs }).plannedRefs);
+  const chosen = items.find((id) => !planned.includes(id))!;
+  const runId = (await start([{ slotId, artifactId: chosen }])).runId!;
+  expect(await itemsAfterContinue(runId, slotId, await card(runId, slotId))).toEqual([chosen]);
+  const resolved = (await step("resolve", await repairOf(runId), slotId)) as Resolved & { plannedRefs: Refs };
+  return { chosen, takes: idsOf(resolved.plannedRefs), mode: resolved.selectionMode };
+}
+
 const idsOf = (refs: Refs) => refs.map((ref) => ref.artifactId);
 const ticked = (shown: Card) => idsOf(shown.values.selectedRefs);
 const runs = async () => Number((await admin.query(`SELECT count(*) FROM ${S}."agent_runs"`)).rows[0].count);
@@ -450,6 +478,20 @@ describeDb("items chosen for an agent when it is started (cinatra#7756)", () => 
     await expectRefused(await start([{ slotId: "ideas", artifactId: outside }]), `Item ${outside} cannot be used`, await runs());
     const started = await start([{ slotId: "ideas", artifactId: inside }]);
     expect(ticked(await card(started.runId!, "ideas"))).toEqual([inside]);
+  });
+
+  it("gives a repair the item chosen at the start, in a slot for one item", async () => {
+    await admin.query(`UPDATE ${S}."objects" SET deleted_at = now() WHERE type = $1`, [`${VOICE}:text`]);
+    const voices = [await item(VOICE, { level: "organization", id: ORG }), await item(VOICE, { level: "organization", id: ORG })];
+    const { chosen, takes, mode } = await repairAfterChoosing("brandVoice", voices);
+    expect(takes, "the repair takes the chosen item").toEqual([chosen]);
+    expect(mode, "without asking again").toBe("autonomous");
+  });
+
+  it("gives a repair the item chosen at the start, in a slot whose maximum would leave it out", async () => {
+    const { chosen, takes, mode } = await repairAfterChoosing("ideas", await threeIdeas());
+    expect(takes, "the repair takes the chosen item").toEqual([chosen]);
+    expect(mode, "without asking again").toBe("autonomous");
   });
 
   it("takes for a personal, a team and an organization agent what its run may read, and refuses the rest", async () => {
