@@ -54,7 +54,7 @@ describe("selections → cron", () => {
       buildCron(
         cfg({ frequency: "monthly", monthlyMode: "weekday", nthWeek: 2, monthlyWeekday: 3 }),
       ),
-    ).toBe("0 9 8-14 * 3");
+    ).toBe("0 9 * * 3#2");
   });
 
   it("quarterly anchors to the start or the end months", () => {

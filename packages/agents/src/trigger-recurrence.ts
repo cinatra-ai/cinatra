@@ -103,10 +103,11 @@ export function buildCron(c: RecurringConfig): string {
   const m = c.minute;
   const h = c.hour;
 
+  // `d#n` is the nth weekday d of a month to both cron readers, the queue's and
+  // the server's (cinatra#7453). A day range beside a weekday is not that: cron
+  // then takes a day when EITHER of the two fields fits.
   function nthWeekdayCron(months: string): string {
-    const start = (c.nthWeek - 1) * 7 + 1;
-    const end = c.nthWeek * 7;
-    return `${m} ${h} ${start}-${end} ${months} ${c.monthlyWeekday}`;
+    return `${m} ${h} * ${months} ${c.monthlyWeekday}#${c.nthWeek}`;
   }
   function dateCron(months: string): string {
     return `${m} ${h} ${c.dayOfMonth} ${months} *`;
@@ -183,32 +184,35 @@ export function parseCronToRecurring(cron: string): Partial<RecurringConfig> | n
   const minute = parseInt(minStr, 10);
   const hour = parseInt(hrStr, 10);
   if (isNaN(minute) || isNaN(hour)) return null;
+  const singleMonth = /^\d+$/.test(monthStr) ? parseInt(monthStr, 10) : NaN;
 
-  const rangeMatch = /^(\d+)-(\d+)$/.exec(domStr);
-  const nthWeekFromRange = (start: number): 1 | 2 | 3 | 4 =>
-    Math.min(4, Math.ceil(start / 7)) as 1 | 2 | 3 | 4;
-
-  // Quarterly Nth-weekday: "1-7 1,4,7,10 1"
-  if (rangeMatch && (monthStr === Q_START_MONTHS || monthStr === Q_END_MONTHS)) {
-    // A day-of-week of `*` names no weekday, so the day range is the only day
-    // this cron names: both of its ends are held to 1-31, as a date cron's are
-    // (cinatra#4407). `0 9 32-40 1,4,7,10 *` and `0 9 0-5 1,4,7,10 *` are not
-    // read back; `0 9 1-7 1,4,7,10 *` keeps its reading. With a day-of-week
-    // (`0 9 32-40 1,4,7,10 1`) the day range is not checked.
-    if (dowStr === "*" && dateCronDay(domStr) === null) return null;
-    const nthWeek = nthWeekFromRange(parseInt(rangeMatch[1], 10));
-    return {
-      frequency: "quarterly",
-      quarterAnchor: monthStr === Q_END_MONTHS ? "end" : "start",
-      monthlyMode: "weekday",
-      nthWeek,
-      monthlyWeekday: parseInt(dowStr, 10) || 0,
+  // THE NTH WEEKDAY, "* 2#2": read only as `buildCron` writes it, a `*` day of
+  // month beside one `d#n` (cinatra#7453). The months say which choice it is.
+  // Every other `#` text is no choice of the card.
+  if (dowStr.includes("#")) {
+    const nth = /^([0-6])#([1-4])$/.exec(dowStr);
+    if (!nth || domStr !== "*") return null;
+    const rows = {
+      monthlyMode: "weekday" as const,
+      nthWeek: Number(nth[2]) as RecurringConfig["nthWeek"],
+      monthlyWeekday: Number(nth[1]),
       hour,
       minute,
       weekdays: [],
       dayOfMonth: 1,
     };
+    if (monthStr === "*") return { frequency: "monthly", interval: 1, ...rows };
+    if (monthStr === Q_START_MONTHS || monthStr === Q_END_MONTHS) {
+      const quarterAnchor = monthStr === Q_END_MONTHS ? "end" : "start";
+      return { frequency: "quarterly", quarterAnchor, ...rows };
+    }
+    if (!(singleMonth >= 1 && singleMonth <= 12)) return null;
+    return { frequency: "yearly", yearlyMonth: singleMonth, ...rows };
   }
+  // A day range beside a weekday means either of the two in cron, so it is no
+  // nth weekday and no other choice of the card: it is not read back.
+  if (dowStr !== "*" && /^\d+-\d+$/.test(domStr)) return null;
+
   // Quarterly date: "1 1,4,7,10 *"
   if (
     domStr !== "*" &&
@@ -227,22 +231,6 @@ export function parseCronToRecurring(cron: string): Partial<RecurringConfig> | n
       weekdays: [],
     };
   }
-  // Yearly Nth-weekday: "1-7 6 0"
-  const singleMonth = /^\d+$/.test(monthStr) ? parseInt(monthStr, 10) : NaN;
-  if (rangeMatch && !isNaN(singleMonth) && dowStr !== "*") {
-    const nthWeek = nthWeekFromRange(parseInt(rangeMatch[1], 10));
-    return {
-      frequency: "yearly",
-      yearlyMonth: singleMonth,
-      monthlyMode: "weekday",
-      nthWeek,
-      monthlyWeekday: parseInt(dowStr, 10) || 0,
-      hour,
-      minute,
-      weekdays: [],
-      dayOfMonth: 1,
-    };
-  }
   // Yearly date: "25 12 *"
   if (domStr !== "*" && !isNaN(singleMonth) && dowStr === "*") {
     const dayOfMonth = dateCronDay(domStr);
@@ -255,20 +243,6 @@ export function parseCronToRecurring(cron: string): Partial<RecurringConfig> | n
       hour,
       minute,
       weekdays: [],
-    };
-  }
-  // Monthly Nth-weekday: "1-7 * 0"
-  if (rangeMatch && monthStr === "*" && dowStr !== "*") {
-    const nthWeek = nthWeekFromRange(parseInt(rangeMatch[1], 10));
-    return {
-      frequency: "monthly",
-      monthlyMode: "weekday",
-      nthWeek,
-      monthlyWeekday: parseInt(dowStr, 10) || 0,
-      hour,
-      minute,
-      weekdays: [],
-      dayOfMonth: 1,
     };
   }
   // Monthly date: "3 * *" or "3 */2 *"
