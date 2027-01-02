@@ -95,6 +95,7 @@ const NODE = "flow-step-node-1";
 const RUN = {
   id: "run-1",
   orgId: "org-1",
+  oboCeiling: [{ tier: "organization", id: "org-1" }],
   runBy: "user-1",
   templateId: "tpl-1",
   packageVersion: "1.0.0",

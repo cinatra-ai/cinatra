@@ -185,7 +185,7 @@ describe("the image tool's first write and the append road pass the signed step 
     vi.doMock("@/lib/postgres-async", () => ({
       runPostgresQueriesAsync: async (input: { queries: Array<{ text: string }> }) => {
         const text = input.queries[0]?.text ?? "";
-        if (/"objects"/.test(text)) return [{ rows: [{ type: "post" }] }];
+        if (/"objects"/.test(text)) return [{ rows: [{ type: "post", obo_ceiling: '[{"tier":"organization","id":"org-1"}]' }] }];
         return [{ rows: [{ revision: 1 }] }];
       },
     }));

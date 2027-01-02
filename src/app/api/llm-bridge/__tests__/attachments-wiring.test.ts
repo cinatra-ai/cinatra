@@ -225,6 +225,7 @@ describe("Bridge attachment wiring (request-bound ports)", () => {
       id: "r1",
       orgId: "org-tenant-A",
       runBy: null,
+      oboCeiling: [{ tier: "organization", id: "org-X" }],
     });
     const res = await POST(
       makeReq(
@@ -269,6 +270,7 @@ describe("Bridge attachment wiring (request-bound ports)", () => {
       id: "tok-r1",
       orgId: "org-tenant-A",
       runBy: null,
+      oboCeiling: [{ tier: "organization", id: "org-X" }],
     });
     const res = await POST(
       makeReq(
@@ -292,7 +294,7 @@ describe("Bridge attachment wiring (request-bound ports)", () => {
       orgId: "org-X",
       runBy: null,
     });
-    readAgentRunByIdMock.mockResolvedValue({ id: "r1", orgId: "org-X", runBy: null });
+    readAgentRunByIdMock.mockResolvedValue({ id: "r1", orgId: "org-X", runBy: null, oboCeiling: [{ tier: "organization", id: "org-X" }] });
     const res = await POST(
       makeReq(
         {

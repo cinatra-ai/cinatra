@@ -342,6 +342,32 @@ describe.skipIf(!enabled)("dashboard run access", () => {
     });
   });
 
+  it("answers with an error, not as for a member, when the platform role cannot be read", async () => {
+    const db = new Client({ connectionString: process.env.SUPABASE_DB_URL });
+    await db.connect();
+    try {
+      await db.query('ALTER TABLE public."user" RENAME COLUMN role TO role_away');
+      try {
+        expect(await requestCube("platform", "load", wireQuery(detail)))
+          .toMatchObject({ status: 500, payload: { error: "Could not determine dashboard access" } });
+      } finally {
+        await db.query('ALTER TABLE public."user" RENAME COLUMN role_away TO role');
+      }
+    } finally {
+      await db.end();
+    }
+  });
+
+  // A token of a person with no single organization names none and states no platform
+  // role, also for an administrator: the boundary in front of every tool refuses it.
+  it("refuses an administrator's token without an organization for the list and the dashboard tool alike", async () => {
+    const { enforceMcpBoundary } = await import("@/lib/authz/mcp-boundary");
+    for (const primitiveName of ["agent_run_list", "dashboards_cube_load"]) {
+      expect(await enforceMcpBoundary({ primitiveName, ctx: { userId: "platform" }, delegatedRestricted: false }))
+        .toMatchObject({ allowed: false, reason: "not_org_member", shouldBlock: true });
+    }
+  });
+
   it("gives a platform administrator who is no member the runs that agent_run_list gives", async () => {
     const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server");
     useOtherBrowserSession("platform");

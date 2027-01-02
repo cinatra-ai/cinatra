@@ -948,6 +948,36 @@ describe("the run page draws exactly one step rail (cinatra#3478)", () => {
   });
 });
 
+describe("a finished step never makes the frame on its own (cinatra#7474)", () => {
+  function answeredFirstStep(status: string) {
+    row.status = status;
+    row.lifecycleMoment = null;
+    row.lifecycleCardKind = null;
+    row.lifecycleCardRef = null;
+    row.hitlContext = null;
+    row.required = [];
+    row.inputParams = {};
+    capturedSubmissions.rows = [[1, { stepKey: "step-1", submittedValues: { note: "Proceed" }, schemaSnapshot: null }]];
+  }
+
+  it("leaves a working run with no other row on the step panel's own list", async () => {
+    answeredFirstStep("running");
+    const { container } = await renderRunPage();
+    expect(container.querySelector("[data-run-step-rail-column]")).toBeNull();
+    expect(container.querySelector("[data-run-frame]")).not.toBeNull();
+  });
+
+  it("opens the step in the frame a finished run draws for its record", async () => {
+    answeredFirstStep("completed");
+    const { container } = await renderRunPage();
+    const [column] = railColumns(container);
+    const step = within(column).getByRole("tab", { name: "1 Draft the post" });
+    expect(step.tabIndex).toBe(0);
+    fireEvent.click(step);
+    expect(step.getAttribute("data-run-surface-rail-selected")).toBe("true");
+  });
+});
+
 describe("a drawn control of a parked step takes a real click (cinatra#3478)", () => {
   it("stands under no second rail column, and its click draws its effect", async () => {
     row.status = "running";
