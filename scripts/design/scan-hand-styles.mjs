@@ -47,8 +47,11 @@
 //     file of this repository. A stock component is one that the file imports
 //     from a `ui` folder. `Skeleton` does not count: its shape is given where it
 //     is used.
-//   Not seen: a class list that a component gets as a property and hands on, and
-//   a value that the code puts together from parts.
+//   Not seen: a class list that a component gets as a property and hands on, a
+//   value that the code puts together from parts, a class that stands as a name
+//   in an object (`cn({ "bg-card": open })`), a size with a line height in
+//   brackets (`text-[11px]/[1.4]`), a name behind `export * from` or
+//   `import * as`, and a frame with a tinted ground (`bg-destructive/10`).
 //
 // BASELINE: scripts/design/baselines/hand-styles.json holds the counts of each
 // file by kind. `--check` fails when a count grows, and also when it shrinks
@@ -57,6 +60,7 @@
 // Usage:
 //   node scripts/design/scan-hand-styles.mjs            print the numbers
 //   node scripts/design/scan-hand-styles.mjs --list     print every finding
+//   node scripts/design/scan-hand-styles.mjs --json     the findings as JSON
 //   node scripts/design/scan-hand-styles.mjs --write    write the baseline after a
 //                                                       cleanup; refuses growth
 //                                                       unless --allow-growth
@@ -217,8 +221,12 @@ const isText = (node) => ts.isStringLiteralLike(node) || ts.isTemplateExpression
 /** The text of a literal; the fixed parts of a template are one class list. */
 const textOf = (node) =>
   ts.isTemplateExpression(node) ? [node.head.text, ...node.templateSpans.map((span) => span.literal.text)].join(" ") : node.text;
-/** Words for a person ("Use uppercase letters.") and not a class list. */
-const isSentence = (text) => /(?:^|\s)[A-Z][a-z]*(?:\s|$)|[a-z][.,!?](?:\s|$)/.test(text);
+/** Words for a person ("Use uppercase letters.") and not a class list. A `!` at the end of a word is no sign of a
+ *  sentence: it also stands at the end of a class (`rounded-lg!`). */
+const isSentence = (text) => /(?:^|\s)[A-Z][a-z]*(?:\s|$)|[a-z][.,?](?:\s|$)/.test(text);
+/** The value without `as const`, `satisfies ...` and round brackets. */
+const plain = (node) =>
+  node && (ts.isAsExpression(node) || ts.isSatisfiesExpression(node) || ts.isParenthesizedExpression(node)) ? plain(node.expression) : node;
 
 /**
  * Each finding of one source text. `load(specifier, fileName)` gives the text
@@ -257,6 +265,13 @@ export function findHandStyles(source, fileName = "sample.tsx", load = () => nul
     return undefined;
   };
 
+  /** What a name stands for, and the file it stands in, also through an import, or null. */
+  const behind = (name, scope, steps = 0) => {
+    const imported = scope.imports.get(name);
+    if (!imported) return scope.values.has(name) ? { value: scope.values.get(name), scope } : null;
+    const other = steps < 9 ? imported.from() : null;
+    return other ? behind(imported.name, scopeOf(parse(other.source, other.fileName)), steps + 1) : null;
+  };
   /** The look that a class attribute gives, also through a constant, a function or an import. */
   const looksOf = (root) => {
     const looks = [];
@@ -271,31 +286,21 @@ export function findHandStyles(source, fileName = "sample.tsx", load = () => nul
       }
       if (ts.isPropertyAccessExpression(part) && ts.isIdentifier(part.expression)) {
         // `CLASSES.row` is one entry of the constant.
-        const object = scope.values.get(part.expression.text);
+        const found = behind(part.expression.text, scope);
+        const object = plain(found?.value);
         const entry =
           object && ts.isObjectLiteralExpression(object)
-            ? object.properties.find((one) => ts.isPropertyAssignment(one) && one.name.getText(scope.file) === part.name.text)
+            ? object.properties.find((one) => ts.isPropertyAssignment(one) && one.name.text === part.name.text)
             : undefined;
-        return entry && !seen.has(entry) ? (seen.add(entry), read(entry.initializer, scope)) : undefined;
+        return entry && !seen.has(entry) ? (seen.add(entry), read(entry.initializer, found.scope)) : undefined;
       }
       if (ts.isPropertyAssignment(part)) return read(part.initializer, scope);
       if (ts.isIdentifier(part)) {
         if (CLASS_CALL.test(part.text)) return undefined;
-        let target = scope;
-        let name = part.text;
-        const imported = scope.imports.get(name);
-        if (imported) {
-          const other = imported.from();
-          if (!other) return undefined;
-          target = scopeOf(parse(other.source, other.fileName));
-          name = imported.name;
-        }
-        const key = `${target.file.fileName} ${name}`;
-        if (seen.has(key)) return undefined;
-        seen.add(key);
-        const value = target.values.get(name);
-        if (value) return read(value, target);
-        return target !== scope && target.imports.has(name) ? read(ts.factory.createIdentifier(name), target) : undefined;
+        const found = behind(part.text, scope);
+        if (!found || seen.has(found.value)) return undefined;
+        seen.add(found.value);
+        return read(found.value, found.scope);
       }
       return ts.forEachChild(part, (child) => read(child, scope));
     };
@@ -436,6 +441,10 @@ const HINT = {
 function main() {
   const args = new Set(process.argv.slice(2));
   const inv = inventory(ROOT);
+  if (args.has("--json")) {
+    process.stdout.write(`${JSON.stringify(inv, null, 2)}\n`);
+    return;
+  }
   const summary = `${KINDS.map((kind) => `${kind} ${inv.totals[kind]}`).join(", ")} in ${Object.keys(inv.files).length} files`;
   const path = join(ROOT, BASELINE_REL);
   const report = (changes) => changes.forEach((c) => console.error(`[scan-hand-styles] ${c.change.toUpperCase()} ${c.file} (${c.kind}): ${c.was} -> ${c.now}`));
