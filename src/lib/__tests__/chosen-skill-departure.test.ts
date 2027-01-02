@@ -1,6 +1,6 @@
 // A run's recorded skill choice and the strict list of what the run may use:
-// a chosen skill that list lacks leaves only on a fact that was read. The two
-// tables follow the table in `chosen-skill-departure.ts` row by row. The strict
+// a chosen skill that list lacks leaves only on a fact that was read. The table
+// here follows the one in `chosen-skill-departure.ts` row by row. The strict
 // list is handed over without the skill, which is what any filter on the way
 // that removes it without saying anything looks like.
 
@@ -22,9 +22,10 @@ type Facts = {
   listed: string[];
   verdict: { assignable: boolean; reason?: string };
   state: string;
+  readFails: boolean;
 };
 
-const facts = vi.hoisted(() => ({ now: {} as Facts, catalogFails: false }));
+const facts = vi.hoisted(() => ({ now: {} as Facts }));
 const catalogReads = vi.hoisted(() => vi.fn());
 
 vi.mock("server-only", () => ({}));
@@ -73,7 +74,7 @@ vi.mock("@cinatra-ai/skills", async () => {
     resolveEffectiveSkillAccessPolicy: () => null,
     readSkillsCatalogSnapshot: async () => {
       catalogReads();
-      if (facts.catalogFails) throw new Error("made-up read failure");
+      if (facts.now.readFails) throw new Error("made-up read failure");
       return { skills: facts.now.catalog, skillPackages: [] };
     },
     skillMatchesStore: {
@@ -87,6 +88,9 @@ import { keepChosenSkills } from "@/lib/chosen-skill-departure";
 const WORKSPACE = { scopeKind: "workspace", scopeId: "" };
 const OTHER_PROJECT = { scopeKind: "project", scopeId: "project-other" };
 const answered = { matched: true, status: "ok", source: "llm" };
+const noMatch = { matched: false, status: "ok", source: "llm" };
+const excluded = { matched: false, status: "ok", source: "manual" };
+const failed = { matched: false, status: "error" };
 const NOT_EVALUATED = "it is not assigned in the run's scope or role, and was never evaluated";
 
 /** Nothing grants the skill, it was never evaluated, and the agent is installed. */
@@ -101,38 +105,57 @@ const nothing = (): Facts => ({
   listed: [],
   verdict: { assignable: true },
   state: "active",
+  readFails: false,
 });
 
-const STOPS: Array<[string, Partial<Facts>, string]> = [
-  ["it has no catalog row", { catalog: [] }, "could not be confirmed"],
-  ["it is assigned and nothing says why it was left out", { own: [WORKSPACE] }, "could not be confirmed"],
-  ["it is assigned and its package is archived", { own: [WORKSPACE], verdict: { assignable: false, reason: "archived" } }, "archived"],
-  ["it is assigned and its package is not installed", { own: [WORKSPACE], verdict: { assignable: false, reason: "not-installed" } }, "not-installed"],
-  ["it is assigned and refused for a reason added later", { own: [WORKSPACE], verdict: { assignable: false, reason: "a-reason-added-later" } }, "a-reason-added-later"],
-  ["it is assigned and its own state is archived", { own: [WORKSPACE], state: "archived" }, "lifecycle-state-archived"],
-  ["it is assigned in the older table", { older: [{ agent: AGENT, ownerType: "workspace", ownerId: "" }] }, "could not be confirmed"],
-  ["it is assigned under the short name in the older table", { older: [{ agent: "made-up-agent", ownerType: "user", ownerId: PERSON }] }, "could not be confirmed"],
-  ["it is assigned and the agent is not installed any more", { own: [WORKSPACE], agents: [] }, "agent-unresolved"],
-  ["its level gives it to every agent", { catalog: [{ id: SKILL, level: "system" }] }, "could not be confirmed"],
-  ["its level gives it to this agent", { catalog: [{ id: SKILL, level: "agent", agentId: AGENT }] }, "could not be confirmed"],
-  ["the system list names it", { listed: [SKILL] }, "could not be confirmed"],
-  ["a match of it is visible to the run's person", { match: answered }, "could not be confirmed"],
-  ["a match of it is visible and an assignment outside the run's scopes exists", { match: answered, own: [OTHER_PROJECT] }, "could not be confirmed"],
-  ["the last evaluation ended in an error", { match: { matched: false, status: "error" } }, "could not be confirmed"],
-  ["the last evaluation ended in an error and it is assigned only elsewhere", { match: { matched: false, status: "error" }, own: [OTHER_PROJECT] }, "could not be confirmed"],
-  ["it is archived for the assignment and a manual exclusion stands", { own: [WORKSPACE], verdict: { assignable: false, reason: "archived" }, match: { matched: false, status: "ok", source: "manual" } }, "archived"],
-  ["it is archived for the assignment and the evaluation says no match", { own: [WORKSPACE], verdict: { assignable: false, reason: "archived" }, match: { matched: false, status: "ok", source: "llm" } }, "archived"],
-  ["the agent is not installed any more and nothing else is stored", { agents: [] }, "agent-unresolved"],
-];
-
-const LEAVES: Array<[string, Partial<Facts>, string]> = [
-  ["a manual exclusion stands", { match: { matched: false, status: "ok", source: "manual" } }, "a manual exclusion stands"],
-  ["the last evaluation answered that it does not match", { match: { matched: false, status: "ok", source: "llm" } }, "the last evaluation says it does not match"],
-  ["it is matched but not visible to the run's person", { match: answered, catalog: [{ id: SKILL, level: "personal", scope: "user-other" }] }, "it is not visible to the run's person"],
-  ["its assignment is gone", {}, NOT_EVALUATED],
-  ["it is assigned only outside the run's scopes", { own: [OTHER_PROJECT] }, NOT_EVALUATED],
-  ["its role is not one that is delivered", { own: [WORKSPACE], verdict: { assignable: false, reason: "not-injectable" } }, NOT_EVALUATED],
-  ["the run has no person and only the older table names it", { person: false, older: [{ agent: AGENT, ownerType: "workspace", ownerId: "" }] }, NOT_EVALUATED],
+// One block for each row of the table, in its order. A case of a row that stops
+// gives the reason the caller hears; a case of a row that leaves, the log line's.
+const TABLE: Array<[row: string, outcome: "stops" | "leaves", cases: Array<[string, Partial<Facts>, string]>]> = [
+  ["no catalog row, or a read that fails", "stops", [
+    ["it has no catalog row", { catalog: [] }, "could not be confirmed"],
+    ["a read fails", { readFails: true }, "could not be confirmed"],
+  ]],
+  ["assigned in the run's scope and role, even when it cannot be delivered", "stops", [
+    ["a filter removed it without saying anything", { own: [WORKSPACE] }, "could not be confirmed"],
+    ["its package is archived", { own: [WORKSPACE], verdict: { assignable: false, reason: "archived" } }, "archived"],
+    ["its package is not installed", { own: [WORKSPACE], verdict: { assignable: false, reason: "not-installed" } }, "not-installed"],
+    ["it is refused for a reason added later", { own: [WORKSPACE], verdict: { assignable: false, reason: "a-reason-added-later" } }, "a-reason-added-later"],
+    ["its own state is archived", { own: [WORKSPACE], state: "archived" }, "lifecycle-state-archived"],
+    ["it is assigned in the older table", { older: [{ agent: AGENT, ownerType: "workspace", ownerId: "" }] }, "could not be confirmed"],
+    ["it is assigned under the short name in the older table", { older: [{ agent: "made-up-agent", ownerType: "user", ownerId: PERSON }] }, "could not be confirmed"],
+    ["the agent is not installed any more", { own: [WORKSPACE], agents: [] }, "agent-unresolved"],
+    ["a manual exclusion of its match stands", { own: [WORKSPACE], verdict: { assignable: false, reason: "archived" }, match: excluded }, "archived"],
+    ["the evaluation says no match", { own: [WORKSPACE], verdict: { assignable: false, reason: "archived" }, match: noMatch }, "archived"],
+  ]],
+  ["given by its level or the system list, or matched and visible to the run's person", "stops", [
+    ["its level gives it to every agent", { catalog: [{ id: SKILL, level: "system" }] }, "could not be confirmed"],
+    ["its level gives it to this agent", { catalog: [{ id: SKILL, level: "agent", agentId: AGENT }] }, "could not be confirmed"],
+    ["the system list names it", { listed: [SKILL] }, "could not be confirmed"],
+    ["a match of it is visible", { match: answered }, "could not be confirmed"],
+    ["a match of it is visible beside an assignment outside the run's scopes", { match: answered, own: [OTHER_PROJECT] }, "could not be confirmed"],
+  ]],
+  ["the last evaluation ended in an error", "stops", [
+    ["nothing else is stored", { match: failed }, "could not be confirmed"],
+    ["it is assigned only outside the run's scopes", { match: failed, own: [OTHER_PROJECT] }, "could not be confirmed"],
+  ]],
+  ["a manual exclusion stands", "leaves", [
+    ["nothing else grants it", { match: excluded }, "a manual exclusion stands"],
+  ]],
+  ["the last evaluation answered that it does not match", "leaves", [
+    ["nothing else grants it", { match: noMatch }, "the last evaluation says it does not match"],
+  ]],
+  ["matched, but not visible to the run's person", "leaves", [
+    ["it is another person's skill", { match: answered, catalog: [{ id: SKILL, level: "personal", scope: "user-other" }] }, "it is not visible to the run's person"],
+  ]],
+  ["not assigned in the run's scope or role, never evaluated, agent installed", "leaves", [
+    ["its assignment is gone", {}, NOT_EVALUATED],
+    ["it is assigned only outside the run's scopes", { own: [OTHER_PROJECT] }, NOT_EVALUATED],
+    ["its role is not one that is delivered", { own: [WORKSPACE], verdict: { assignable: false, reason: "not-injectable" } }, NOT_EVALUATED],
+    ["the run has no person and only the older table names it", { person: false, older: [{ agent: AGENT, ownerType: "workspace", ownerId: "" }] }, NOT_EVALUATED],
+  ]],
+  ["anything else", "stops", [
+    ["the agent is not installed any more and nothing is stored", { agents: [] }, "agent-unresolved"],
+  ]],
 ];
 
 const onStopped = vi.fn();
@@ -141,33 +164,23 @@ const keep = () => keepChosenSkills(["another-skill"], RUN, AGENT, onStopped);
 
 beforeEach(() => {
   facts.now = nothing();
-  facts.catalogFails = false;
   onStopped.mockReset();
   catalogReads.mockReset();
   warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 });
 afterEach(() => warn.mockRestore());
 
-describe("a chosen skill the strict list lacks stops and stays in the list", () => {
-  it.each(STOPS)("when %s", async (_name, over, reason) => {
+describe.each(TABLE)("a chosen skill the strict list lacks: %s", (_row, outcome, cases) => {
+  it.each(cases)(`${outcome} when %s`, async (_name, over, why) => {
     facts.now = { ...nothing(), ...over };
-    expect(await keep()).toEqual(["another-skill", SKILL]);
-    expect(onStopped).toHaveBeenCalledExactlyOnceWith(SKILL, reason);
-  });
-
-  it("when a read fails", async () => {
-    facts.catalogFails = true;
-    expect(await keep()).toEqual(["another-skill", SKILL]);
-    expect(onStopped).toHaveBeenCalledExactlyOnceWith(SKILL, "could not be confirmed");
-  });
-});
-
-describe("a chosen skill the strict list lacks leaves on a fact that was read", () => {
-  it.each(LEAVES)("when %s", async (_name, over, why) => {
-    facts.now = { ...nothing(), ...over };
-    expect(await keep()).toEqual(["another-skill"]);
-    expect(onStopped).not.toHaveBeenCalled();
-    expect(warn).toHaveBeenCalledWith(`[skill-injection] run run-1 leaves out chosen skill ${SKILL}: ${why}`);
+    if (outcome === "stops") {
+      expect(await keep()).toEqual(["another-skill", SKILL]);
+      expect(onStopped).toHaveBeenCalledExactlyOnceWith(SKILL, why);
+    } else {
+      expect(await keep()).toEqual(["another-skill"]);
+      expect(onStopped).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledWith(`[skill-injection] run run-1 leaves out chosen skill ${SKILL}: ${why}`);
+    }
   });
 });
 
