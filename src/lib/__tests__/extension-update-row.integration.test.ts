@@ -288,22 +288,35 @@ describe.skipIf(!hasDb)("one press of Update", () => {
     ]);
   });
 
-  it("installs beside a bundled row that is too old for the new version, asks no archived row, and updates its own row the next time", async () => {
-    const name = "@x9267/with-bundled";
+  // As each installation for the whole workspace: what an organization had for itself is archived.
+  it.each(["archived", "live"])("installs beside a bundled row that is too old, with an $0 row of an organization, and updates its own row the next time", async (state) => {
+    const name = `@x9267/with-bundled-${state}`;
     const extra = `${name}-extra`;
     await installed(name, WORKSPACE);
-    await bundled(extra);
+    const image = await bundled(extra);
     const [, own] = await installed(extra, organization(ORG));
-    await archive(own!.id);
-    const before = await rows(extra);
+    if (state === "archived") await archive(own!.id);
+    const before = [image, { ...own, status: "archived" }];
     await publish(name, "0.5.0", [extra], "artifact", "0.5.0");
     expect(await press(name, "settings")).toBeUndefined();
     const [added, ...more] = (await rows(extra)).slice(before.length);
-    expect([added, more]).toEqual([expect.objectContaining({ org: null, level: "workspace", version: "0.5.0" }), []]);
+    expect([added, more]).toEqual([expect.objectContaining({ org: null, level: "workspace", status: "active", version: "0.5.0" }), []]);
     await publish(extra, "0.6.0");
     await publish(name, "0.6.0", [extra], "artifact", "0.6.0");
     expect(await press(name, "settings", "0.6.0")).toBeUndefined();
     expect(await rows(extra)).toEqual([...before, { ...added, version: "0.6.0" }]);
+  });
+
+  it("takes back what it installed beside a bundled row when the extension itself fails after it", async () => {
+    const name = "@x9267/fails-after";
+    const extra = `${name}-extra`;
+    const before = await installed(name, WORKSPACE);
+    const image = await bundled(extra);
+    await publish(extra, "0.5.0");
+    await publish(name, "0.5.0", [extra], "artifact", "0.5.0");
+    tarballs.set(`${name}/-/fails-after-0.5.0.tgz`, Buffer.from("not the published file"));
+    expect(await press(name, "settings")).toEqual(REFUSED);
+    expect([await rows(name), await rows(extra)]).toEqual([before, [image]]);
   });
 
   it("refuses a version that another extension of the workspace cannot work with", async () => {

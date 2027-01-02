@@ -463,7 +463,7 @@ describe("planDependencyInstall — INSTALLED_VERSION_CONFLICT carries dedupe ev
     { image: "0.4.0", installed: ["0.2.2"], end: { action: "update", updateAt: own } },
     { image: "0.2.1", installed: ["0.3.0"], end: "is there" },
     { image: "0.2.1", installed: ["0.2.2", "0.2.3"], end: "MEMBER_UNRESOLVABLE" },
-    { image: "0.2.1", installed: [], end: { action: "update", updateAt: beside } },
+    { image: "0.2.1", installed: [], end: { action: "install" } },
     { image: "0.3.0", installed: [], end: "is there" },
   ])("#9267: 0.3.0 is needed, the image has $image, installed are $installed", async ({ image, installed, end }) => {
     const deps = makeDeps(

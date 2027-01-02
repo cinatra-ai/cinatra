@@ -198,8 +198,7 @@ export type PlannedMember = {
   /**
    * For a DEPENDENCY with `"update"`: the place of the installed row that the plan
    * judged (cinatra#9267). It can be another one than `rowOwnership`, for example the
-   * workspace's row of an agent. A bundled row describes the image and is never
-   * rewritten, so there it is the member's own place, beside that row.
+   * workspace's row of an agent.
    */
   updateAt?: RowOwnership;
   /**
@@ -1078,11 +1077,12 @@ export async function planDependencyInstall(
             }
           }
           if (rowMutationAuthorized) {
-            action = "update";
-            updateAt =
-              row.source.type === "bundled"
-                ? memberRowOwnership
-                : { ownerLevel: row.ownerLevel, ownerId: row.ownerId, organizationId: row.organizationId };
+            // A bundled row describes the image and is never rewritten. Beside it the member
+            // stays an install at its own place, with all that an install does there.
+            if (!isStaticBundleAnchorSource(row.source)) {
+              action = "update";
+              updateAt = { ownerLevel: row.ownerLevel, ownerId: row.ownerId, organizationId: row.organizationId };
+            }
           } else {
             const requestedFrom = requestedBy?.from ?? root.packageName;
             throw new DependencyPlanError(
