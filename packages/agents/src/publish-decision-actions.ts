@@ -50,7 +50,7 @@ import {
   type AgentRunRecord,
   type AgentRunStatus,
 } from "./store";
-import { waitingCallIdsInTx } from "./waiting-calls-of-step";
+import { letHeldCallsThrough, waitingCallIdsInTx } from "./waiting-calls-of-step";
 import { resolveWayflowUrl } from "./wayflow-url";
 import { RunTransitionError, type SendFence } from "./run-status";
 import type { HoldRunInput } from "./run-produced-review-hold";
@@ -116,12 +116,19 @@ const nameOf = (err: unknown): string => (err instanceof Error ? (LOGGED_ERROR_N
 
 /** Refuses a resume when the newest decision of the run's CURRENT attempt exists and is not `released`: a decision of an
  *  attempt a retry's reset ended (an earlier reset generation) never holds the later attempt's gate, while a declined,
- *  expired or run_ended decision of the current attempt still does. A read error propagates. Answers whether the run has
+ *  expired or run_ended decision of the current attempt still does. A stop for held calls holds also once released, until
+ *  the run has left it: only its Allow lets the calls through (cinatra#6470). A read error propagates. Answers whether the run has
  *  any decision, of any attempt: such a run met a publish gate, so it can meet one again. */
 export async function assertNoOpenPublishDecision(runId: string): Promise<boolean> {
   const latest = await readLatestDecisionForRun(runId, { orEarlierAttempt: true });
   // Only a row the read marks as an earlier generation's (current === false) lets the run go on: fail-closed.
-  if (latest && latest.current !== false && latest.status !== "released") throw new PublishDecisionRequiredError();
+  if (latest && latest.current !== false) {
+    if (latest.status !== "released") throw new PublishDecisionRequiredError();
+    if (latest.heldCallsLeg !== undefined) {
+      const run = await readAgentRunById(runId);
+      if (!run || (await releasedPublishAwaitsResume(run, latest)) !== false) throw new PublishDecisionRequiredError();
+    }
+  }
   return latest !== null;
 }
 
@@ -456,6 +463,8 @@ type DecideInput = {
   decisionId?: string;
   /** cinatra#7468: on an Allow, the revisions each shown items row stood for (publishItemVersionsKey), by declared input. */
   shownVersions?: Readonly<Record<string, string>>;
+  /** cinatra#6470: the held calls the person was shown. Allow on a stop for held calls needs exactly its calls here. */
+  heldCallIds?: readonly string[];
 };
 /**
  * cinatra#7468: does each artifacts row of the card stand at the revisions the person was shown? A row the answer names
@@ -478,6 +487,17 @@ function answeredAsShown(
       ? shown[row.input] === publishItemVersionsKey(at)
       : at.every((t, i) => t.representationRevisionId === targets.targets[i]!.representationRevisionId);
   });
+}
+/** The calls a stop's decision is about, or null for the decision of another gate. A stop whose calls cannot be read has none. */
+function heldCallsOf(decision: Pick<PublishDecisionRow, "heldCallsLeg" | "surfacedValues">): readonly string[] | null {
+  if (decision.heldCallsLeg === undefined) return null;
+  const ids = decision.surfacedValues.heldCallIds;
+  return Array.isArray(ids) && ids.every((id) => typeof id === "string") ? ids : [];
+}
+
+/** Was the person shown exactly these calls? The order does not count. */
+function shownExactly(held: readonly string[], shown: readonly string[] | undefined): boolean {
+  return held.length > 0 && Array.isArray(shown) && JSON.stringify([...held].sort()) === JSON.stringify([...shown].sort());
 }
 /** The decision an answer writes, and the store's guard for an answer that names its row. */
 const answerTarget = (runId: string, open: PublishDecisionRow, decisionId: string | undefined) =>
@@ -665,6 +685,10 @@ const PUBLISH_RESUME_TEXT = "[Publish approved]";
  * decision writes no release; it gets the same refusal when one of the card's items was written again (cinatra#7341)
  * or when the person who repeats it may not read the items, also when the run is not waiting. The decision stays
  * released.
+ * cinatra#6470: a stop for held calls has no artifacts rows and asks for no review: the person is shown the calls
+ * themselves. It is released only for an answer that names exactly its calls (`heldCallIds`), else the answer is
+ * publish_decision_items_not_shown. Past the fence its calls go through to their tools, each once
+ * (letHeldCallsThrough), and what became of each is the message sent in place of the fixed text.
  */
 export async function approvePublishDecision(input: DecideInput): Promise<PublishApproveAnswer> {
   return approveWith(enforcePublishDecisionAccess, input);
@@ -694,10 +718,11 @@ async function approveWith(enforce: DecisionAccess, input: DecideInput): Promise
   let contextId: string;
   // cinatra#3745: the decision this Publish releases or resumes, named in the resume message.
   let releasedDecisionId: string;
+  let heldCalls: readonly string[] | null;
   let claim: Extract<Awaited<ReturnType<typeof claimPause>>, { kind: "claimed" }>;
   // An Allow that resumes nothing tells the person so only when that person may read the decision's items.
-  const answerNotResumed = async ({ declaredRows: declared, surfacedValues }: Pick<PublishDecisionRow, "declaredRows" | "surfacedValues">): Promise<PublishApproveAnswer> =>
-    Array.isArray(declared) && (await releaserMayReadCard(run.id, run.orgId, { card: async () => ({ declared, surfacedValues }), releaser: deciderId }))
+  const answerNotResumed = async ({ heldCallsLeg, declaredRows: declared, surfacedValues }: Pick<PublishDecisionRow, "heldCallsLeg" | "declaredRows" | "surfacedValues">): Promise<PublishApproveAnswer> =>
+    shownExactly(heldCallsOf({ heldCallsLeg, surfacedValues }) ?? [], input.heldCallIds) || Array.isArray(declared) && (await releaserMayReadCard(run.id, run.orgId, { card: async () => ({ declared, surfacedValues }), releaser: deciderId }))
       ? { ok: true, resumed: false }
       : { ok: false, code: PUBLISH_DECISION_ITEMS_NOT_SHOWN, message: PUBLISH_DECISION_ITEMS_NOT_SHOWN_TEXT };
   const giveBack = () => releasePauseClaim({ runId: run.id, orgId: run.orgId, token: claim.token }, authority).catch(() =>
@@ -712,10 +737,12 @@ async function approveWith(enforce: DecisionAccess, input: DecideInput): Promise
     if (!target || (!open && target.status !== "released")) return { ok: false, code: PUBLISH_DECISION_NOT_OPEN, currentStatus: target?.status ?? null };
     // An answer that names its row is never applied to another gate: a newer open decision, or another released one.
     if (input.decisionId !== undefined && target.id !== input.decisionId) return { ok: false, code: PUBLISH_DECISION_NOT_OPEN, currentStatus: null };
-    // cinatra#6469: the card of a stop for held calls cannot show them yet, so nothing is let through. Answered before the
-    // pause is claimed: this road would end a run whose graph cannot be read, and the run has to go on waiting.
-    if (target.heldCallsLeg !== undefined) return { ok: false, code: PUBLISH_DECISION_ITEMS_NOT_SHOWN, message: PUBLISH_DECISION_ITEMS_NOT_SHOWN_TEXT };
     releasedDecisionId = target.id;
+    heldCalls = heldCallsOf(target);
+    // Answered before the pause is claimed: the run goes on waiting.
+    if (heldCalls && !shownExactly(heldCalls, input.heldCallIds)) {
+      return { ok: false, code: PUBLISH_DECISION_ITEMS_NOT_SHOWN, message: PUBLISH_DECISION_ITEMS_NOT_SHOWN_TEXT };
+    }
     // claimPause refuses a generation that cannot be read.
     // The claim is bound to the decision's own gate task as well as to a generation: it lands only while the run waits
     // at that task, in one statement, so this resume never holds a pause the run took at another task. A released
@@ -779,6 +806,11 @@ async function approveWith(enforce: DecisionAccess, input: DecideInput): Promise
       // it (CURRENT_ATTEMPT): it is approved under the run's own generation, never read as attempt 0.
       const answer = await withRunRowLock(run.id, async (tx, locked) => {
         if (locked?.resetGeneration !== generation || (target.runGeneration ?? generation) !== generation) return null;
+        if (heldCalls) {
+          return answerOn
+            ? decide(answerOn.id, { from: "parked", to: "released", actor: deciderId, pauseGeneration: claim.generation, releaseBasis: null, ...answerOn.guard }, tx)
+            : { outcome: "won" as const };
+        }
         const declared = target.declaredRows;
         if (!Array.isArray(declared)) return ITEMS_NOT_SHOWN;
         const card = async () => ({ declared, surfacedValues: target.surfacedValues });
@@ -853,7 +885,8 @@ async function approveWith(enforce: DecisionAccess, input: DecideInput): Promise
   try {
     const { prepareWayflowResume, sendWayflowResume } = await import("./review-task-actions");
     // cinatra#3745: the resume names the decision this Publish released, for the calls of this visit.
-    const prepared = await prepareWayflowResume(run.id, agentUrl, { publishDecisionId: releasedDecisionId });
+    // The answer to a stop for held calls allows no publishing step, so it is not named.
+    const prepared = await prepareWayflowResume(run.id, agentUrl, heldCalls ? {} : { publishDecisionId: releasedDecisionId });
     let leg: number | undefined; // cinatra#6074: the leg the fence starts
     try {
       await transitionRunStatus(run.id, "pending_approval", "running",
@@ -871,7 +904,10 @@ async function approveWith(enforce: DecisionAccess, input: DecideInput): Promise
     // that throws records none, so the run's repair stays open.
     const keeper = keepSenderAlive({ runId: run.id, orgId: run.orgId, token: claim.token }, authority);
     try {
-      await sendWayflowResume({ run, contextId, text: PUBLISH_RESUME_TEXT, authority, prepared, pauseClaimToken: claim.token,
+      const text = heldCalls
+        ? await letHeldCallsThrough({ runId: run.id, orgId: run.orgId, decidedBy: deciderId, callIds: heldCalls, token: claim.token })
+        : PUBLISH_RESUME_TEXT;
+      await sendWayflowResume({ run, contextId, text, authority, prepared, pauseClaimToken: claim.token,
         resumed: { leg, previousLegEnded: claim.previousLegEnded } });
     } finally {
       keeper.stop();

@@ -128,12 +128,12 @@ describe.skipIf(!HAS_DB)("the record of a stop for held calls", () => {
     expect(await ask(stop)).toEqual(refused);
   });
 
-  it("a resume from a newer stop names no decision, also not the older one of the publishing step", async () => {
+  it("a resume from a newer stop names the decision of the publishing step a person allowed before, never the stop", async () => {
     const { runId, decisionId } = await runWith(undefined, "released");
     expect(await decisions.readUnusedReleasedDecisionId(runId)).toBe(decisionId);
     await decisions.insertParkedDecision({ orgId: ORG, runId, nodeId: STEP, gateTaskId: "a-later-task", a2aContextId: null, surfacedValues: {}, heldCallsLeg: 0 });
     await admin.query(`UPDATE ${T("agent_run_publish_decisions")} SET status = 'released', decided_by = $2, decided_at = now() WHERE run_id = $1 AND held_calls_leg = 0`, [runId, USER]);
-    expect(await decisions.readUnusedReleasedDecisionId(runId)).toBeNull();
+    expect(await decisions.readUnusedReleasedDecisionId(runId)).toBe(decisionId);
     // The call of the publishing step is still the one the person allowed.
     expect((await decisions.readDecisionForRunNode(runId, STEP))?.id).toBe(decisionId);
   });
