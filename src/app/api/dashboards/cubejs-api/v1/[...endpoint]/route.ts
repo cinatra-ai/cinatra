@@ -266,11 +266,11 @@ async function executeWireQuery(
   const spec = toQuerySpec(wireQuery, resolved.cubeId);
   const clamped = clampQuery(spec);
   const raced = await runWithTimeout(
-    (async () => adapter.executeQuery(
-      resolved.cubeId,
-      clamped,
-      await withReadableRunsForCube(ctx, resolved.cubeId),
-    ))(),
+    (async () => {
+      const scoped = await withReadableRunsForCube(ctx, resolved.cubeId);
+      // Null: the runs the caller may read could not be read.
+      return scoped.readableRunIds === null ? null : adapter.executeQuery(resolved.cubeId, clamped, scoped);
+    })(),
     QUERY_ENDPOINT_LIMITS.timeoutMs,
   );
   if (!raced.ok) {
@@ -279,6 +279,9 @@ async function executeWireQuery(
       status: 504,
       body: { error: "Query exceeded timeout", code: "timeout", details: { timeoutMs: QUERY_ENDPOINT_LIMITS.timeoutMs } },
     };
+  }
+  if (!raced.value) {
+    return { ok: false, status: 500, body: { error: "Could not determine dashboard access", code: "internal_error" } };
   }
   return { ok: true, result: raced.value, cubeId: resolved.cubeId };
 }

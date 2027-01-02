@@ -304,6 +304,28 @@ export type PublishingAncestorReading =
 /** The node kinds that can be the publishing action (the compiler's and the loader's set). */
 const PUBLISHING_ACTION_KINDS = new Set(["ApiNode", "AgentNode", "FlowNode", "ParallelFlowNode"]);
 
+/** The tool whose call files a model step's answer under the run's owner (cinatra#6472). */
+export const FILED_ANSWER_TOOL = "agent_creation_request_propose";
+
+/** Whether a flow's node is a step that files a drafted agent's proposal: a host passthrough step that calls that tool. */
+export function isFilingStep(node: unknown): node is Record<string, unknown> {
+  return isPlainObject(node) && node.component_type === "ApiNode" && isHostPassthroughUrl(node.url)
+    && isPlainObject(node.data) && node.data.tool === FILED_ANSWER_TOOL;
+}
+
+/**
+ * The person's answer a filing step declares to be filed after: `metadata.cinatra.filesAfterAnswer`, one field with its
+ * one value. Null on any other step and on any other form of the declaration. The host and the audit checks of the
+ * pinned flows read it here.
+ */
+export function readFilingAnswer(node: unknown): { field: string; value: string } | null {
+  if (!isFilingStep(node)) return null;
+  const cinatra = isPlainObject(node.metadata) ? node.metadata.cinatra : undefined;
+  const declared = isPlainObject(cinatra) && isPlainObject(cinatra.filesAfterAnswer) ? Object.entries(cinatra.filesAfterAnswer) : [];
+  const [field, value] = declared[0] ?? [];
+  return declared.length === 1 && field && typeof value === "string" && value ? { field, value } : null;
+}
+
 /**
  * The top-level node of a flow document whose subtree holds the ApiNode step
  * with the given id (cinatra#3745). A publish decision is recorded only for a

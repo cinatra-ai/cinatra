@@ -131,6 +131,9 @@ export type CreateSemanticArtifactInput = {
   // for the upload route's public path.
   ownerLevel: OwnerLevel;
   ownerId: string;
+  /** The project of a run's result, null for a result without one (cinatra#7632).
+   *  Omitted, the row takes the project of the request frame. */
+  runScopeProjectId?: string | null;
   /**
    * Canonical visibility ONLY ('private' | 'team' | 'organization' |
    * 'public'). The composite-string vocabulary ('org', 'workspace',
@@ -422,12 +425,14 @@ export async function createSemanticArtifact(
   // keys actually differ (legacy-keyed winner), and any content-addressed
   // removal is reachability-guarded inside deleteByStorageKey.
   // -------------------------------------------------------------------
-  // Archive gate. Resolved projectId is non-NULL iff the frame is active AND the type
+  // Archive gate. Resolved projectId is non-NULL iff the run or the frame names one AND the type
   // is not on the substrate exclusion list (semantic artifacts are NEVER substrate, so
   // when a frame is set this fires). Asked before any byte is stored, and again inside
   // each of the two transactions: the project may be archived while the bytes arrive.
   const projectIdForRow = resolveProjectInheritanceForType(
-    mcpRequestContextStorage.getStore()?.projectContext?.projectId,
+    input.runScopeProjectId !== undefined
+      ? input.runScopeProjectId
+      : mcpRequestContextStorage.getStore()?.projectContext?.projectId,
     input.objectType,
   );
   if (projectIdForRow !== null) assertProjectWritableSync(projectIdForRow);

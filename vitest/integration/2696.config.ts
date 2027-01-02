@@ -60,6 +60,8 @@ export default defineConfig({
       "src/lib/__tests__/static-bundle-anchor-version.integration.test.ts",
       "src/lib/__tests__/integration/sign-in-use-host.integration.test.ts",
       "src/lib/__tests__/integration/agent-uninstall-records.integration.test.ts",
+      // cinatra#6310: the mark of an agent that is tried out, and the runs it limits.
+      "src/lib/__tests__/integration/test-agent-run-mark-6310.integration.test.ts",
     ],
     exclude: ["**/node_modules/**"],
   },

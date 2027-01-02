@@ -5,10 +5,10 @@
 // The CLI reads the tarball, derives the namespace / name / version and the
 // digest, and posts the same arguments the marketplace ability
 // `extension_submit_for_review` takes. This route sends them to the marketplace
-// with the instance's OWN marketplace login (the approvals' instance token, the
-// same credential as My extension submissions and withdraw):
+// with the instance's OWN marketplace login, the same as the list of My
+// extension submissions: the key of its connection when it is connected, else
 // `MARKETPLACE_INSTANCE_TOKEN` when set, else the stored login of an attached
-// instance — never the legacy registry slot. So an attached instance submits
+// instance — never the legacy registry slot. So such an instance submits
 // without a marketplace token in the operator's shell.
 //
 // The login never leaves the instance: the response carries only the
@@ -42,7 +42,7 @@ import {
 import {
   createMarketplaceClient,
   marketplaceBaseUrl,
-  resolveInstanceToken,
+  resolveSubmissionsToken,
   whyNothingArrived,
 } from "@/lib/approvals/sources/marketplace-shared";
 
@@ -81,8 +81,16 @@ export async function POST(request: Request): Promise<Response> {
     return packageTooLarge();
   }
 
-  // Never throws: an absent, corrupted or unreadable login reads as none.
-  const token = resolveInstanceToken();
+  // An absent, corrupted or unreadable login reads as none. A connection that
+  // cannot be used throws: the submit fails and takes no other login.
+  let token: string | undefined;
+  try {
+    token = resolveSubmissionsToken();
+  } catch (error) {
+    const failure = describeSubmitFailure(error, marketplaceBaseUrl());
+    console.error(`[cli-api/extensions/submit] marketplace submit failed: ${failure.label}`);
+    return NextResponse.json({ error: failure.message }, { status: 502 });
+  }
   if (!token) {
     return NextResponse.json(
       {

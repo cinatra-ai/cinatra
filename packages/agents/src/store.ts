@@ -385,6 +385,7 @@ export type CreateAgentTemplateInput = {
   ownerLevel?: "user" | "team" | "organization" | "workspace" | "project";
   ownerId?: string;
   installedFor?: AgentInstallPlace | null;
+  testOfRequest?: string | null; // create only (cinatra#6310): see schema.ts
   keepInstalledFor?: boolean; // update only: a place the row already has stays, decided by the UPDATE itself
 };
 
@@ -440,6 +441,8 @@ export type CreateAgentRunInput = {
   // JSON-serializable identity captured at instantiate. The run-worker
   // replays it at re-authz time. Optional — legacy callers (test fixtures,
   // schema-only paths) omit; new MCP handlers populate it from the actor.
+  /** See AgentRunRecord.statedSchedule. Only a start with a person present states one. */
+  statedSchedule?: AgentRunRecord["statedSchedule"];
   delegatedActorSnapshot?: string | null; launchScopeAnchor?: unknown; launchProducer?: string | null; // cinatra#3450 — launchProducer is the inventory key of the producer that launched this run, handed down by the launch fence and persisted verbatim; never derived here from the dispatch shape, the actor or the presence reading. cinatra#2809 — the IMMUTABLE vantage this run is LAUNCHED from, MINTED by the launching route through buildLaunchScopeAnchor and persisted verbatim; omitted by every headless / A2A / global writer, which persists none. Never inferred here from orgId/projectId/runBy: those move, and an address derived from a moving column moves with it.
   dependentInstallId?: string | null; // SERVER-ONLY trusted dispatch id (cinatra#1392 Gap 2) — never from client input
   humanPresent?: boolean | null; // cinatra#2067 presence discriminator; true only from interactive UI/chat run-start callers
@@ -1593,6 +1596,7 @@ export async function createAgentRun(
     // Derived by the snapshot module's own run-creation seam — see it for
     // why the scopes are decided HERE, at the primitive, and not at each
     // producer, and for why only an explicit human contributes a personal tier.
+    statedSchedule: input.statedSchedule ?? null,
     assignmentScopeSnapshot: buildRunCreationAssignmentScopeSnapshot(input), launchProducer: input.launchProducer ?? null, launchScopeAnchor: input.launchScopeAnchor ?? null, // cinatra#3450 — launchProducer is stamped here ONCE from the key the launch fence received, so the run's record names what started it; never inferred from another column, never backfilled and never updated afterwards (the run-update helpers use explicit column whitelists and this one is on none of them). cinatra#2809 — the IMMUTABLE vantage this run was LAUNCHED from, stamped from the launch route, minted by the launching route and stamped here once, never updated afterwards. Rides this line for the same reason the type fields above do: this module is at its file-size ceiling.
     // persist-at-dispatch OBO scope-ceiling chain (JSON-as-text; null = corrupt
     // anchor → fails closed at mint).

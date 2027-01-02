@@ -61,6 +61,7 @@
      theme gives the stock shadcn scale. */
   [data-theme="retro"] {
     --retro-radius-scale: 1;
+    --prompt-field-pad-y: 12px;
   }
   /* Table: the retro head cell is a mono kicker at 10px, uppercase, with a
      wide tracking. A class that a call site sets wins against each value. */
@@ -2508,20 +2509,68 @@
   font-size: 21px;
 }
 
-/* The message field of a conversation (cinatra#7076): the 8px corner, the
-   strong edge, the raised ground and the shadow. The component
-   (`PromptField`, its `primary` form) holds the field of the default pack in
-   utilities, so these rules sit outside the layers. The focus is on the field
-   and each control in it, and it draws no ring. */
-:where([data-theme="retro"]) [data-slot="prompt-field-primary"] {
-  border-color: var(--line-strong);
-  border-radius: var(--r-chip);
+/* The run had both shadow-lg and shadow-sm. The later utility, shadow-sm, wins. */
+:where([data-theme="retro"]) [data-slot="prompt-field"] {
+  gap: 4px;
+  padding: 0;
+  border-color: var(--line);
+  border-radius: var(--r-control);
   background-color: var(--surface-strong);
   box-shadow: var(--shadow-sm);
 }
-:where([data-theme="retro"]) [data-slot="prompt-field-primary"]:focus-within {
+:where([data-theme="retro"]) [data-conversation-composer] [data-slot="prompt-field"] {
+  border-color: var(--line-strong);
+  border-radius: var(--r-chip);
+}
+:where([data-theme="retro"]) [data-run-window-field] [data-slot="prompt-field"] {
+  border-color: var(--line);
+  border-radius: var(--r-control);
+}
+:where([data-theme="retro"]) [data-slot="prompt-field"]:focus-within {
   border-color: var(--border);
   box-shadow: var(--shadow-md);
+}
+:where([data-theme="retro"]) [data-slot="prompt-field-menu"] {
+  width: 32px;
+  height: 32px;
+  margin: 0 0 8px 8px;
+  opacity: 1;
+}
+:where([data-theme="retro"]) [data-slot="prompt-field-menu"] svg {
+  width: 16px;
+  height: 16px;
+}
+:where([data-theme="retro"]) :is([data-slot="prompt-field-text"], [data-slot="prompt-field-placeholder"]) {
+  padding-inline: 16px 56px;
+  line-height: 24px;
+}
+:where([data-theme="retro"]) [data-slot="prompt-field"]:has([data-slot="prompt-field-menu"])
+  :is([data-slot="prompt-field-text"], [data-slot="prompt-field-placeholder"]) {
+  padding-left: 4px;
+}
+:where([data-theme="retro"]) [data-slot="prompt-field-placeholder"] {
+  opacity: 1;
+}
+:where([data-theme="retro"]) [data-slot="prompt-field-text"][contenteditable="false"] {
+  opacity: 0.5;
+}
+:where([data-theme="retro"]) [data-slot="prompt-field-send"] {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  margin: 0;
+  width: 32px;
+  height: 32px;
+}
+:where([data-theme="retro"]) [data-slot="prompt-field-send"]:disabled {
+  background-color: var(--surface-muted);
+  color: var(--muted-foreground);
+  opacity: 0.5;
+}
+:where([data-theme="retro"]) [data-slot="prompt-field-send"] svg {
+  width: 14px;
+  height: 14px;
+  stroke-width: 2.5;
 }
 
 /* The same letter on the other tiles: 26/56 of the 64px, the 40px and the 32px tile. */

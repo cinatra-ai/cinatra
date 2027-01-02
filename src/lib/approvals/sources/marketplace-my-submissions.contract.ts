@@ -6,7 +6,7 @@ import {
   cappedCount,
   guardedCount,
   marketplaceAvailability,
-  resolveInstanceToken,
+  resolveSubmissionsToken,
 } from "./marketplace-shared";
 import type { ApprovalNavSource, ApprovalViewer, SourceCounts } from "./types";
 
@@ -27,7 +27,14 @@ export const marketplaceMySubmissionsContract = {
 
   async counts(viewer: ApprovalViewer): Promise<SourceCounts> {
     // "mine" counts the in-flight (still-pending, withdrawable) submissions.
-    const mine = await guardedCount(viewer, resolveInstanceToken(), `${SOURCE_ID}:mine`, async (token) => {
+    let login: string | undefined;
+    try {
+      login = resolveSubmissionsToken();
+    } catch {
+      // A count fails to zero, as a failed call of the marketplace does.
+      return { inbox: 0, mine: 0 };
+    }
+    const mine = await guardedCount(viewer, login, `${SOURCE_ID}:mine`, async (token) => {
       const client = createMarketplaceClient(token);
       const out = await client.extensionSubmissionListSelf();
       return cappedCount(out.submissions.filter((s) => s.status === "pending").length);

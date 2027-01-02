@@ -42,6 +42,8 @@ import {
   shapeObjectsUpdateInput,
 } from "./objects-update-seam";
 import { LATER_START_UNCONFIRMED, laterStartsRefusal, shapeLaterRunStarts, startLaterRuns, type LaterRunStart } from "./start-later-runs";
+import { PASSTHROUGH_TOOL_CLASSIFICATIONS, allowedInTestAgentRun } from "@/lib/authz/inventory-augment";
+import { TEST_RUN_REFUSED, TEST_RUN_REFUSED_SENTENCE, isTestAgentRun } from "@/lib/authz/test-agent-run";
 import { EXTENSION_SCOPED_TOOLS, shapeObjectsSaveManyInput } from "@/lib/extension-scoped-tools";
 import { EXTENSION_TOOL_REVIEW_TARGETS_KEY } from "@/lib/extension-tool-dispatch";
 import { EXTENSION_TOOL_STEP_UNPROVEN } from "@/lib/extension-scoped-tools-refusals";
@@ -460,6 +462,12 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
     // cinatra#3745: the publish check holds no release for this call, so no publishing step governs it.
     return stepRefused("passthrough_step_not_publishing");
   }
+  // cinatra#6310: this road has no MCP boundary for the tools of its list, so a test run's limits are asked here; a
+  // call a person released passes. A connector's declared step is asked at the boundary.
+  if (!publishCallClaim && declaredStep === null &&
+      !allowedInTestAgentRun(PASSTHROUGH_TOOL_CLASSIFICATIONS[tool]) && (await isTestAgentRun(run.id))) {
+    return NextResponse.json({ error: TEST_RUN_REFUSED_SENTENCE, code: TEST_RUN_REFUSED }, { status: 403 });
+  }
   let actor: PrimitiveActorContext;
   let alsActorContext: ActorContext;
   try {
@@ -601,7 +609,7 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
     // role, the typed draft, an agent, no skill) run before the release is used, so a refused draft leaves it unused.
     const authorProposal = tool === "agent_creation_request_propose";
     const draftNotSent = () => NextResponse.json(
-      { error: "A drafted agent is filed only after the person releases it on the run's publish card.", code: DRAFT_NOT_SENT },
+      { error: "A drafted agent is filed only after a person sends it on the paused step that asks about it, or releases it on the run's publish card.", code: DRAFT_NOT_SENT },
       { status: 403 },
     );
     const sentDraft = authorProposal && !publishCallClaim && verifiedExecutedSource
@@ -676,6 +684,14 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
         typeof shaped.artifactId === "string" &&
         typeof shaped.baseRepresentationRevisionId === "string"
       ) {
+        // cinatra#6310: a test run adds a revision only to an artifact of its own.
+        if (await isTestAgentRun(run.id)) {
+          const { artifactWrittenOnlyByRun } = await import("@/lib/artifacts/artifact-revision-append");
+          const own = { orgId: run.orgId, artifactId: shaped.artifactId, runId: run.id };
+          if (!(await artifactWrittenOnlyByRun(own).catch(() => false))) {
+            return NextResponse.json({ error: TEST_RUN_REFUSED_SENTENCE, code: TEST_RUN_REFUSED }, { status: 403 });
+          }
+        }
         // THE SAME WRITE AUTHORIZATION THE CREATE PATH TAKES (convergence
         // round). An append reaches the store directly, so the produces check,
         // the text-authorable form, the content cap and the declared target

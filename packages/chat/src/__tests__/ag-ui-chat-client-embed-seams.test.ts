@@ -11,14 +11,14 @@ afterEach(() => {
   globalThis.fetch = realFetch;
 });
 
-/** An empty, immediately-closing SSE body: streamAssistantTurn folds nothing,
- *  finds no runId, and resolves — enough to capture the request init. */
-function emptyOkResponse(): Response {
-  return new Response("", { status: 200 });
+/** The shortest whole answer: streamAssistantTurn resolves after ONE request,
+ *  enough to capture its init. (A stream without an event is an error, cinatra#7964.) */
+function finishedResponse(): Response {
+  return new Response(`data: ${JSON.stringify({ type: "RUN_FINISHED", threadId: "th1", runId: "r1" })}\n\n`, { status: 200 });
 }
 
 async function drive(opts: Partial<Parameters<typeof streamAssistantTurn>[0]> = {}) {
-  const fetchMock = vi.fn(async () => emptyOkResponse());
+  const fetchMock = vi.fn(async () => finishedResponse());
   globalThis.fetch = fetchMock as unknown as typeof fetch;
   await streamAssistantTurn({
     threadId: "th1",

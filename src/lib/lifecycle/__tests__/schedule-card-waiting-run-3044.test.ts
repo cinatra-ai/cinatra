@@ -164,6 +164,15 @@ describe("Confirm on the waiting run's card", () => {
     );
   });
 
+  it("opens on the stated time and sets that time on an unedited Confirm -7454", async () => {
+    resolveProposalForRun.mockResolvedValue({ ...WAITING, statedSchedule: SCHEDULED_ROWS });
+    const card = await resolveTriggerScheduleProposalCard({ ref: RUN_REF, ...READER });
+    expect(card.view).toMatchObject({ schedule: SCHEDULED_ROWS });
+    expect(armRunScheduleForActor).not.toHaveBeenCalled();
+    await decideTriggerScheduleProposal({ ref: RUN_REF, op: "confirm", ...READER, ...ROLE });
+    expect(armRunScheduleForActor).toHaveBeenCalledWith(expect.anything(), { runId: RUN_ID, schedule: SCHEDULED_ROWS });
+  });
+
   it("falls back to the row the card was drawn on when the press carried none", async () => {
     const outcome = await decideTriggerScheduleProposal({
       ref: RUN_REF,

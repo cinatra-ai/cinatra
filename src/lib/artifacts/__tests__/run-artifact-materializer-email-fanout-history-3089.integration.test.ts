@@ -1027,9 +1027,9 @@ async function seedAssertion(row: {
 
 async function seedRun(runId: string) {
   await sql(
-    `INSERT INTO ${q(S())}."agent_runs" (id, template_id, org_id, run_by, status, input_params, package_version)
-       VALUES ($1, $2, $3, $4, 'running', '{}', $5)`,
-    [runId, TEMPLATE, ORG, USER, producer.packageVersion],
+    `INSERT INTO ${q(S())}."agent_runs" (id, template_id, org_id, run_by, status, input_params, package_version, obo_ceiling)
+       VALUES ($1, $2, $3, $4, 'running', '{}', $5, $6)`,
+    [runId, TEMPLATE, ORG, USER, producer.packageVersion, JSON.stringify([{ tier: "organization", id: ORG }])],
   );
 }
 
@@ -1081,7 +1081,7 @@ async function seedHistory() {
   // The body an earlier run's producer binding filed through the ledger, over
   // the SAME bytes as the send's first draft: the fan-out's own write of those
   // bytes then reaches a content-addressed resource row that already exists.
-  const ownership = await materializer.resolveRunScopeOwnership({ templateId: TEMPLATE, runId: RUN_OLD, orgId: ORG });
+  const ownership = await materializer.resolveRunScopeOwnership({ runId: RUN_OLD, orgId: ORG });
   const bound = await materializer.writeClaimedArtifact({
     runId: RUN_OLD,
     orgId: ORG,

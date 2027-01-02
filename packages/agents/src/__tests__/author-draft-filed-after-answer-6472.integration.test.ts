@@ -210,7 +210,7 @@ async function file(run: Run, draft = DRAFT): Promise<{ status: number; body: Re
   return { status: res.status, body: (await res.json()) as Record<string, unknown> };
 }
 const REFUSED = { status: 403, body: { code: "proposal_needs_a_released_decision",
-  error: "A drafted agent is filed only after the person releases it on the run's publish card." } };
+  error: "A drafted agent is filed only after a person sends it on the paused step that asks about it, or releases it on the run's publish card." } };
 
 const proposals = async () => (await admin.query(`SELECT * FROM ${S}."agent_creation_request" ORDER BY created_at`)).rows;
 const uses = async (run: Run) =>
@@ -338,6 +338,15 @@ describe.skipIf(!HAS_DB)("the author agent's draft (cinatra#6472)", () => {
     await nothingFiled(run);
   });
 
+  it("is not filed when the run paused again after the send and that pause has no stored question", async () => {
+    const run = await answeredRun();
+    // The move a review pause makes: the run takes the task of that pause, and no question is stored for it.
+    await store.transitionRunStatus(run.id, "running", "pending_approval", { pauseTaskId: `task-${randomUUID()}` }, AUTHORITY);
+    await goesOn(run);
+    expect(await file(run)).toEqual(REFUSED);
+    await nothingFiled(run);
+  });
+
   it("is not filed after a retry of the run for an answer given before it", async () => {
     const run = await answeredRun();
     const attempt = randomUUID();
@@ -348,8 +357,10 @@ describe.skipIf(!HAS_DB)("the author agent's draft (cinatra#6472)", () => {
   });
 
   it("is not filed for the send of another run", async () => {
-    const [own] = [await answeredRun({ answers: [] }), await answeredRun()];
+    const [own, other] = [await answeredRun({ answers: [] }), await answeredRun()];
     expect(await file(own)).toEqual(REFUSED);
+    await nothingFiled(own);
+    await nothingFiled(other);
   });
 
   it("leaves the send unused when the limit on open proposals is reached", async () => {
