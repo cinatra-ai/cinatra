@@ -156,7 +156,7 @@ export async function confirmRunRecommendationAction(input: {
  * SKIP: persist durable skip evidence — the RUN-LEVEL skip record (the marker
  * the settled card reads, keyed by run_id and VERIFIED before any release) plus
  * one `user_skipped` rejected row per candidate the row actually offered — write
- * NO selection row (the run falls back to the computed default set), then
+ * NO selection row (the run uses no assigned skills), then
  * release the hold and dispatch.
  *
  * The evidence write is NOT best-effort (cinatra#2794): a skip whose marker does

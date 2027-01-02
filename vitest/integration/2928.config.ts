@@ -72,6 +72,9 @@ export default defineConfig({
       "src/lib/__tests__/project-skills-of-the-organization-8241.integration.test.ts",
       // cinatra#7455 — a call that names its skill file keeps the assigned skills of the run's package.
       "src/lib/__tests__/bridge-explicit-skill-path-7455.integration.test.ts",
+      // cinatra#7455 — the same tier: which skills reach the model step for the
+      // answer a person gave at the Skills step, also in a repeated schedule's run.
+      "src/lib/__tests__/the-skill-choice-reaches-the-step-7455.integration.test.ts",
       // cinatra#7455 — the auditor names only skills delivered to the run.
       "src/lib/__tests__/the-audit-names-delivered-skills-7455.integration.test.ts",
       // cinatra#7807 — a personal chat is read by its owner alone.

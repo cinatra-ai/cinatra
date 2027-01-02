@@ -123,6 +123,7 @@ export type AssignedSkillTierDeps = {
    */
   resolveAssignability?: (
     skillIds: readonly string[],
+    strictScan?: boolean,
   ) => Promise<Map<string, SkillAssignability>>;
   /**
    * I/O agent resolution, used ONLY when the caller has no population to hand
@@ -146,6 +147,16 @@ export type AssignedSkillTierDeps = {
    * delivered assignments must come from scopes somebody actually granted it.
    */
   runScope?: AssignedSkillDeliveryScope;
+  /**
+   * How many assigned skills the resolution keeps. Default = the limit per run.
+   * A caller that checks a choice keeps them all.
+   */
+  cap?: number;
+  /**
+   * The revalidation is asked to scan the extensions strict, for a caller that
+   * checks a choice.
+   */
+  strictScan?: boolean;
   /**
    * Rows from the OLDER custom-assignment store, already carrying their scope
    * as (`scopeKind`, `scopeId`), per cinatra#2815 S3.
@@ -200,7 +211,7 @@ function customOnlySelection(deps: AssignedSkillTierDeps): string[] {
   return resolveEffectiveAssignedSkills(deps.customScopeRows ?? [], {
     snapshot: deps.runScope?.snapshot,
     durableOrgId: deps.runScope?.durableOrgId ?? null,
-    cap: EFFECTIVE_ASSIGNED_SKILLS_PER_RUN_CAP,
+    cap: deps.cap ?? EFFECTIVE_ASSIGNED_SKILLS_PER_RUN_CAP,
   }).skillIds;
 }
 
@@ -243,14 +254,16 @@ function degraded(
  * needed a rebuild to be correct would be asserting that the catalog is stale
  * at rest — which is the rebuild's problem, not this tier's.
  *
- * NOTHING ELSE MOVES: the other two leaf reads keep the predicate's defaults,
+ * NOTHING ELSE MOVES: the other two leaf reads keep the predicate's defaults
+ * (the scan runs strict when a caller that checks a choice asks for it),
  * the conjuncts are untouched, and the predicate stays fail-closed end to end —
  * a snapshot read that THROWS still refuses every id rather than approving one.
  */
-function revalidateAgainstCatalogSnapshot(
+export function revalidateAgainstCatalogSnapshot(
   skillIds: readonly string[],
+  strictScan?: boolean,
 ): Promise<Map<string, SkillAssignability>> {
-  return resolveSkillAssignability(skillIds, { readCatalog: readCatalogSnapshotSource });
+  return resolveSkillAssignability(skillIds, { readCatalog: readCatalogSnapshotSource, strictScan });
 }
 
 /**
@@ -363,7 +376,7 @@ export async function resolveAssignedSkillTier(
     {
       snapshot: deps.runScope?.snapshot,
       durableOrgId: deps.runScope?.durableOrgId ?? null,
-      cap: EFFECTIVE_ASSIGNED_SKILLS_PER_RUN_CAP,
+      cap: deps.cap ?? EFFECTIVE_ASSIGNED_SKILLS_PER_RUN_CAP,
     },
   );
   // Which store won a pick decides which gate it still owes, not whether it was
@@ -422,7 +435,8 @@ export async function resolveAssignedSkillTier(
   // ---- (3) resolution-time REVALIDATION --------------------------------
   let verdicts: Map<string, SkillAssignability>;
   try {
-    verdicts = await (deps.resolveAssignability ?? revalidateAgainstCatalogSnapshot)(orderedIds);
+    const revalidate = deps.resolveAssignability ?? revalidateAgainstCatalogSnapshot;
+    verdicts = await (deps.strictScan ? revalidate(orderedIds, true) : revalidate(orderedIds));
   } catch (err) {
     // The predicate is itself fail-closed, so a throw here means the seam broke
     // rather than a conjunct refusing. Either way: withhold everything, proceed.

@@ -48,10 +48,16 @@ export async function readCatalogSnapshotSource(): Promise<{ skills: PersistedSk
   return { skills: snapshot.skills };
 }
 
-/** The on-disk extension SCAN (the authority for skill-id ownership + roles). */
-export async function scanExtensionsSource(): Promise<SkillExtensionDescriptor[]> {
+/**
+ * The on-disk extension SCAN (the authority for skill-id ownership + roles).
+ * `strict`, for the check of a recorded choice, rethrows what the scan otherwise
+ * answers as "that package is not there".
+ */
+export async function scanExtensionsSource(
+  options?: { strict?: boolean },
+): Promise<SkillExtensionDescriptor[]> {
   const { scanSkillExtensions } = await import("./extension-skill-resolver");
-  return scanSkillExtensions();
+  return scanSkillExtensions(options?.strict ? { strict: true, choiceCheck: true } : options);
 }
 
 /**

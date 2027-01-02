@@ -323,6 +323,11 @@ export type AssignabilityDeps = {
   /** Extension scan. Default = the real filesystem scan. */
   scanExtensions?: () => Promise<SkillExtensionDescriptor[]>;
   /**
+   * The default scan runs strict: a package it cannot read refuses as
+   * `lifecycle-read-failed` and never as `no-owning-extension`.
+   */
+  strictScan?: boolean;
+  /**
    * Aggregated canonical install status by package name. Default = the
    * extensions package's `readEffectiveStatusByPackageNames`, reached through
    * a dynamic import because `@cinatra-ai/skills` must never hard-depend on
@@ -354,7 +359,7 @@ export async function resolveSkillAssignability(
   if (wanted.length === 0) return out;
 
   const readCatalog = deps.readCatalog ?? readCatalogSource;
-  const scanExtensions = deps.scanExtensions ?? scanExtensionsSource;
+  const scanExtensions = deps.scanExtensions ?? (() => scanExtensionsSource({ strict: deps.strictScan }));
   const readInstallStatus = deps.readInstallStatus ?? readInstallStatusSource;
 
   let catalog: { skills: PersistedSkill[] };

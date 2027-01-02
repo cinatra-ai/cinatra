@@ -25,6 +25,7 @@ vi.mock("@cinatra-ai/agents/run-model-store", async (original) => {
     keepRunModel: store.keepRunModel.mockImplementation(keepRunModel),
   };
 });
+vi.mock("@/lib/run-selected-skill-revisions", () => ({ readRunSkillChoice: () => ({ kind: "unanswered" }) }));
 vi.mock("server-only", () => ({}));
 vi.mock("@cinatra-ai/llm", async () => await vi.importActual("../../../../../packages/llm/src/index"));
 vi.mock("../../../../../packages/llm/src/registry", async (original) => ({
@@ -41,7 +42,7 @@ vi.mock("../attachment-resolver-ports", () => ({
 }));
 vi.mock("@/lib/a2a-auth", () => ({ verifyLangGraphBridgeToken: async () => ({ ok: false }) }));
 vi.mock("@/lib/agents-store", () => ({ getAssignedSkillIdsForAgent: async () => [] }));
-vi.mock("@/lib/agent-run-actor-resolve", () => ({ resolveAgentRunMcpActor: async () => null }));
+vi.mock("@/lib/agent-run-actor-resolve", () => ({ resolveAssignedSkillIdsForRun: async () => [], resolveAgentRunMcpActor: async () => null }));
 vi.mock("@cinatra-ai/skills", () => ({
   resolveDeclaredSkillEdgeForExtensionDir: async () => null,
   getCustomSkillForCurrentUserAndAgent: async () => null,

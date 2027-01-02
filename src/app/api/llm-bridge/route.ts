@@ -36,7 +36,6 @@ import {
   resolveDeclaredSkillEdgeForExtensionPackage,
 } from "@cinatra-ai/skills";
 import { TEST_RUN_REFUSED, isTestAgentRun } from "@/lib/authz/test-agent-run";
-import { getAssignedSkillIdsForAgent } from "@/lib/agents-store";
 import { readSkillLifecycleStates } from "@/lib/database";
 import {
   recordSkillExposure,
@@ -44,7 +43,7 @@ import {
   incrementSkillInvocation,
   type SkillKind,
 } from "@/lib/agent-run-skills-used";
-import { readRunSelectedSkillRevisions } from "@/lib/run-selected-skill-revisions";
+import { readRunSkillChoice } from "@/lib/run-selected-skill-revisions";
 import { readRevisionBundleFromDatabase } from "@/lib/skill-bundle-store";
 import {
   resolveInjectedSkillSet,
@@ -107,7 +106,8 @@ import {
 import { issueAgentRunMcpActorToken } from "@/lib/agent-run-mcp-actor-token";
 import {
   resolveAgentRunMcpActor,
-  resolveAssignedSkillsActorForRun,
+  resolveAssignedSkillIdsForRun,
+  resolveSkillIdsForRecordedChoice,
 } from "@/lib/agent-run-actor-resolve";
 import {
   verifyRunToken,
@@ -624,12 +624,16 @@ function ownSkillIds(catalogSkillId: string | null, derivedSkillId: string): str
  * chosen revision that cannot be read throws, as it does for an injected skill.
  */
 async function readChosenOwnSkill(
-  run: { id: string } | null,
+  run: VettedRunHandle,
   skillIds: readonly string[],
+  assignments: AgentRunInjectionPortsInput["resolveAssignedSkillIds"],
 ): Promise<PinnedSkillRevision | null> {
   if (!run) return null;
-  const chosen = await runSelectedSkills({ runId: run.id });
-  const pick = chosen.find((ref) => skillIds.includes(ref.skillId));
+  const chosen = runSelectedSkills({ runId: run.id });
+  const matches = chosen?.filter((ref) => skillIds.includes(ref.skillId));
+  if (!matches?.length) return null;
+  const permitted = await assignments(run.runBy ?? null, "run");
+  const pick = matches.find((ref) => permitted.includes(ref.skillId));
   return pick
     ? readPinnedSkillRevision(pick.skillId, pick.revisionId, readRevisionBundleFromDatabase)
     : null;
@@ -643,7 +647,6 @@ type BridgeOwnSkill = {
   skillIds: readonly string[];
   /** The declared skill edge it was found through, if any. */
   declaredEdgeSkillId: string | null;
-  agentPackageName: string | undefined;
 };
 
 async function resolveBridgeSkillContent(
@@ -651,7 +654,8 @@ async function resolveBridgeSkillContent(
     agent_id?: string;
     skill_source_path?: string;
   },
-  run: { id: string; templateId?: string | null } | null,
+  run: Awaited<ReturnType<typeof readAgentRunById>>,
+  assignments: AgentRunInjectionPortsInput["resolveAssignedSkillIds"],
 ): Promise<BridgeOwnSkill> {
   // Resolve a candidate path (explicit input OR conventional auto-discovery).
   const autoDiscoverSkillPath = discoverBridgeSkillPath;
@@ -684,7 +688,6 @@ async function resolveBridgeSkillContent(
     if (edge) candidateSkillPath = edge.sourcePath;
   }
   const undelivered: BridgeOwnSkill = {
-    agentPackageName,
     content: "",
     skillIds: [],
     declaredEdgeSkillId: edge?.skillId ?? null,
@@ -712,7 +715,7 @@ async function resolveBridgeSkillContent(
 
   const { catalogSkillId } = matched;
   const skillIds = ownSkillIds(catalogSkillId, bridgeSkillIdentity(edge, resolvedPath).skillId);
-  const chosen = matched.entry ? null : await readChosenOwnSkill(run, skillIds);
+  const chosen = matched.entry ? null : await readChosenOwnSkill(run, skillIds, assignments);
 
   // Read the router + its ONE-HOP references. cinatra#2091 S4: the media branch
   // is the ONE place a skill reaches an INLINE-mechanism provider (Gemini) as
@@ -810,43 +813,16 @@ async function declaredDependencySkills(
   }
 }
 
-/**
- * The run's authoritative selected-revision set when one exists, else today's
- * computed assignment. This is the SAME set-vs-computed seam the execution
- * snapshot uses; the selected set additionally carries the PINNED revision id,
- * which now rides all the way into the injected member.
- */
-function runSelectedSkills(input: {
-  runId?: string;
-}): Promise<InjectionSkillRef[]> {
-  return (async () => {
-    if (input.runId) {
-      let selected: ReturnType<typeof readRunSelectedSkillRevisions> = [];
-      try {
-        selected = readRunSelectedSkillRevisions(input.runId);
-      } catch (err) {
-        // Best-effort, exactly as the pre-contract bridge read was: a
-        // selection-read failure falls back to the computed assignment rather
-        // than failing the request.
-        console.warn(
-          `[skill-injection] selected-skill-revision read failed for run ${input.runId}:`,
-          err instanceof Error ? err.message : String(err),
-        );
-        selected = [];
-      }
-      if (selected.length > 0) {
-        const seen = new Set<string>();
-        const refs: InjectionSkillRef[] = [];
-        for (const row of selected) {
-          if (seen.has(row.skillId)) continue;
-          seen.add(row.skillId);
-          refs.push({ skillId: row.skillId, revisionId: row.skillRevisionId });
-        }
-        return refs;
-      }
-    }
-    return [];
-  })();
+/** Only null falls back to all assignments. An empty list is an explicit choice. */
+function runSelectedSkills(input: { runId?: string }): InjectionSkillRef[] | null {
+  if (!input.runId) return null;
+  const choice = readRunSkillChoice(input.runId);
+  if (choice.kind === "unanswered") return null;
+  if (choice.kind === "none") return [];
+  return choice.selections.map(({ skillId, skillRevisionId }) => ({
+    skillId,
+    revisionId: skillRevisionId,
+  }));
 }
 
 export type AgentRunInjectionPortsInput = {
@@ -878,6 +854,7 @@ export type AgentRunInjectionPortsInput = {
    */
   resolveAssignedSkillIds: (
     actorUserId: string | null,
+    scope: "run" | "dispatch",
   ) => Promise<readonly string[]>;
   /**
    * Filter a resolved personal delta down to the runtime-deliverable ones
@@ -901,13 +878,8 @@ export function buildAgentRunInjectionPorts(
 
   return {
     async authorizeAgentRun(intent): Promise<InjectionAuthorization> {
-      // The AGENT axis is the caller's declaration on this surface — the bridge
-      // has always resolved assignments by the dispatched `agent_id`, and a run
-      // row carries no agent identity to bind it against. This comparison is
-      // therefore a DRIFT guard (the intent must name what the surface passed),
-      // not an authorization of the agent. The axis that IS authorized is the
-      // OWNER: `runOwnerUserId` below comes only from the server-verified run,
-      // and it alone gates the personal delta and the scope-aware actor.
+      // Guard against drift in the dispatch identity. Only unanswered runs
+      // use that identity for assignments. Choices belong to the verified run.
       if (intent.agentId !== input.agentId) {
         return {
           ok: false,
@@ -942,12 +914,15 @@ export function buildAgentRunInjectionPorts(
     },
 
     async resolveRunRecommendedSkills({ runId, actorUserId }) {
-      const selected = await runSelectedSkills({ runId });
-      if (selected.length > 0) return withoutExcluded(selected);
+      const selected = runSelectedSkills({ runId });
+      if (selected?.length === 0) return [];
       const assigned = await input.resolveAssignedSkillIds(
-        actorUserId ?? null,
+        actorUserId ?? null, selected === null ? "dispatch" : "run",
       );
-      return withoutExcluded(assigned.map((skillId) => ({ skillId })));
+      if (selected === null) return withoutExcluded(assigned.map((skillId) => ({ skillId })));
+
+      const permitted = new Set(assigned);
+      return withoutExcluded(selected.filter(({ skillId }) => permitted.has(skillId)));
     },
 
     async resolvePersonalDelta({ agentId, userId }) {
@@ -965,6 +940,56 @@ export function buildAgentRunInjectionPorts(
   };
 }
 
+/** A chosen skill that is still assigned and cannot be delivered to the step. */
+class ChosenSkillNotDeliverableError extends Error {
+  readonly code = "SKILL_NOT_DELIVERABLE";
+  constructor(skillId: string, reason: string) {
+    super(`The chosen skill ${skillId} cannot be delivered to this run (reason: ${reason}).`);
+    this.name = "ChosenSkillNotDeliverableError";
+  }
+}
+
+// The assigned skills a step is checked against: for a choice the list of the
+// RUN's own agent, whatever agent the request names; for a run nobody answered
+// the list of the agent the request names, so a step of a child agent keeps that
+// agent's own skills. The run's list is shared with the separately mounted own
+// skill and read only when needed. A read that fails stops the step of a run with
+// a choice: an unread assignment would drop a chosen skill without a word.
+export function bridgeAssignments(
+  run: Awaited<ReturnType<typeof readAgentRunById>>,
+  dispatchAgentId: string | undefined,
+): AgentRunInjectionPortsInput["resolveAssignedSkillIds"] {
+  let permitted: readonly string[] | undefined;
+  return async (_actorUserId, scope) => {
+    if (scope === "run" && permitted) return permitted;
+    let agentId: string | null | undefined = dispatchAgentId;
+    if (scope === "run") {
+      const template = run?.templateId ? await readAgentTemplateById(run.templateId) : null;
+      agentId = template?.packageName;
+      if (!agentId) throw new Error("The agent of a run with chosen skills could not be read.");
+    } else {
+      agentId = (await readRunAgentPackageName(run, dispatchAgentId)) ?? dispatchAgentId;
+    }
+    // Both ports derive the owner from this same vetted run. No owner resolves actor-less.
+    // "run" checks a recorded choice; "dispatch" is the list of a run without one.
+    const stopped: [skillId: string, reason: string][] = [];
+    const ids = !agentId
+      ? []
+      : scope === "run"
+        ? await resolveSkillIdsForRecordedChoice(run, agentId, (...skill) => void stopped.push(skill))
+        : await resolveAssignedSkillIdsForRun(run, agentId, { failOnReadError: false });
+    if (stopped[0]) {
+      // A chosen skill that cannot be delivered stops the step by name.
+      const [skillId, reason] = stopped[0];
+      console.warn(`[skill-injection] run ${run?.id} stops: chosen skill ${skillId} (${reason})`);
+      if (reason === "archived" || reason === "not-installed") throw new SkillNotInstalledError(skillId);
+      throw new ChosenSkillNotDeliverableError(skillId, reason);
+    }
+    if (scope === "run") permitted = ids;
+    return ids;
+  };
+}
+
 /**
  * The skills of one model step: those chosen when the run was started, else
  * those a person assigned, with the declared dependency and the personal
@@ -973,8 +998,8 @@ export function buildAgentRunInjectionPorts(
  * proved it owns, never one a body field claims.
  */
 async function resolveBridgeInjectedSkills(input: {
+  assignments: AgentRunInjectionPortsInput["resolveAssignedSkillIds"];
   agentId: string | undefined;
-  agentPackageName: string | undefined;
   run: Awaited<ReturnType<typeof readAgentRunById>>;
   declaredEdgeSkillId: string | null;
   alreadyDeliveredSkillIds: ReadonlySet<string>;
@@ -1004,26 +1029,7 @@ async function resolveBridgeInjectedSkills(input: {
     // Excluded from EVERY rank (an assignment can name the same id), so the
     // own bundle is delivered exactly once and counted once.
     alreadyDeliveredSkillIds,
-    // #1401 — a TRUSTWORTHY actor derived from the SAME vetted run handle, so
-    // ownership-scoped (team/project/org/workspace) assignments reach the run.
-    // Fail-closed: an unverifiable identity yields `undefined` and the resolver
-    // falls back to EXACTLY today's actor-less delivery, never more.
-    resolveAssignedSkillIds: async (actorUserId) => {
-      if (!agentId) return [];
-      const assignedSkillsActor = actorUserId
-        ? await resolveAssignedSkillsActorForRun(run)
-        : undefined;
-      // cinatra#2815 S3 — the FROZEN scopes ride the same vetted handle. An
-      // unattributable dispatch (no run) carries no snapshot, and the chain
-      // then resolves the sole legacy fallback rather than the package-wide
-      // set: strictly less than the run-bound path, exactly as the owner axis
-      // above already is.
-      const runScope = {
-        snapshot: run?.assignmentScopeSnapshot ?? undefined,
-        durableOrgId: run?.orgId ?? null,
-      };
-      return getAssignedSkillIdsForAgent(input.agentPackageName ?? agentId, assignedSkillsActor, runScope);
-    },
+    resolveAssignedSkillIds: input.assignments,
     // A3 (cinatra#1363): a personal delta whose lifecycle_state is not
     // runtime-deliverable (archived/draft/unknown) is withheld, fail-closed.
     isPersonalDeltaDeliverable: (skillId) =>
@@ -1369,7 +1375,9 @@ export async function POST(req: Request): Promise<Response> {
   try {
     return await handleBridge(req, (release) => { releases.push(release); });
   } catch (error) {
-    if (isSkillNotInstalled(error)) return NextResponse.json({ code: error.code, error: error.message }, { status: 422 });
+    if (isSkillNotInstalled(error) || error instanceof ChosenSkillNotDeliverableError) {
+      return NextResponse.json({ code: error.code, error: error.message }, { status: 422 });
+    }
     throw error;
   } finally {
     for (const release of releases) await release();
@@ -1662,6 +1670,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
 
   // cinatra#4150 — no publish without a released decision, enforced at the call,
   // before any provider is reached. The step is the verified step above, or none.
+  const assignments = bridgeAssignments(runFromToken, body.agent_id);
   let claimedDecisionId: string | undefined;
   if (callRun && !(await publishCallAllowed(callRun, verifiedStepId, (release, claim) => {
     holdRelease(release);
@@ -1817,7 +1826,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     // SKILL.md content reaches the provider via `system`. SKILL goes first
     // (it carries the agent's instructions); any caller-supplied body.system
     // is appended for supplementary context.
-    const ownSkill = await forRunSkills(() => resolveBridgeSkillContent(body, runFromToken));
+    const ownSkill = await forRunSkills(() => resolveBridgeSkillContent(body, runFromToken, assignments));
     // cinatra#6800: the skills chosen at run start or assigned by a person, by
     // the text road's own resolution. A media call runs no tool loop and
     // `generateFromMediaFile` takes text only, so they arrive as instruction
@@ -1825,7 +1834,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     // one per-request budget the agent's own skill has already drawn on.
     const injectedSkills = await forRunSkills(() => resolveBridgeInjectedSkills({
       agentId: body.agent_id,
-      agentPackageName: ownSkill.agentPackageName,
+      assignments,
       run: runFromToken,
       declaredEdgeSkillId: ownSkill.declaredEdgeSkillId,
       alreadyDeliveredSkillIds: new Set(ownSkill.skillIds),
@@ -2059,6 +2068,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
       // code. The run context isn't set until later in the route, so no
       // cleanup is needed here.
       console.error("[llm-bridge] media branch failed:", err);
+      if (isSkillNotInstalled(err) || err instanceof ChosenSkillNotDeliverableError) return NextResponse.json({ code: err.code, error: err.message }, { status: 422 });
       if (err instanceof BridgeUrlError) {
         return NextResponse.json(
           { error: err.message, code: err.code, url: body.media?.url ?? null },
@@ -2218,8 +2228,9 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
         for (const id of mountedSkillIds) bridgeMountedSkillIds.add(id);
         let chosen: PinnedSkillRevision | null;
         try {
-          chosen = matched.entry ? null : await readChosenOwnSkill(runFromToken, mountedSkillIds);
+          chosen = matched.entry ? null : await readChosenOwnSkill(runFromToken, mountedSkillIds, assignments);
         } catch (err) {
+          if (isSkillNotInstalled(err) || err instanceof ChosenSkillNotDeliverableError) throw err;
           // The step stops and says why, as an unreadable injected skill does below.
           const detail = err instanceof Error ? err.message : "Internal server error";
           console.error("[llm-bridge] the agent's own chosen skill cannot be delivered:", err);
@@ -2315,7 +2326,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     // longer NAMES the skills it wants: it declares the `agent-run` INTENT and
     // `resolveInjectedSkillSet` derives the members itself — declared runtime
     // skill dependencies (the S3 projection) -> the run's authoritative
-    // selected-revision set (else today's computed assignment) -> the personal
+    // choice (assigned skills only if unanswered) -> the personal
     // delta — then ranks them and applies the hard cap of 8 TOTAL, delta
     // included. Every prior authorization property is preserved and now lives in
     // ONE place: the ports close over `runForPorts` (the run this request
@@ -2325,7 +2336,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     // claims any other run is refused outright.
     const injectedSkills = await forRunSkills(() => resolveBridgeInjectedSkills({
       agentId: body.agent_id,
-      agentPackageName,
+      assignments,
       run: runForPorts,
       declaredEdgeSkillId: declaredSkillEdge?.skillId ?? null,
       alreadyDeliveredSkillIds: bridgeMountedSkillIds,
@@ -2912,7 +2923,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     await recordFiledAnswer(verifiedExecutedSource, policyRead.filed, response);
     return response;
   } catch (err) {
-    if (isSkillNotInstalled(err)) throw err;
+    if (isSkillNotInstalled(err) || err instanceof ChosenSkillNotDeliverableError) throw err;
     const message = err instanceof Error ? err.message : "Internal server error";
     const stack = err instanceof Error ? err.stack : undefined;
     console.error("[llm-bridge] LLM task failed:", message, stack);

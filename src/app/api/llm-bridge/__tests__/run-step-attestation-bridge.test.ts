@@ -130,6 +130,7 @@ const {
   }): Promise<void> => {}),
 }));
 
+vi.mock("@/lib/run-selected-skill-revisions", () => ({ readRunSkillChoice: () => ({ kind: "unanswered" }) }));
 vi.mock("server-only", () => ({}));
 // cinatra#8217: this file has no database; the entries are read and name no agent.
 vi.mock("@/lib/extension-capability-ownership-grants", async (importOriginal) => ({
@@ -194,6 +195,7 @@ vi.mock("@/lib/agent-run-mcp-actor-token", () => ({
 // cinatra#4150: the tool list the product's server serves the run (its own registration pass).
 vi.mock("@/lib/mcp-server", () => ({ listAgentRunServedReadOnlyToolNames: listAgentRunServedReadOnlyToolNamesMock }));
 vi.mock("@/lib/agent-run-actor-resolve", () => ({
+  resolveAssignedSkillIdsForRun: async () => [],
   resolveAgentRunMcpActor: resolveAgentRunMcpActorMock,
 }));
 vi.mock("@cinatra-ai/agents", async () => {

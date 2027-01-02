@@ -17,7 +17,7 @@
 // `undefined` rather than becoming an empty label.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { chmod, mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 
@@ -253,6 +253,38 @@ describe("scanSkillExtensions — strict completeness (cinatra#2398)", () => {
       "good-skill",
     ]);
   });
+
+  // Root lists a folder whatever its mode says.
+  it.skipIf(process.getuid?.() === 0)(
+    "for the check of a choice passes a folder no package scope can name, and no other",
+    async () => {
+      await writeExtension({
+        vendor: "acme",
+        pkgDir: "good-skill",
+        name: "@acme/good-skill",
+        kind: "skill",
+        slugs: ["do-thing"],
+      });
+      const choice = { strict: true, choiceCheck: true };
+      const found = () => scanSkillExtensions(choice).then(
+        (all) => all.map((e) => e.pkgDirName),
+        (err: Error) => err.message,
+      );
+      const noVendor = path.join(tmpDir, "extensions", "lost+found");
+      const vendor = path.join(tmpDir, "extensions", "other-vendor");
+      await mkdir(noVendor, { mode: 0o000 });
+      try {
+        expect(await found()).toEqual(["good-skill"]);
+        // A caller that retires rows is answered as before.
+        await expect(scanSkillExtensions({ strict: true })).rejects.toThrow("EACCES");
+        await mkdir(vendor, { mode: 0o000 });
+        expect(await found()).toContain("EACCES");
+      } finally {
+        await chmod(noVendor, 0o700);
+        await chmod(vendor, 0o700).catch(() => {});
+      }
+    },
+  );
 
   it("agrees with the fail-soft scan when nothing is broken", async () => {
     await writeExtension({

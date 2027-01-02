@@ -3,15 +3,11 @@
  * S3, Point R).
  *
  * The server-side seam that ties the policy lattice (recommendation checkpoint)
- * + the request-aware scorer + the immutable per-run selection store into the
+ * + the request-aware scorer + the per-run selection store into the
  * three run-start motions:
  *
- *   - HEADLESS auto-apply (`autoApplyHeadlessRecommendation`): the
- *     execution-worker path. A worker run has no present human, so the lattice
- *     default (`humanPresent:false ⇒ skip`) means this is a NO-OP unless an org
- *     `required` bound fires the checkpoint; when it fires, the top
- *     recommendations are auto-applied immediately. A headless run NEVER parks
- *     (epic decision 6).
+ *   - HEADLESS auto-apply only runs when the run has no answer and the
+ *     organization requires recommendations. It never parks.
  *   - HUMAN confirm (`confirmRunSkillSelection`): the chip-row path. A present
  *     human confirms/adjusts the recommendation set; the confirmed pinned
  *     revisions are written with `recommended_confirmed`/`user_forced`, and the
@@ -50,6 +46,7 @@ import { resolveOrgPolicyRule, POLICY_ARTIFACT_TYPE_WILDCARD } from "./lifecycle
 import {
   replaceRunSelectedSkillRevisionsBeforeStart,
   readRunRecommendationOfferedSet,
+  readRunSkillChoice,
   writeRunSelectedSkillRevisions,
   writeRunRejectedRecommendations,
 } from "@/lib/run-selected-skill-revisions";
@@ -140,18 +137,15 @@ export type AutoApplyHeadlessResult =
   | { mode: "auto_applied"; reason: string; written: number; selection: RunSkillSelectionEntry[] };
 
 /**
- * Evaluate the recommendation checkpoint for a HEADLESS run and, if the lattice
- * fires it (org `required`), auto-apply the top recommendations into the
- * immutable per-run selection set. A no-op (no write) when the checkpoint does
- * not fire — so the run falls back to today's computed assignment, unchanged.
- * NEVER parks.
- *
- * Best-effort by contract: a recommendation write must never fail a run, so the
- * caller wraps this; here we only surface the outcome.
+ * A failed choice read throws before any policy lookup or write.
  */
 export async function autoApplyHeadlessRecommendation(
   input: AutoApplyHeadlessInput,
 ): Promise<AutoApplyHeadlessResult> {
+  if (readRunSkillChoice(input.runId).kind !== "unanswered") {
+    return { mode: "skipped", reason: "The run already has a skill choice.", written: 0 };
+  }
+
   // Resolve the org bound for the recommendation checkpoint. Without an orgId we
   // cannot resolve an org `required` bound, so the checkpoint stays silent →
   // headless default skip (unchanged behavior).
@@ -324,7 +318,7 @@ function persistRejectedHalf(
 }
 
 /**
- * Persist a human's confirmed/adjusted selection as the immutable per-run set,
+ * Persist a human's confirmed selection before start,
  * and return the accepted/rejected efficacy split.
  *
  * WHAT IS ENFORCED (cinatra#2906) — stated as behaviour the code holds, not as
@@ -338,34 +332,22 @@ function persistRejectedHalf(
  *     written at its offered revision, because no confirm-time scoring is
  *     consulted at all;
  *   · a kept skill the offer can no longer honour — no longer assigned to this
- *     agent, or no longer in the installed catalogue — REFUSES the whole confirm
- *     with a typed reason BEFORE anything is written. Never a silent
- *     substitution, never a silent drop, and never an empty set that delivery
- *     would read as "no set" and replace with the computed assignment;
+ *     agent in any scope of the run, or no longer in the installed catalogue —
+ *     REFUSES the whole confirm with a typed reason BEFORE anything is written.
+ *     Never a silent substitution and never a silent drop;
  *   · the efficacy split and its durable rejected rows are measured against the
  *     claimed OFFER - the set this hold put to the run - so the tally states
  *     what was actually asked rather than what a later scoring would have.
  *
- * A hold that OWNS no offer is scored at confirm time, so a hold whose draw could
- * not record one stays decidable. That is the ONLY fall-through: an offer that
- * exists but cannot be READ refuses instead, so a database that did not answer is
- * never mistaken for a hold that offered nothing.
+ * Only a missing offer allows scoring at confirm time. A failed read refuses.
  *
- * A later confirmation before the start stores its own revision for each skill
- * it keeps. Because the offer is claimed once and never replaced, a retried
- * confirm derives the same rows from the same offer, instead of accumulating a
- * mixed set across a live-state change.
+ * A confirm replaces the choices in its offer, or the whole choice without
+ * an offer. Kept skills take the latest confirmed revision before start.
  *
- * WHAT THIS DOES NOT CLOSE, stated plainly rather than left to be discovered.
- *
- * TWO DIFFERENT DECISIONS on one live hold still both write. The hold-instance
- * binding is a read-and-compare, not an atomic claim (see `resolveDecisionHold`).
- * With a recorded offer the later decision replaces the earlier one within that
- * offer. Without one, two readers keeping different subsets can still union in
- * the run's rows; removing that means claiming the park before writing, which
- * belongs with the park store's own transaction. What IS closed is the
- * substitution: whichever of them writes, every row it writes carries a revision
- * that was actually on a card.
+ * TWO DIFFERENT DECISIONS on one live hold both write, and the later one stands.
+ * The hold-instance binding is a read-and-compare, not an atomic claim (see
+ * `resolveDecisionHold`). With a recorded offer, every row a confirm writes
+ * carries a revision that was on a card.
  *
  * "BEFORE ANY WRITE" MEANS THE DECISION, NOT A LOCK. The honourability probe
  * runs before the first statement, so a refusal leaves nothing behind. It does
@@ -386,6 +368,9 @@ function persistRejectedHalf(
 export async function confirmRunSkillSelection(
   input: ConfirmRunSkillSelectionInput,
 ): Promise<ConfirmRunSkillSelectionResult> {
+  if (input.confirmedSkillIds.length === 0) {
+    throw new Error("Use skip for an empty selection.");
+  }
   // A FAILED READ IS A FAILURE, NOT AN ANSWER. Swallowing it into an empty
   // result would turn "the database did not answer" into "this hold offered
   // nothing" and walk straight onto the compatibility path — re-scoring live
@@ -454,21 +439,6 @@ export async function confirmRunSkillSelection(
   }
 
   const selection = derived.selection;
-  // THE SELECTION IS THE LATEST ONE, UNTIL THE RUN STARTS (cinatra#3047).
-  //
-  // The Skills step keeps its boxes editable while the run is still at its
-  // setup, its schedule or any other pre-start moment, so a second Continue must
-  // be able to take a skill OUT again — and an INSERT alone cannot, because the
-  // selection set is first-write-wins per (run, skill). So the hold-bound
-  // confirm writes through the REPLACE: one transaction, scoped to THIS hold's
-  // own offer, with both statements testing the run's status, and an answer
-  // rather than silence when the run has already started.
-  //
-  // A FIRST confirm takes exactly this path too, and nothing about it changes:
-  // the run owns no row for those ids yet, so the replace deletes nothing and
-  // inserts what a plain write would have. What it gains is the guard — a
-  // confirm can no longer add rows to a run whose ledger execution has already
-  // materialized, whether it is a re-decision or a stale first press.
   const applied = replaceRunSelectedSkillRevisionsBeforeStart({
     runId: input.runId,
     scopeSkillIds: offered.map((o) => o.skillId),
@@ -489,14 +459,10 @@ export async function confirmRunSkillSelection(
 }
 
 /**
- * THE NO-OFFERED-SET PATH — for a hold that has no recorded offer: one parked
- * before the offer was recorded at all, or one whose draw could not record it.
- *
- * It scores at confirm time and resolves the reader's ids against THAT result,
- * which is exactly the seam #2906 closes — so it is reached only where the
- * alternative is refusing a hold that is already live and otherwise perfectly
- * decidable. It is a compatibility path, not a fallback anything new may rely
- * on: every card drawn since #2906 records its offer as it draws it.
+ * THE NO-OFFERED-SET PATH, for a hold that has no recorded offer: one parked
+ * before the offer was recorded, or one whose draw could not record it. It
+ * scores at confirm time, resolves the reader's ids against that result and
+ * refuses unless every confirmed skill resolves.
  */
 async function confirmWithoutOfferedSet(
   input: ConfirmRunSkillSelectionInput,
@@ -513,14 +479,17 @@ async function confirmWithoutOfferedSet(
     forcedRevisions: input.forcedRevisions,
     adjustedSkillIds: input.adjustedSkillIds,
   });
-  // The confirmed skills take this confirmation's revision, only before the run
-  // starts. Without an offer, rows of the skills it does not name stay.
-  const applied = replaceRunSelectedSkillRevisionsBeforeStart({
-    runId: input.runId,
-    scopeSkillIds: selection.map((s) => s.skillId),
-    selections: selection,
-  });
-  if (!applied) {
+  // This replaces the whole choice, so a confirmed skill that does not resolve,
+  // gone or not read, refuses the confirm: it would otherwise drop out unseen.
+  const resolved = new Set(selection.map((s) => s.skillId));
+  const unresolved = input.confirmedSkillIds.filter((id) => !resolved.has(id));
+  if (unresolved.length > 0) {
+    return {
+      ok: false,
+      refusal: { reason: OFFERED_SET_STALE_REASON, staleSkillIds: unresolved },
+    };
+  }
+  if (!replaceRunSelectedSkillRevisionsBeforeStart({ runId: input.runId, selections: selection })) {
     return {
       ok: false,
       refusal: { reason: RUN_ALREADY_STARTED_REASON, staleSkillIds: [] },

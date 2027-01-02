@@ -316,8 +316,10 @@ describe.skipIf(!HAS_DB)("cinatra#3047 point C — the SETTLED Skills step, on a
     // press. The truly empty decision is the case above.
     const runId = await insertRun("running");
     await parkRecommendation(runId);
-    selectionStore.writeRunRejectedRecommendations({
+    selectionStore.writeRunRecommendationSkip({
       runId,
+      skippedBy: USER_ID,
+      candidateCount: 1,
       rejected: [
         { skillId: "skill-none", skillRevisionId: "skill-none@1", recommendationSource: "user_skipped", recommendedRank: 1 },
       ],

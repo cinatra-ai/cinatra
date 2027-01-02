@@ -45,11 +45,7 @@ const PERSON = ["is present", "leaves the scope", "leaves the organization", "is
 type Change = (typeof PERSON)[number];
 type Cell = (typeof POINTS)[number] | Change;
 
-const everywhere: Partial<Record<Cell, number[]>> = {
-  skills: [7811],
-};
 const shared: Partial<Record<Cell, number[]>> = {
-  ...everywhere,
   context: [7774],
   "leaves the scope": [7774],
   "leaves the organization": [7774],
@@ -58,7 +54,6 @@ const shared: Partial<Record<Cell, number[]>> = {
 const waitsFor: Record<Scope | typeof TEAM_AGENT, Partial<Record<Cell, number[]>>> = {
   // The switch to a run without an organization is #7667. It keeps the cells that hold here.
   workspace: {
-    ...everywhere,
     context: [7923],
     "leaves the organization": [7923],
     "is deleted": [7923],
@@ -66,7 +61,7 @@ const waitsFor: Record<Scope | typeof TEAM_AGENT, Partial<Record<Cell, number[]>
   organization: shared,
   team: shared,
   project: shared,
-  personal: { ...everywhere, context: [7811], "leaves the organization": [7775], "is deleted": [7775] },
+  personal: { context: [7811], "leaves the organization": [7775], "is deleted": [7775] },
   [TEAM_AGENT]: {},
 };
 

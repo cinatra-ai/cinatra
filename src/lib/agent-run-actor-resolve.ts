@@ -198,10 +198,48 @@ export type VerifiedRunForAssignedSkills = {
   orgId: string;
   sourceType?: string | null;
   dependentInstallId?: string | null;
+  assignmentScopeSnapshot?: unknown;
 } | null | undefined;
+
+/**
+ * The skills a choice recorded on the run may use: every skill assigned in the
+ * scopes recorded with the run, not only the ones the limit per run would keep.
+ * Rejects when a source cannot be read, so an unread assignment never drops a
+ * choice. A chosen skill that may not leave the choice is in the list too (see
+ * `keepChosenSkills`); `onStopped` hears of it, and a caller that delivers
+ * has to refuse it.
+ */
+export async function resolveSkillIdsForRecordedChoice(
+  run: VerifiedRunForAssignedSkills,
+  agentId: string,
+  onStopped?: (skillId: string, reason: string) => void,
+) {
+  const ids = await resolveAssignedSkillIdsForRun(run, agentId, { failOnReadError: true, beforeRunLimit: true });
+  const { keepChosenSkills } = await import("@/lib/agents-store");
+  const readActor = () => resolveAssignedSkillsActorForRun(run, { failOnReadError: true });
+  return keepChosenSkills(ids, run, agentId, readActor, onStopped);
+}
+
+/**
+ * The assigned skills of a run, with its person and recorded scopes. The options
+ * are those of `getAssignedSkillIdsForAgent`.
+ */
+export async function resolveAssignedSkillIdsForRun(
+  run: VerifiedRunForAssignedSkills,
+  agentId: string,
+  options: { failOnReadError?: boolean; beforeRunLimit?: boolean } = {},
+) {
+  const actor = await resolveAssignedSkillsActorForRun(run, options);
+  const { getAssignedSkillIdsForAgent } = await import("@/lib/agents-store");
+  return getAssignedSkillIdsForAgent(agentId, actor, {
+    snapshot: run?.assignmentScopeSnapshot ?? undefined,
+    durableOrgId: run?.orgId ?? null,
+  }, options);
+}
 
 export async function resolveAssignedSkillsActorForRun(
   run: VerifiedRunForAssignedSkills,
+  options: { failOnReadError?: boolean } = {},
 ): Promise<ActorContext | undefined> {
   if (!run) return undefined;
   // A real human run owner is required: worker-originated runs (runBy === null)
@@ -251,6 +289,7 @@ export async function resolveAssignedSkillsActorForRun(
     // app (the #2574 parity criterion, assigned-skill leg).
     return { ...actor, platformRole: liveActor.platformRole };
   } catch (err) {
+    if (options.failOnReadError) throw err;
     // Fail-closed: a membership-resolution failure delivers only the actor-less
     // set, never a partial or guessed actor. Logged (not swallowed) so a
     // partial-outage signal survives.

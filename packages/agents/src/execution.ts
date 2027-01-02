@@ -54,6 +54,7 @@ import {
   openRequiredInputs,
 } from "./input-schema-resolver";
 export { setupFieldIsAlreadyAnswered } from "./input-schema-resolver";
+import { resolveSkillIdsForRecordedChoice } from "@/lib/agent-run-actor-resolve";
 import { getAssignedSkillIdsForAgent } from "@/lib/agents-store";
 import { snapshotSkillsAtRunStart } from "@/lib/agent-run-skills-used";
 // cinatra#1939 wave 2 (§2b): the worker + WayFlow state handler drive a run's
@@ -65,7 +66,7 @@ import { OrgWriteRefusedError, type OrgWriteAuthority } from "@cinatra-ai/org-wr
 // cinatra#1940 P3 (Decision 1, worker-start row): the archived-org pre-check
 // at job entry, before any dispatch work.
 import { readOrgArchivedAtForDispatch } from "@/lib/org-write/dispatch-freeze";
-import { readRunSelectedSkillRevisions } from "@/lib/run-selected-skill-revisions";
+import { readRunSkillChoice } from "@/lib/run-selected-skill-revisions";
 import { resolveRunSkillDelivery } from "@cinatra-ai/skills/recommendation";
 import {
   autoApplyHeadlessRecommendation,
@@ -4736,40 +4737,42 @@ async function runAgentBuilderExecutionJobInner(
   // sites, so the ledger never populated and the run's Skills tab was always
   // empty (#848).
   //
-  // Resolve the skill set exactly as the llm-bridge does at each LLM step —
-  // `getAssignedSkillIdsForAgent(packageName)` with NO actor — so the ledger
-  // reflects the same matched catalog skills the run's LLM steps actually
-  // receive (custom/personal assignments are actor-scoped and are not delivered
-  // to sessionless bridge callers, so they are intentionally excluded here).
+  // A copied choice can outlive its original permissions. Check selected
+  // skills against this run's actor and frozen assignment scope. A run nobody
+  // answered reads with NO actor, as the ledger always did.
   // These are installed catalog skills, hence skillKind "installed".
   //
   // This is the single per-run seam: every producer (LangGraph/MCP `agent_run`,
   // WayFlow/A2A) enqueues AGENT_BUILDER_EXECUTION, which this worker consumes
-  // exactly once per dispatch. The write is idempotent (ON CONFLICT DO NOTHING)
-  // so re-entry on resume is safe, and best-effort — a ledger write must never
-  // fail a run.
+  // exactly once per dispatch. The write is idempotent, so re-entry on resume is
+  // safe, and best-effort — a ledger write must never fail a run.
   // ---------------------------------------------------------------------------
   // Point R — headless skill RECOMMENDATION (cinatra#2041, epic #2037 S3).
   //
-  // A worker run is HEADLESS (no present human): the recommendation lattice's
-  // core default is `humanPresent:false ⇒ skip`, so this is a NO-OP (writes
-  // nothing; the snapshot below falls back to the computed assignment) UNLESS an
-  // org `required` bound fires the checkpoint — in which case the top
-  // request-aware recommendations are auto-applied into the immutable per-run
-  // selection set BEFORE the ledger snapshot materializes from it. A headless
-  // run NEVER parks. Best-effort: a recommendation write must never fail a run.
+  // The worker can apply required recommendations only to unanswered runs.
   if (template.packageName) {
     // Resolve the agent's already-assigned, runtime-deliverable skill set ONCE:
     // it BOUNDS the headless auto-apply (a selection can never introduce a skill
     // the agent could not already deliver — no archived/excluded/unsynced skill
     // is auto-applied, which would otherwise fail delivery), AND it is the
-    // computed fallback the snapshot uses when no authoritative set exists.
+    // computed fallback the snapshot uses for an unanswered run.
+    //
+    // The choice is read first. Only a run with a recorded choice takes the
+    // strict read of the skills it may use, with every assignment of its scopes.
+    // A run nobody answered reads as before, so one unreadable source does not
+    // leave out a recommendation an organization requires.
+    let answered = false;
     let assignedSkillIds: string[] = [];
+    let assignedRead = true;
     try {
-      assignedSkillIds = await getAssignedSkillIdsForAgent(template.packageName, undefined, undefined, {
-        runOrgId: run.orgId ?? null,
-      });
+      answered = readRunSkillChoice(runId).kind !== "unanswered";
+      assignedSkillIds = answered
+        ? await resolveSkillIdsForRecordedChoice(run, template.packageName)
+        : await getAssignedSkillIdsForAgent(template.packageName, undefined, undefined, {
+            runOrgId: run.orgId ?? null,
+          });
     } catch (err) {
+      assignedRead = false;
       console.warn(
         `[agent-builder] assigned-skill resolve failed for run ${runId}:`,
         err instanceof Error ? err.message : String(err),
@@ -4803,24 +4806,30 @@ async function runAgentBuilderExecutionJobInner(
     }
 
     try {
-      // S3 (cinatra#2041, epic #2037): when an AUTHORITATIVE per-run selected
-      // skill-revision set exists (Point R confirmed/auto-applied), materialize
-      // the ledger snapshot FROM IT and do NOT recompute the agent-wide
-      // assignment; with NO set, fall back to today's computed assignment so
-      // behavior is unchanged. `resolveRunSkillDelivery` is the single
-      // set-vs-computed seam the llm-bridge also uses.
-      const selectedSet = readRunSelectedSkillRevisions(runId);
+      // Only unanswered runs use the assigned skills. A skip leaves the ledger empty.
+      const choice = readRunSkillChoice(runId);
       const { skillIds } = resolveRunSkillDelivery({
-        selectedSet,
+        choice,
         computedAssignedIds: assignedSkillIds,
       });
-      await snapshotSkillsAtRunStart({
-        runId,
-        skills: skillIds.map((skillId) => ({
-          skillId,
-          skillKind: "installed" as const,
-        })),
-      });
+      // What a required recommendation added to a run nobody answered is
+      // recorded as it is: it was bound to the list read above.
+      const permitted = answered && choice.kind === "selected" ? new Set(assignedSkillIds) : null;
+      const recorded = permitted ? skillIds.filter((id) => permitted.has(id)) : skillIds;
+      // Unread assignments are not "no skills": keep the record as it is.
+      if (assignedRead || choice.kind === "none") {
+        await snapshotSkillsAtRunStart({
+          runId,
+          skills: recorded.map((skillId) => ({
+            skillId,
+            skillKind: "installed" as const,
+          })),
+          // A choice can change while the run waits for input, so a recorded one
+          // replaces the plan of an earlier start. Without one the list is the
+          // tolerant read, which may be short: it only adds.
+          ...(choice.kind === "unanswered" ? {} : { replacesPlan: true }),
+        });
+      }
     } catch (err) {
       console.warn(
         `[agent-builder] skill-usage ledger snapshot failed for run ${runId}:`,

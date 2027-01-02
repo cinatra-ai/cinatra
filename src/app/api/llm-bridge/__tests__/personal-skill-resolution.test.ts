@@ -98,6 +98,7 @@ const {
   ),
 }));
 
+vi.mock("@/lib/run-selected-skill-revisions", () => ({ readRunSkillChoice: () => ({ kind: "unanswered" }) }));
 vi.mock("server-only", () => ({}));
 
 
@@ -544,7 +545,7 @@ describe("/api/llm-bridge org/shared skill delivery is unchanged (#1360)", () =>
     expect(getAssignedSkillIdsForAgentMock).toHaveBeenCalledWith("agent-x", undefined, {
       snapshot: undefined,
       durableOrgId: "org-1",
-    });
+    }, { failOnReadError: false });
     expect(deliveredCatalogSkillIds()).toEqual(["@cinatra-ai/asset-blog:generate-blog-ideas"]);
   });
 
@@ -556,7 +557,7 @@ describe("/api/llm-bridge org/shared skill delivery is unchanged (#1360)", () =>
     expect(getAssignedSkillIdsForAgentMock).toHaveBeenCalledWith("agent-x", undefined, {
       snapshot: undefined,
       durableOrgId: null,
-    });
+    }, { failOnReadError: false });
     expect(deliveredCatalogSkillIds()).toEqual(["@cinatra-ai/asset-blog:generate-blog-ideas"]);
     expect(deliveredDeltaContent()).toBeUndefined();
   });

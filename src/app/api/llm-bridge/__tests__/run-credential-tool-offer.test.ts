@@ -80,7 +80,9 @@ vi.mock("@cinatra-ai/skills", () => ({
 }));
 vi.mock("@/lib/agents-store", () => ({ getAssignedSkillIdsForAgent: vi.fn(async () => []) }));
 vi.mock("@/lib/agent-run-mcp-actor-token", () => ({ issueAgentRunMcpActorToken: () => "obo-token" }));
+vi.mock("@/lib/run-selected-skill-revisions", () => ({ readRunSkillChoice: () => ({ kind: "unanswered" }) }));
 vi.mock("@/lib/agent-run-actor-resolve", () => ({
+  resolveAssignedSkillIdsForRun: async () => [],
   resolveAgentRunMcpActor: async () => ({
     delegation: "agent_run", userId: "user-1", orgId: "org-1", runId: "run-1", platformRole: "member",
   }),

@@ -2,6 +2,7 @@ import "server-only";
 import {
   ensureBackgroundJobRuntime,
 } from "@/lib/background-jobs";
+import { copyRunSkillChoice } from "@/lib/run-selected-skill-revisions";
 import { enqueueAgentRun } from "@/lib/agent-run-enqueue";
 import { readRunTriggerPmState } from "@/lib/pm-integration-providers";
 import {
@@ -319,12 +320,15 @@ export async function runAgentRunTriggerReleaseJob(
               orgId: sourceRun.orgId,
               inputParams: source.inputParams ?? {},
               projectId: sourceRun.projectId,
-              // The co-owners arrive with the run: nobody can start it before it has them.
-              withinCreateTx: (tx, { id }) =>
-                carryCoOwnersToScheduledRun(
-                  { scheduleRunId: sourceRun.id, runId: id, orgId: sourceRun.orgId },
+              // Create each copy with the schedule's skill choice and its co-owners:
+              // nobody can start it before it has them.
+              withinCreateTx: async (tx, run) => {
+                await copyRunSkillChoice(tx, sourceRun.id, run.id);
+                await carryCoOwnersToScheduledRun(
+                  { scheduleRunId: sourceRun.id, runId: run.id, orgId: sourceRun.orgId },
                   tx as unknown as Parameters<typeof carryCoOwnersToScheduledRun>[1],
-                ),
+                );
+              },
             },
           },
           dispatch: {

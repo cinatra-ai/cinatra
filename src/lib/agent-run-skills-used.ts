@@ -10,6 +10,9 @@
  *     invocation_count=0 and delivery_mode/invocation_attributable left NULL
  *     (mode is not yet known at the sessionless run-start seam — it resolves at
  *     the per-step llm-bridge boundary). Idempotent on (run_id, skill_id).
+ *     With `replacesPlan` it drops rows an earlier start planned and this one
+ *     does not, unless the model already received the skill or a step recorded
+ *     why it did not.
  *     Called once per dispatch by the agent-execution worker
  *     (packages/agents/src/execution.ts).
  *   - Exposure at the delivery boundary: recordSkillExposure() upserts one row
@@ -60,10 +63,25 @@ export type AgentRunSkillUsed = {
 export function snapshotSkillsAtRunStart(input: {
   runId: string;
   skills: Array<{ skillId: string; skillKind: SkillKind }>;
+  /** The list is the run's whole plan, so a row planned earlier and not in it goes. */
+  replacesPlan?: boolean;
 }): void {
-  if (input.skills.length === 0) return;
   const connectionString = getPostgresConnectionString();
   const schema = postgresSchema;
+  const table = `"${schema.replaceAll('"', '""')}"."agent_run_skills_used"`;
+  const queries: { text: string; values: unknown[] }[] = [];
+  // What a step recorded stays.
+  if (input.replacesPlan) {
+    queries.push({
+      text: `DELETE FROM ${table}
+             WHERE run_id = $1
+               AND skill_id <> ALL($2::text[])
+               AND delivery_mode IS NULL
+               AND injection_drop_reason IS NULL
+               AND invocation_count = 0`,
+      values: [input.runId, input.skills.map((s) => s.skillId)],
+    });
+  }
   // Build a single multi-row insert with ON CONFLICT DO NOTHING so re-running
   // the snapshot is idempotent (e.g. on resume after pending_input).
   const valuesSql: string[] = [];
@@ -73,18 +91,17 @@ export function snapshotSkillsAtRunStart(input: {
     valuesSql.push(`($${p++}, $${p++}, $${p++}, 0)`);
     params.push(input.runId, s.skillId, s.skillKind);
   }
-  runPostgresQueriesSync({
-    connectionString,
-    queries: [
-      {
-        text: `INSERT INTO "${schema.replaceAll('"', '""')}"."agent_run_skills_used"
-                 (run_id, skill_id, skill_kind, invocation_count)
-               VALUES ${valuesSql.join(", ")}
-               ON CONFLICT (run_id, skill_id) DO NOTHING`,
-        values: params,
-      },
-    ],
-  });
+  if (valuesSql.length > 0) {
+    queries.push({
+      text: `INSERT INTO ${table}
+               (run_id, skill_id, skill_kind, invocation_count)
+             VALUES ${valuesSql.join(", ")}
+             ON CONFLICT (run_id, skill_id) DO NOTHING`,
+      values: params,
+    });
+  }
+  if (queries.length === 0) return;
+  runPostgresQueriesSync({ connectionString, queries, transaction: true });
 }
 
 export function incrementSkillInvocation(input: {

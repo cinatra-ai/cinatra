@@ -325,6 +325,13 @@ describe("canonical lifecycle status reachability guard", () => {
         // schema is dropped in afterAll; the code under test never writes
         // installed_extension.
         "src/lib/__tests__/integration/skill-installations.integration.test.ts",
+        // Skill choice integration test (cinatra#7455): its FIXTURE seeds one
+        // install row of a made-up skill package with a raw INSERT, and changes
+        // its status and its name with raw UPDATEs, so the real model step meets
+        // an archived and a missing installation. It works in a per-test schema
+        // of its own, dropped in afterAll; the code under test never writes
+        // installed_extension.
+        "src/lib/__tests__/the-skill-choice-reaches-the-step-7455.integration.test.ts",
       ]);
       const offenders = hits.filter((f) => !allowed.has(f));
       expect(

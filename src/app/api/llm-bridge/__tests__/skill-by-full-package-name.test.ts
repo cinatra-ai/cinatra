@@ -60,6 +60,7 @@ const {
   ),
 }));
 
+vi.mock("@/lib/run-selected-skill-revisions", () => ({ readRunSkillChoice: () => ({ kind: "unanswered" }) }));
 vi.mock("@/lib/postgres-async", () => ({ runPostgresQueriesAsync: async () => [{ rows: [] }] }));
 vi.mock("server-only", () => ({}));
 
@@ -94,6 +95,7 @@ vi.mock("@/lib/agents-store", () => ({
 }));
 
 vi.mock("@/lib/agent-run-actor-resolve", () => ({
+  resolveAssignedSkillIdsForRun: async () => [],
   resolveAssignedSkillsActorForRun: vi.fn(async () => undefined),
   resolveAgentRunMcpActor: vi.fn(async () => null),
 }));

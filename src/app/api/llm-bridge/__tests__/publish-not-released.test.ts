@@ -74,6 +74,7 @@ const {
   issueAgentRunMcpActorTokenMock: vi.fn(() => "obo-token"),
 }));
 
+vi.mock("@/lib/run-selected-skill-revisions", () => ({ readRunSkillChoice: () => ({ kind: "unanswered" }) }));
 vi.mock("server-only", () => ({}));
 // cinatra#5957: this file has no database; nothing was picked as context for the runs here.
 vi.mock("@/lib/artifacts/run-context-selections-store", async (importOriginal) => ({
@@ -115,6 +116,7 @@ vi.mock("@/lib/agent-run-mcp-actor-token", () => ({
   issueAgentRunMcpActorToken: issueAgentRunMcpActorTokenMock,
 }));
 vi.mock("@/lib/agent-run-actor-resolve", () => ({
+  resolveAssignedSkillIdsForRun: async () => [],
   resolveAgentRunMcpActor: resolveAgentRunMcpActorMock,
 }));
 vi.mock("@cinatra-ai/agents", async () => {

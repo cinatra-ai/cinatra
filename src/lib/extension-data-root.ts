@@ -13,7 +13,7 @@
 // off the deploy-managed volume. Dev/unit contexts set neither and get the
 // container default.
 
-import { existsSync, readFileSync, readdirSync, statSync, type Dirent } from "node:fs";
+import { readFileSync, readdirSync, statSync, type Dirent, type Stats } from "node:fs";
 import path from "node:path";
 import { readMetadataValueFromDatabase, writeMetadataValueToDatabase } from "@/lib/database";
 import type { ExtensionStoreKind } from "@/lib/extension-package-store-core";
@@ -151,11 +151,18 @@ export type InstalledStorePackageDir = {
   dir: string;
 };
 
-function isReadableStoreDir(target: string): boolean {
+/** Under a strict walk only a missing path may answer "nothing here". */
+function rethrowUnlessMissing(err: unknown, strict: boolean): void {
+  if (strict && (err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+}
+
+/** What is at `target`, or `null` when nothing can be stated about it. */
+function statStorePath(target: string, strict: boolean): Stats | null {
   try {
-    return statSync(target).isDirectory();
-  } catch {
-    return false;
+    return statSync(target);
+  } catch (err) {
+    rethrowUnlessMissing(err, strict);
+    return null;
   }
 }
 
@@ -169,36 +176,36 @@ function isReadableStoreDir(target: string): boolean {
  * digest dir stands in rather than the walk reporting nothing: a package that is
  * physically present must not be invisible because an ops hint is missing.
  */
-function resolveActiveDigestDir(slugDir: string): string | null {
+function resolveActiveDigestDir(slugDir: string, strict: boolean): string | null {
   const currentPath = path.join(slugDir, STORE_CURRENT_FILENAME);
-  if (existsSync(currentPath)) {
+  if (statStorePath(currentPath, strict)) {
     try {
       const digest = parseCurrentFileText(readFileSync(currentPath, "utf8"));
       if (digest) {
         const dir = path.join(slugDir, digest);
-        if (isReadableStoreDir(dir) && existsSync(path.join(dir, "package.json"))) return dir;
+        if (statStorePath(dir, strict)?.isDirectory() && statStorePath(path.join(dir, "package.json"), strict)) {
+          return dir;
+        }
       }
-    } catch {
+    } catch (err) {
+      rethrowUnlessMissing(err, strict);
       // Unreadable mirror — fall through to the newest-digest scan below.
     }
   }
   let entries: Dirent[];
   try {
     entries = readdirSync(slugDir, { withFileTypes: true });
-  } catch {
+  } catch (err) {
+    rethrowUnlessMissing(err, strict);
     return null;
   }
   let best: { dir: string; mtimeMs: number } | null = null;
   for (const entry of entries) {
     if (!entry.isDirectory() || !isStoreDigestSegment(entry.name)) continue;
     const dir = path.join(slugDir, entry.name);
-    if (!existsSync(path.join(dir, "package.json"))) continue;
-    let mtimeMs: number;
-    try {
-      mtimeMs = statSync(dir).mtimeMs;
-    } catch {
-      continue;
-    }
+    if (!statStorePath(path.join(dir, "package.json"), strict)) continue;
+    const mtimeMs = statStorePath(dir, strict)?.mtimeMs;
+    if (mtimeMs === undefined) continue;
     if (best === null || mtimeMs > best.mtimeMs) best = { dir, mtimeMs };
   }
   return best?.dir ?? null;
@@ -206,33 +213,38 @@ function resolveActiveDigestDir(slugDir: string): string | null {
 
 /**
  * Every installed package of one kind, as `{packageName, dir}` pairs pointing at
- * the ACTIVE payload dir. Fail-soft throughout: an unreadable root, scope dir or
+ * the ACTIVE payload dir. Fail-soft by default: an unreadable root, scope dir or
  * slug dir contributes nothing and never throws, because these readers register
  * what they find and one bad directory must never take the rest down with it.
+ * Under `strict` only what is missing contributes nothing and every other failure
+ * throws, for a caller that acts on a package being absent.
  *
  * `dataRoot` is injectable for tests; production callers pass nothing and get
  * the deploy-owned root above.
  */
 export function listInstalledStorePackageDirs(
   kind: ExtensionStoreKind,
-  opts?: { dataRoot?: string },
+  opts?: { dataRoot?: string; strict?: boolean },
 ): InstalledStorePackageDir[] {
+  const strict = opts?.strict === true;
   let kindRoot: string;
   try {
     kindRoot = path.join(opts?.dataRoot ?? resolveStoreDataRootFromEnv(), kind);
-  } catch {
+  } catch (err) {
+    if (strict) throw err;
     return [];
   }
-  if (!isReadableStoreDir(kindRoot)) return [];
+  if (!statStorePath(kindRoot, strict)?.isDirectory()) return [];
   let top: Dirent[];
   try {
     top = readdirSync(kindRoot, { withFileTypes: true });
-  } catch {
+  } catch (err) {
+    rethrowUnlessMissing(err, strict);
     return [];
   }
   const out: InstalledStorePackageDir[] = [];
   const addSlugDir = (packageName: string, slugDir: string): void => {
-    const dir = resolveActiveDigestDir(slugDir);
+    const dir = resolveActiveDigestDir(slugDir, strict);
     if (dir) out.push({ packageName, dir });
   };
   for (const entry of top) {
@@ -244,7 +256,8 @@ export function listInstalledStorePackageDirs(
       let scoped: Dirent[];
       try {
         scoped = readdirSync(scopeDir, { withFileTypes: true });
-      } catch {
+      } catch (err) {
+        rethrowUnlessMissing(err, strict);
         continue;
       }
       for (const pkg of scoped) {

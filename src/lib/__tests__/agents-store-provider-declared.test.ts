@@ -26,7 +26,7 @@
  *     `agent_templates.name`, description from the saved template).
  */
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "fs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync } from "fs";
 import { tmpdir } from "os";
 import path from "path";
 import type { InstanceIdentity } from "@/lib/instance-identity-store";
@@ -204,6 +204,23 @@ describe("readProviderDeclaredAgents + readAgentsForSkillMatching union", () => 
 
   afterEach(() => {
     rmSync(tmpRoot, { recursive: true, force: true });
+  });
+
+  it("fails, when asked to, on a vendor or a folder it cannot read", () => {
+    readInstanceIdentityMock.mockImplementation(() => {
+      throw new Error("identity unreadable");
+    });
+    const strict = { throwOnError: true, failOnUnreadable: true };
+    expect(() => readProviderDeclaredAgents(strict)).toThrow("identity unreadable");
+    expect(readProviderDeclaredAgents({ throwOnError: true })).toEqual([]);
+    expect(readProviderDeclaredAgents()).toEqual([]);
+
+    readInstanceIdentityMock.mockReturnValue(null);
+    // A link to itself cannot be read, and it is not missing.
+    symlinkSync("cinatra-ai", path.join(tmpRoot, "cinatra-ai"));
+    expect(() => readProviderDeclaredAgents(strict)).toThrow("ELOOP");
+    expect(readProviderDeclaredAgents({ throwOnError: true })).toEqual([]);
+    expect(readProviderDeclaredAgents()).toEqual([]);
   });
 
   it("surfaces a new-canonical (oas.json) provider agent", () => {

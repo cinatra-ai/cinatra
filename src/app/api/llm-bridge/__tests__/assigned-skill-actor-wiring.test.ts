@@ -69,6 +69,7 @@ const {
   ),
 }));
 
+vi.mock("@/lib/run-selected-skill-revisions", () => ({ readRunSkillChoice: () => ({ kind: "unanswered" }) }));
 vi.mock("server-only", () => ({}));
 vi.mock("../_safe-fetch", () => ({
   safeFetch: vi.fn(async () => new Response(null, { status: 404 })),
@@ -112,11 +113,16 @@ vi.mock("@/lib/agents-store", () => ({
   getAssignedSkillIdsForAgent: getAssignedSkillIdsForAgentMock,
 }));
 
-// The route sources BOTH the assigned-skills resolver and the MCP-actor
-// resolver from this module. Mock both; the resolver's internal gating is
-// unit-tested in agent-run-actor-resolve.test.ts.
-vi.mock("@/lib/agent-run-actor-resolve", () => ({
-  resolveAssignedSkillsActorForRun: resolveAssignedSkillsActorForRunMock,
+// The assignment resolver is real. Its mock stands at the resolver's last step, the
+// build of the actor for the vetted run of a live member; no actor is a failed build.
+// The MCP token lookup is a stub.
+vi.mock("@/lib/better-auth-db", () => import("../../../../../tests/__stubs__/run-owner-membership"));
+vi.mock("@/lib/authz/build-actor-context-from-run", () => ({
+  buildActorContextFromRun: async (run: unknown) =>
+    (await resolveAssignedSkillsActorForRunMock(run)) ?? Promise.reject(new Error("no actor")),
+}));
+vi.mock("@/lib/agent-run-actor-resolve", async (importOriginal) => ({
+  ...await importOriginal<object>(),
   resolveAgentRunMcpActor: resolveAgentRunMcpActorMock,
 }));
 
@@ -314,6 +320,7 @@ describe("/api/llm-bridge assigned-skills actor wiring (#1401) — VERIFIED run"
       "agent-x",
       SCOPED_ACTOR,
       { snapshot: undefined, durableOrgId: "org-1" },
+      { failOnReadError: false },
     ]);
   });
 
@@ -330,6 +337,7 @@ describe("/api/llm-bridge assigned-skills actor wiring (#1401) — VERIFIED run"
       "agent-x",
       undefined,
       { snapshot: undefined, durableOrgId: null },
+      { failOnReadError: false },
     ]);
   });
 });
@@ -345,6 +353,7 @@ describe("/api/llm-bridge assigned-skills actor wiring (#1401) — fail-closed /
       "agent-x",
       undefined,
       { snapshot: undefined, durableOrgId: "org-1" },
+      { failOnReadError: false },
     ]);
   });
 
@@ -359,6 +368,7 @@ describe("/api/llm-bridge assigned-skills actor wiring (#1401) — fail-closed /
       "agent-x",
       undefined,
       { snapshot: undefined, durableOrgId: null },
+      { failOnReadError: false },
     ]);
   });
 
@@ -390,6 +400,7 @@ describe("/api/llm-bridge assigned-skills actor wiring (#1401) — fail-closed /
       "agent-x",
       undefined,
       { snapshot: undefined, durableOrgId: null },
+      { failOnReadError: false },
     ]);
   });
 

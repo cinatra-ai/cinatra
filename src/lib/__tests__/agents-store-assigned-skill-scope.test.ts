@@ -25,7 +25,10 @@
  * mock returning rows for every owner_type, so what the chain admits is what is
  * asserted.
  */
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 
@@ -49,10 +52,14 @@ vi.mock("@/lib/database", () => ({
   readSystemGlobalSkillIdsForAgent: vi.fn(() => []),
   // A3 (cinatra#1363): lifecycle gate reads every resolved id as 'active'
   // (deliverable) so the scope-union assertions below are unaffected.
-  readSkillLifecycleStates: (ids: string[]) => ({
+  readSkillLifecycleStates: vi.fn((ids: string[]) => ({
     ok: true,
     states: new Map(ids.map((id) => [id, "active" as string | null])),
-  }),
+  })),
+}));
+
+vi.mock("@/lib/agent-assigned-skills-store", () => ({
+  readAssignedSkillsForAgentPackage: vi.fn(async () => []),
 }));
 
 vi.mock("@cinatra-ai/agents/store", () => ({
@@ -62,6 +69,10 @@ vi.mock("@cinatra-ai/agents/store", () => ({
 vi.mock("@cinatra-ai/agents/agent-runtime-mount", () => ({
   resolveAgentRuntimeMountDir: vi.fn(() => "/nonexistent-install-dir"),
   resolveDevExtensionSourceRoot: vi.fn(() => "/nonexistent-install-dir"),
+}));
+
+vi.mock("@cinatra-ai/skills/run-skill", () => ({
+  missingRunSkillIds: vi.fn(async () => new Set<string>()),
 }));
 
 vi.mock("@/lib/instance-identity-store", () => ({
@@ -77,6 +88,9 @@ vi.mock("@cinatra-ai/skills", async () => {
   const skillSource = await vi.importActual<
     typeof import("../../../packages/skills/src/skill-source")
   >("../../../packages/skills/src/skill-source");
+  // A check of a choice reads the stored catalog, every other caller the
+  // rebuilt one. One double answers both.
+  const catalogRead = vi.fn(async () => ({ skills: [], skillPackages: [] }));
   return {
     filterMatchRowsByVisibility: visibility.filterMatchRowsByVisibility,
     isRuntimeDeliverableLifecycleState: skillSource.isRuntimeDeliverableLifecycleState,
@@ -91,7 +105,8 @@ vi.mock("@cinatra-ai/skills", async () => {
       )?.accessPolicy ??
       null,
     // Empty catalog: custom assignments are the ONLY delivery source here.
-    readSkillsCatalog: vi.fn(async () => ({ skills: [], skillPackages: [] })),
+    readSkillsCatalog: catalogRead,
+    readSkillsCatalogSnapshot: catalogRead,
     skillMatchesStore: {
       readAllMatched: vi.fn(async () => []),
       readSkillMatchesByAgent: vi.fn(async () => []),
@@ -101,8 +116,16 @@ vi.mock("@cinatra-ai/skills", async () => {
 });
 
 import { getAssignedSkillIdsForAgent } from "../agents-store";
+import { missingRunSkillIds } from "@cinatra-ai/skills/run-skill";
+import { resolveAgentRuntimeMountDir } from "@cinatra-ai/agents/agent-runtime-mount";
 import { readInstalledAgentTemplates } from "@cinatra-ai/agents/store";
-import { readCustomSkillAssignmentsForAgent } from "@/lib/database";
+import {
+  readCustomSkillAssignmentsForAgent,
+  readSkillLifecycleStates,
+  readSystemGlobalSkillIdsForAgent,
+} from "@/lib/database";
+import { readAssignedSkillsForAgentPackage } from "@/lib/agent-assigned-skills-store";
+import { readSkillsCatalog, skillMatchesStore } from "@cinatra-ai/skills";
 
 const AGENT = "@example/guest-selection-agent";
 
@@ -225,6 +248,109 @@ describe("personal assignments under either agent name", () => {
     seedAssignments([personal(full, "own"), personal(short, "unknown")]);
     expect(await getAssignedSkillIdsForAgent(full, WIDE_ACTOR, scope)).toEqual(["own"]);
     expect(readCustomSkillAssignmentsForAgent).toHaveBeenCalledOnce();
+  });
+});
+
+describe("an unreadable folder in the agent mount", () => {
+  const full = "@example/quill";
+  const short = "quill";
+  const scope = { snapshot: snapshot({ originatingHumanUserId: "user-1" }) };
+  let mount = "";
+
+  // A link to itself cannot be read, and it is not missing.
+  function holdUnreadable(folder: string, link: string) {
+    mkdirSync(path.join(mount, folder), { recursive: true });
+    symlinkSync(link, path.join(mount, folder, link));
+  }
+
+  beforeEach(() => {
+    mount = mkdtempSync(path.join(tmpdir(), "mount-"));
+    vi.mocked(resolveAgentRuntimeMountDir).mockReturnValue(mount);
+    vi.mocked(readInstalledAgentTemplates).mockResolvedValueOnce([{ packageName: full }] as never);
+    seedAssignments([{ ...assignment("own", "user", "user-1"), agentId: full }]);
+  });
+  afterEach(() => {
+    vi.mocked(resolveAgentRuntimeMountDir).mockReturnValue("/nonexistent-install-dir");
+    rmSync(mount, { recursive: true, force: true });
+  });
+
+  it.each([
+    ["a run nobody answered", {}],
+    ["a run with a recorded choice", { failOnReadError: true }],
+  ])("keeps both agent names beside a folder that is no vendor's: %s", async (_run, options) => {
+    holdUnreadable("lost+found", "cinatra");
+    expect(await getAssignedSkillIdsForAgent(short, WIDE_ACTOR, scope, options)).toEqual(["own"]);
+  });
+
+  it("stops a recorded choice on a vendor folder that cannot be read, and no other run", async () => {
+    symlinkSync("cinatra-ai", path.join(mount, "cinatra-ai"));
+    const outcome = await getAssignedSkillIdsForAgent(short, WIDE_ACTOR, scope, { failOnReadError: true })
+      .catch((err: Error) => err.message);
+    expect(outcome).toContain("the installed agents could not be read");
+    vi.mocked(readInstalledAgentTemplates).mockResolvedValueOnce([{ packageName: full }] as never);
+    expect(await getAssignedSkillIdsForAgent(short, WIDE_ACTOR, scope)).toEqual(["own"]);
+  });
+});
+
+describe("a skill that is not installed for the run's organization", () => {
+  const scope = { snapshot: snapshot({}), durableOrgId: "org-1" };
+  beforeEach(() => {
+    vi.mocked(readSystemGlobalSkillIdsForAgent).mockReturnValueOnce(["sk-system"]);
+    vi.mocked(missingRunSkillIds).mockResolvedValue(new Set(["sk-system"]));
+  });
+  afterEach(() => {
+    vi.mocked(missingRunSkillIds).mockResolvedValue(new Set());
+  });
+
+  // red-first-pin: is left out of the list of a run without a choice
+  it("is left out of the list of a run without a choice", async () => {
+    expect(await getAssignedSkillIdsForAgent(AGENT, WIDE_ACTOR, scope)).toEqual([]);
+  });
+
+  it("stays in the check of a recorded choice, so the read of the skill names it", async () => {
+    expect(await getAssignedSkillIdsForAgent(AGENT, WIDE_ACTOR, scope, { failOnReadError: true }))
+      .toEqual(["sk-system"]);
+  });
+});
+
+describe("a source that cannot be read", () => {
+  const unreadable = () => { throw new Error("unavailable"); };
+  const scope = { snapshot: snapshot({ originatingHumanUserId: "user-1" }) };
+  const sources: Array<[string, () => unknown]> = [
+    ["installed agents", () => vi.mocked(readInstalledAgentTemplates).mockRejectedValueOnce(new Error("unavailable"))],
+    ["custom assignments", () => vi.mocked(readCustomSkillAssignmentsForAgent).mockImplementationOnce(unreadable)],
+    ["system skills", () => vi.mocked(readSystemGlobalSkillIdsForAgent).mockImplementationOnce(unreadable)],
+    ["skill catalog", () => vi.mocked(readSkillsCatalog).mockRejectedValueOnce(new Error("unavailable"))],
+    ["skill matches", () => vi.mocked(skillMatchesStore.readSkillMatchesByAgent).mockRejectedValueOnce(new Error("unavailable"))],
+    ["assigned skills", () => vi.mocked(readAssignedSkillsForAgentPackage).mockRejectedValueOnce(new Error("unavailable"))],
+    ["lifecycle states", () => vi.mocked(readSkillLifecycleStates).mockReturnValueOnce({ ok: false } as never)],
+  ];
+  beforeEach(() => {
+    vi.mocked(readInstalledAgentTemplates).mockResolvedValueOnce([{ packageName: AGENT }] as never);
+    seedAssignments([assignment("sk-user", "user", "user-1")]);
+  });
+
+  it.each(sources)("rejects for a caller that checks a choice: %s", async (source, fail) => {
+    if (source === "installed agents") vi.mocked(readInstalledAgentTemplates).mockReset();
+    fail();
+    const outcome = await getAssignedSkillIdsForAgent(AGENT, WIDE_ACTOR, scope, { failOnReadError: true })
+      .catch((err: Error) => err.message);
+    // red-first-expect: an unread source stops the resolution
+    expect(outcome, "an unread source stops the resolution").toContain("could not be read");
+  });
+
+  // red-first-pin: resolves without it for every other caller: installed agents
+  // red-first-pin: resolves without it for every other caller: custom assignments
+  // red-first-pin: resolves without it for every other caller: system skills
+  // red-first-pin: resolves without it for every other caller: skill catalog
+  // red-first-pin: resolves without it for every other caller: skill matches
+  // red-first-pin: resolves without it for every other caller: assigned skills
+  // red-first-pin: resolves without it for every other caller: lifecycle states
+  it.each(sources)("resolves without it for every other caller: %s", async (source, fail) => {
+    if (source === "installed agents") vi.mocked(readInstalledAgentTemplates).mockReset();
+    fail();
+    const lost = source === "custom assignments" || source === "lifecycle states";
+    expect(await getAssignedSkillIdsForAgent(AGENT, WIDE_ACTOR, scope)).toEqual(lost ? [] : ["sk-user"]);
   });
 });
 

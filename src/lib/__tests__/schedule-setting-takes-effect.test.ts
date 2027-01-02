@@ -273,8 +273,9 @@ vi.mock("../../../packages/agents/src/agent-run-serde", async (orig) => ({
 vi.mock("@/lib/agents-store", () => ({ getAssignedSkillIdsForAgent: async () => [] }));
 vi.mock("@/lib/agent-run-skills-used", () => ({ snapshotSkillsAtRunStart: async () => undefined }));
 vi.mock("@/lib/run-selected-skill-revisions", () => ({
-  clearRunSelectedSkillRevisionsBeforeStart: () => 0,
   replaceRunSelectedSkillRevisionsBeforeStart: () => true,
+  copyRunSkillChoice: async () => undefined,
+  readRunSkillChoice: () => ({ kind: "unanswered" }),
   readRunSelectedSkillRevisions: () => [],
 }));
 vi.mock("../../../packages/agents/src/recommendation-interception", async (orig) => ({

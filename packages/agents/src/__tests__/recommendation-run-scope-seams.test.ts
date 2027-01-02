@@ -100,4 +100,16 @@ describe("the authoritative selection write", () => {
     // The RUN'S organization is the floor, never the confirmer's.
     expect(runScope?.durableOrgId).toBe("org-run");
   });
+
+  it("bounds the confirm by every assignment, not only the five a run receives", async () => {
+    await writeRunSkillSelectionForActor({
+      runId: "run-1",
+      confirmedSkillIds: ["skill-a"],
+      who: {
+        actor: { actorType: "human", source: "ui", userId: "user-1" },
+        roleHints: { actorOrganizationId: "org-confirmer" },
+      } as never,
+    });
+    expect(getAssignedSkillIdsForAgent.mock.calls[0][3]).toEqual({ beforeRunLimit: true });
+  });
 });

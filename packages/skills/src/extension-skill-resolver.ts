@@ -556,11 +556,17 @@ export function buildSkillIdVendorNames(
  * must never stop the rest from resolving); the caller that RETIRES rows whose
  * bundle is absent needs the strict one, because under the default an fs blip
  * is indistinguishable from a removed bundle — and would license a deletion.
+ *
+ * `opts.choiceCheck`, set with `strict` by the check of a recorded choice
+ * (cinatra#7455): the installed store is walked strict too, and a top-level
+ * folder that cannot be listed and that no package scope can name (a volume's
+ * `lost+found`) is passed over, because it is no vendor's folder.
  */
 export async function scanSkillExtensions(
-  opts?: { strict?: boolean },
+  opts?: { strict?: boolean; choiceCheck?: boolean },
 ): Promise<SkillExtensionDescriptor[]> {
   const strict = opts?.strict === true;
+  const choiceCheck = opts?.choiceCheck === true;
   const roots = await resolveExtensionRoots(strict);
   const out: SkillExtensionDescriptor[] = [];
   const seenPkgDir = new Set<string>();
@@ -600,7 +606,8 @@ export async function scanSkillExtensions(
       try {
         pkgs = await readdir(vendorDir, { withFileTypes: true });
       } catch (err) {
-        if (strict) throw err;
+        // A package scope is safe in a URL, so a name that is not names no vendor.
+        if (strict && !(choiceCheck && encodeURIComponent(vendor.name) !== vendor.name)) throw err;
         continue;
       }
       for (const pkg of pkgs) {
@@ -621,7 +628,7 @@ export async function scanSkillExtensions(
   // agent Skills offer both read from, and the offer answers "no matches" for a
   // skill the catalog is listing. Walked LAST so a package that is also present
   // in the authoring tree keeps its authoring descriptor.
-  for (const entry of await listStoreInstalledSkillPackageDirs(strict)) {
+  for (const entry of await listStoreInstalledSkillPackageDirs(strict, choiceCheck)) {
     await admit(entry.dir, entry.pkgDirName, true);
   }
   return out;
@@ -639,12 +646,13 @@ export async function scanSkillExtensions(
  */
 async function listStoreInstalledSkillPackageDirs(
   strict: boolean,
+  strictWalk: boolean,
 ): Promise<{ dir: string; pkgDirName: string }[]> {
   try {
     const { listInstalledStorePackageDirs } = await import(
       "@/lib/extension-data-root"
     );
-    return listInstalledStorePackageDirs("skill").map((entry) => ({
+    return listInstalledStorePackageDirs("skill", { strict: strictWalk }).map((entry) => ({
       dir: entry.dir,
       // The reserved chat-namespace allowlist keys on a package's dir BASENAME,
       // and in the store the payload dir is named by its content digest. The

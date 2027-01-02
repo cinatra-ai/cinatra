@@ -1,22 +1,17 @@
 /**
  * Per-run skill SELECTION pure core (cinatra#2041, epic #2037 S3, Point R).
  *
- * The authoritative per-run selected-revision set is an IMMUTABLE set of pinned
- * skill revisions every delivery path consumes (S0 landed the table
- * `run_selected_skill_revisions` + the `SelectedSkillRevision` contract). This
- * module is the PURE core that:
+ * Before start, each confirmation sets the revisions of the skills it keeps.
  *
  *   - decides the run-start CONTINUATION (AC-3): human-present → surface the
  *     chip-row for confirm/adjust; headless + fired (e.g. an org-`required`
  *     recommendation bound) → auto-apply the top recommendations; NEVER parks.
  *   - turns a scored recommendation set + a human's confirm/adjust choice into
- *     the immutable selection entries the store persists, stamping the
+ *     the selection entries the store persists, stamping the
  *     `selection_source` that is the acceptance signal the efficacy surface
  *     consumes (AC-6).
- *   - resolves what a delivery path (execution snapshot, llm-bridge) actually
- *     delivers: the selected set when one exists, else today's computed
- *     assignment (AC-2 fallback) — so the bridge never recomputes when a set
- *     exists.
+ *   - resolves delivery from the run's choice. Only an unanswered run uses
+ *     the computed assignment.
  *
  * Leaf-safe: only `import type` from the sibling scorer. No server-only, no DB,
  * no clock — reachable via `@cinatra-ai/skills/recommendation`.
@@ -50,7 +45,7 @@ export const SELECTION_SOURCES = {
 export type SelectionSource =
   (typeof SELECTION_SOURCES)[keyof typeof SELECTION_SOURCES];
 
-/** One immutable per-run selection the store persists (the id PK is generated
+/** One per-run selection the store persists (the id PK is generated
  * at write time — S0's table carries `id text PRIMARY KEY`). */
 export interface RunSkillSelectionEntry {
   skillId: string;
@@ -129,11 +124,11 @@ export function decideRecommendationContinuation(input: {
 }
 
 // ---------------------------------------------------------------------------
-// Human confirm/adjust → immutable selection entries.
+// Human confirm/adjust → selection entries.
 // ---------------------------------------------------------------------------
 
 /**
- * Turn a human's confirm/adjust choice into the immutable selection entries.
+ * Turn a human's confirm/adjust choice into the selection entries.
  * `confirmedSkillIds` names which recommended skills the human kept; a skill
  * present in the recommendation set is stamped `recommended_confirmed`, a skill
  * the human added that was NOT recommended is `user_forced` (its pinned
@@ -219,7 +214,7 @@ export type OfferedSetSelection =
   | { ok: false; staleSkillIds: string[] };
 
 /**
- * Turn a human's confirm/adjust choice into the immutable selection entries
+ * Turn a human's confirm/adjust choice into the selection entries
  * USING THE OFFERED SET AS THE AUTHORITY (cinatra#2906).
  *
  * The sibling `deriveConfirmedSelection` resolves the reader's ids against a
@@ -232,9 +227,7 @@ export type OfferedSetSelection =
  *   · a kept id that the offered set never contained, or that the caller reports
  *     can no longer be honoured (no longer assigned, no longer installed), makes
  *     the WHOLE confirm refuse. It is never dropped, because a dropped skill is
- *     a decision the reader took and the run did not record — and dropping the
- *     last one leaves an empty set that delivery reads as "no set" and replaces
- *     with the agent's computed assignment.
+ *     a decision the reader took and the run did not record.
  *
  * The refusal is all-or-nothing on purpose: a partially-honoured confirm is a
  * set nobody chose. Order is stable (confirmed order preserved) and the answer
@@ -297,36 +290,32 @@ export function deriveSelectionFromOfferedSet(input: {
 }
 
 // ---------------------------------------------------------------------------
-// Delivery resolution (AC-2: consumed end-to-end, fallback when no set).
+// Delivery resolution (AC-2).
 // ---------------------------------------------------------------------------
 
-export type DeliverySource = "selected_set" | "computed_fallback";
+export type DeliverySource = "selected_set" | "none" | "computed_fallback";
 
-/**
- * Resolve the authoritative skill-id list a delivery path delivers:
- *   - a NON-EMPTY selected set → its skill ids (dedup, first-seen order). The
- *     delivery path consumes the set and does NOT recompute.
- *   - an EMPTY set → the caller's computed assignment (today's behavior).
- *
- * The single seam both the execution snapshot and the llm-bridge call so the
- * "confirmed set changes what BOTH deliver; no set ⇒ unchanged" contract holds
- * from one implementation.
- */
+export type RunSkillChoice =
+  | { kind: "selected"; selections: ReadonlyArray<{ skillId: string }> }
+  | { kind: "none" }
+  | { kind: "unanswered" };
+
 export function resolveRunSkillDelivery(input: {
-  selectedSet: ReadonlyArray<{ skillId: string }>;
+  choice: RunSkillChoice;
   computedAssignedIds: string[];
 }): { skillIds: string[]; source: DeliverySource } {
-  if (input.selectedSet.length > 0) {
-    const seen = new Set<string>();
-    const skillIds: string[] = [];
-    for (const s of input.selectedSet) {
-      if (seen.has(s.skillId)) continue;
-      seen.add(s.skillId);
-      skillIds.push(s.skillId);
-    }
-    return { skillIds, source: "selected_set" };
+  const { choice } = input;
+  switch (choice.kind) {
+    case "selected":
+      return {
+        skillIds: [...new Set(choice.selections.map((row) => row.skillId))],
+        source: "selected_set",
+      };
+    case "none":
+      return { skillIds: [], source: "none" };
+    case "unanswered":
+      return { skillIds: input.computedAssignedIds, source: "computed_fallback" };
   }
-  return { skillIds: input.computedAssignedIds, source: "computed_fallback" };
 }
 
 // ---------------------------------------------------------------------------

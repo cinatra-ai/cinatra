@@ -16,7 +16,7 @@
  * them, which the last test pins by walking a root the env var names.
  */
 import { describe, it, expect, afterEach } from "vitest";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync } from "node:fs";
 import path from "node:path";
 import os from "node:os";
 
@@ -96,5 +96,22 @@ describe("the walk reads the deploy-owned root", () => {
       { packageName: "@acme/note-artifact", dir: digestDir },
     ]);
     expect(listInstalledStorePackageDirs("skill")).toEqual([]);
+  });
+
+  it("under strict, throws for what it cannot read and lists nothing for what is missing", () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), "cinatra-store-root-"));
+    tmpRoots.push(root);
+    expect(listInstalledStorePackageDirs("skill", { dataRoot: root, strict: true })).toEqual([]);
+
+    // A link to itself cannot be read, and it is not missing.
+    symlinkSync("skill", path.join(root, "skill"));
+    expect(listInstalledStorePackageDirs("skill", { dataRoot: root })).toEqual([]);
+    expect(() => listInstalledStorePackageDirs("skill", { dataRoot: root, strict: true })).toThrow("ELOOP");
+
+    const slugDir = path.join(root, "artifact", "note-artifact");
+    mkdirSync(slugDir, { recursive: true });
+    symlinkSync(STORE_CURRENT_FILENAME, path.join(slugDir, STORE_CURRENT_FILENAME));
+    expect(listInstalledStorePackageDirs("artifact", { dataRoot: root })).toEqual([]);
+    expect(() => listInstalledStorePackageDirs("artifact", { dataRoot: root, strict: true })).toThrow("ELOOP");
   });
 });

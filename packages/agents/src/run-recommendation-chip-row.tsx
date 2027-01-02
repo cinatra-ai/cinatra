@@ -1144,8 +1144,7 @@ export function RunRecommendationChipRow({
    * Release the hold with the marks the reader ended on. THE WHOLE-ROW RELEASE
    * DEVIATION lives here: the store cannot record a partial decision, so the row
    * releases once, when every chip has been decided — a confirm carrying the
-   * kept set, or a skip when nothing was kept. A skip is not "an empty confirm":
-   * an empty selection writes no row at all, which reads back as no decision.
+   * kept set, or a skip when nothing was kept.
    */
   const release = (
     next: Record<string, ChipDecision>,
@@ -1328,16 +1327,10 @@ export function RunRecommendationChipRow({
    * pinned for a kept skill the scorer did not recommend), or a skip when the
    * reader kept nothing.
    *
-   * WHAT AN ALL-CLEAR CONTINUE MEANS, stated exactly (cinatra#3047, review
-   * point 2, and the convergence round's second finding). It is the SHIPPED
-   * SKIP: every recommendation this hold offered is recorded as skipped and the
-   * run is released. It is NOT an authoritative empty selection — the selection
-   * store reads zero rows as "no set", and every delivery path then falls back
-   * to the run's computed assignment, exactly as it does for a skip taken any
-   * other way. So "the run proceeds with no RECOMMENDED skill" is the claim, and
-   * it is the whole claim; nothing here promises the run will carry no skill at
-   * all, because a skip has never meant that and this screen does not change
-   * what a skip means. NO `adjusted` mark can come from this screen, because a
+   * Clearing every box records a run-level skip. With no selected rows,
+   * the run gets no assigned skills.
+   *
+   * NO `adjusted` mark can come from this screen, because a
    * checkbox has two positions and neither of them means "I opened this one and
    * shaped it". With cinatra#3047's review-page move and cinatra#3062's
    * conversation move both in, NO declared host draws Adjust any more, so no
