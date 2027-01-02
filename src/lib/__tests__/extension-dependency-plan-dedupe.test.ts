@@ -206,7 +206,7 @@ describe("classifyInstalledVersionConflict — dedupe-upward eligibility (#1039)
 });
 
 // The planner-level integration: the same evidence lands in the refusal.
-type Pkg = { version: string; kind?: string; dependencies?: ExtensionDependency[] };
+type Pkg = { version: string; kind?: MemberSummary["kind"]; dependencies?: ExtensionDependency[] };
 function makeDeps(
   registry: Record<string, Pkg>,
   installed: InstalledExtension[],
@@ -488,12 +488,12 @@ describe("planDependencyInstall — INSTALLED_VERSION_CONFLICT carries dedupe ev
   const org = { ownerLevel: "organization", ownerId: "org-1", organizationId: "org-1" };
   const workspace = { ownerLevel: "workspace", ownerId: "__platform__", organizationId: null };
   it.each([
-    { kind: "artifact", root: beside, orgId: "org-1", place: workspace },
-    { kind: "artifact", root: workspace, orgId: "org-1", place: workspace },
-    { kind: "artifact", root: org, orgId: "org-1", place: org },
-    { kind: "agent", root: beside, orgId: "org-1", place: org },
-    { kind: "artifact", root: beside, orgId: null, place: beside },
-    { kind: "agent", root: beside, orgId: null, place: beside },
+    { kind: "artifact" as const, root: beside, orgId: "org-1", place: workspace },
+    { kind: "artifact" as const, root: workspace, orgId: "org-1", place: workspace },
+    { kind: "artifact" as const, root: org, orgId: "org-1", place: org },
+    { kind: "agent" as const, root: beside, orgId: "org-1", place: org },
+    { kind: "artifact" as const, root: beside, orgId: null, place: beside },
+    { kind: "agent" as const, root: beside, orgId: null, place: beside },
   ])("#9267: $kind beside its bundled row, root at the $root.ownerLevel, organization $orgId: at the $place.ownerLevel", async ({ kind, root, orgId, place }) => {
     const deps = makeDeps(
       {
