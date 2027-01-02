@@ -28,8 +28,10 @@ import {
 } from "@/lib/object-history";
 import {
   enforceResourceAccess,
+  kernelActorForRead,
   type ResourceForAccessCheck,
 } from "@/lib/authz/enforce-resource-access";
+import { actorMaySeeRow } from "@/lib/derived-store-ownership";
 import { AuthzError } from "@/lib/authz/errors";
 import { normalizeOwnerLevel } from "@/lib/authz/resource-ref";
 import type { OrgWriteAuthority } from "@cinatra-ai/org-write-kernel";
@@ -84,7 +86,7 @@ function buildObjectResourceCheck(row: ObjectScopeSnapshot): ResourceForAccessCh
     ownerLevel: normalizeOwnerLevel(row.ownerLevel ?? "organization"),
     ownerId: row.ownerId ?? "",
     visibility:
-      (row.visibility as ResourceForAccessCheck["visibility"]) ?? "organization",
+      (row.visibility as ResourceForAccessCheck["visibility"]) ?? null,
     // Project-axis identity for the OBO scope-ceiling gate (W2/#1051).
     projectId: row.projectId,
   };
@@ -125,6 +127,70 @@ function redactInaccessibleEvent(
   };
 }
 
+/**
+ * May the caller read an object that stands like this? A run also needs what the
+ * lists of objects ask of every row, so its history shows no state that no list
+ * would have shown it (cinatra#7659).
+ */
+async function enforceRead(
+  identity: ResourceForAccessCheck,
+  request: PrimitiveInvocationRequest<unknown>,
+): Promise<void> {
+  await enforceResourceAccess(identity, request.actor, "object.read");
+  if (!isRun(request)) return;
+  const seen = actorMaySeeRow(kernelActorForRead(request.actor, getActorExt(request.actor).orgId), {
+    ownerLevel: identity.ownerLevel,
+    ownerId: identity.ownerId,
+    visibility: identity.visibility ?? null,
+    projectId: identity.projectId ?? null,
+    orgId: identity.organizationId,
+  });
+  if (!seen) throw new AuthzError({ statusCode: 404, reason: "hidden", message: "Not found." });
+}
+
+async function mayRead(
+  identity: ResourceForAccessCheck,
+  request: PrimitiveInvocationRequest<unknown>,
+): Promise<boolean> {
+  try {
+    await enforceRead(identity, request);
+    return true;
+  } catch (e) {
+    if (e instanceof AuthzError) return false;
+    throw e;
+  }
+}
+
+/** An agent run: its actor carries the place it is limited to. */
+const isRun = (request: PrimitiveInvocationRequest<unknown>): boolean =>
+  (request.actor as { oboCeiling?: unknown }).oboCeiling != null;
+
+/**
+ * The event without the state before it, when the run may not read that state: an
+ * event that opens an object also stores how the object was while it was closed
+ * (cinatra#7659). The owner and the share of that time stand in the snapshot.
+ */
+async function withoutClosedStateBefore(
+  event: ObjectChangeEvent,
+  request: PrimitiveInvocationRequest<unknown>,
+): Promise<ObjectChangeEvent> {
+  if (!isRun(request) || !event.beforeSnapshot) return event;
+  const before = event.beforeSnapshot.payload;
+  const text = (key: string) => (typeof before[key] === "string" ? (before[key] as string) : null);
+  const readable = await mayRead(
+    buildObjectResourceCheck({
+      id: event.objectId,
+      orgId: text("org_id"),
+      projectId: text("project_id"),
+      ownerLevel: text("owner_level"),
+      ownerId: text("owner_id"),
+      visibility: text("visibility"),
+    } as ObjectScopeSnapshot),
+    request,
+  );
+  return readable ? event : { ...event, beforeSnapshot: null };
+}
+
 // Explicit per-event read verdict. The attempts list must filter by the AUTHZ
 // verdict, not by snapshot survival (snapshot-survival is the redaction shape,
 // not the read decision, and can drift). filterEventsForReadAccess delegates
@@ -146,9 +212,8 @@ async function partitionEventsForReadAccess(
       organizationId: event.orgId,
       ownerLevel: normalizeOwnerLevel(event.ownerLevel ?? "organization"),
       ownerId: event.ownerId ?? "",
-      visibility:
-        (event.visibility as ResourceForAccessCheck["visibility"]) ??
-        "organization",
+      // An event that stored no share value is not open to anybody by it.
+      visibility: (event.visibility as ResourceForAccessCheck["visibility"]) ?? null,
       // Project-axis identity for the OBO scope-ceiling gate (W2/#1051).
       projectId: event.projectId,
     };
@@ -158,16 +223,11 @@ async function partitionEventsForReadAccess(
         identity = buildObjectResourceCheck(current);
       }
     }
-    try {
-      await enforceResourceAccess(identity, request.actor, "object.read");
-      out.push({ event, canRead: true });
-    } catch (e) {
-      if (e instanceof AuthzError) {
-        // Partial-visibility — surface a redacted shape.
-        out.push({ event: redactInaccessibleEvent(event), canRead: false });
-      } else {
-        throw e;
-      }
+    if (await mayRead(identity, request)) {
+      out.push({ event: await withoutClosedStateBefore(event, request), canRead: true });
+    } else {
+      // Partial-visibility — surface a redacted shape.
+      out.push({ event: redactInaccessibleEvent(event), canRead: false });
     }
   }
   return out;
@@ -364,16 +424,14 @@ export function createObjectHistoryPrimitiveHandlers() {
       if (!target) {
         return { ok: false as const, reason: "not-found" as const };
       }
-      await enforceResourceAccess(
-        buildObjectResourceCheck(target),
-        request.actor,
-        "object.read",
-      );
+      await enforceRead(buildObjectResourceCheck(target), request);
       const events = listEventsForObject(input.objectId, {
         limit: input.limit,
         orgId: target.orgId,
       });
-      return { ok: true as const, events };
+      // cinatra#7659: a run may read the object now and still not what was stored
+      // while it was closed, so each event is asked. A person's call is as it was.
+      return { ok: true as const, events: isRun(request) ? await filterEventsForReadAccess(events, request) : events };
     },
 
     "change_set_eligibility_get": async (

@@ -42,15 +42,13 @@ vi.mock("@cinatra-ai/google-oauth-connection", () => ({
 vi.mock("@/lib/widget-auth-provider", () => ({
   resolveWordPressWidgetAuth: vi.fn(async () => null),
 }));
-// cinatra#2073: Twenty + Plane are WORKSPACE-scoped connectors. Their readiness
-// signals are HOST-owned and workspace-scoped — the Twenty instance-global
-// external-MCP singleton and the Plane instance-global connector-config row —
+// cinatra#2073: the readiness signals of Twenty and Plane are HOST-owned — the
+// server that a call of the person takes and the Plane connector-config row —
 // so the probes NEVER consult the viewer's personal Nango scope. Mocked here so
 // each test drives the workspace connection state directly and the heavy
 // external-mcp-registry import stays out of this unit.
 vi.mock("@/lib/external-mcp-registry", () => ({
-  TWENTY_WORKSPACE_ROW_ID: "twenty-workspace",
-  getExternalMcpServerById: vi.fn(() => null),
+  getServerForCall: vi.fn(async () => null),
 }));
 vi.mock("@/lib/database", () => ({
   readConnectorConfigFromDatabase: vi.fn((): unknown => null),
@@ -83,10 +81,10 @@ import {
 } from "@/lib/connectors-registry.server";
 import { resolveWordPressInstanceAdmin } from "@/lib/connector-client-providers";
 import { resolveWordPressWidgetAuth } from "@/lib/widget-auth-provider";
-import { getExternalMcpServerById } from "@/lib/external-mcp-registry";
+import { getServerForCall } from "@/lib/external-mcp-registry";
 import { readConnectorConfigFromDatabase } from "@/lib/database";
 
-const CTX = { userId: "user-1" };
+const CTX = { userId: "user-1", organizationId: null };
 
 const packageOf = (slug: string) => getConnectorRegistryEntryBySlug(slug)!.packageId;
 const failWordPress = (value: unknown) =>
@@ -141,7 +139,7 @@ describe("built-in connector readiness probes", () => {
   it("a per-user probe resolves from the actor's saved connections", async () => {
     const gmail = getConnectorRegistryEntryBySlug("gmail-connector");
     await expect(gmail!.readinessProbe(CTX)).resolves.toEqual({ connected: true });
-    await expect(gmail!.readinessProbe({ userId: null })).resolves.toEqual({ connected: false, unknown: true });
+    await expect(gmail!.readinessProbe({ userId: null, organizationId: null })).resolves.toEqual({ connected: false, unknown: true });
   });
 
   it("a missing probe is distinct from a disconnected connector -6981", async () => {
@@ -158,7 +156,7 @@ describe("built-in connector readiness probes", () => {
 
   it("a source that is not there is unknown, one that reports no connection is not -6981", async () => {
     const read = (slug: string, userId: string | null = "user-1") =>
-      getConnectorRegistryEntryBySlug(slug)!.readinessProbe({ userId });
+      getConnectorRegistryEntryBySlug(slug)!.readinessProbe({ userId, organizationId: null });
     for (const slug of [
       "openai-connector",
       "anthropic-connector",
@@ -391,42 +389,27 @@ describe("built-in connector readiness probes", () => {
   });
 
   // cinatra#2073: WORKSPACE-scoped connectors resolve the grid badge from the
-  // scope the connection actually lives in — an instance-global workspace row —
-  // NOT the viewer's personal Nango scope. These behavioral cases pin AC1 (a
+  // scope the connection actually lives in — for Twenty what a call of this person
+  // takes, for Plane an instance-global row — NOT the viewer's personal Nango scope. These behavioral cases pin AC1 (a
   // healthy workspace connection → Connected even when the viewer has no
   // personal connection row) and AC2 (no connection in any applicable scope →
   // Not connected).
-  it("Twenty (workspace-scoped) is Connected from the workspace row, ignoring personal scope (AC1)", async () => {
-    const twenty = getConnectorRegistryEntryBySlug("twenty-connector");
-    expect(twenty).toBeDefined();
-    const mocked = vi.mocked(getExternalMcpServerById);
-    const row = (over: Record<string, unknown>) =>
-      ({
-        id: "twenty-workspace",
-        scope: "workspace",
-        enabled: true,
-        nangoConnectionId: "twenty-workspace-conn",
-        ...over,
-      }) as unknown as ReturnType<typeof getExternalMcpServerById>;
-
-    // Enabled + healthy instance-global WORKSPACE row → Connected, even for a
-    // viewer whose PERSONAL scope holds no connection row (userId: null, and the
-    // probe never reads userId at all).
-    mocked.mockReturnValueOnce(row({}));
-    await expect(twenty!.readinessProbe({ userId: null })).resolves.toEqual({ connected: true });
-
-    // No workspace row → Not connected (AC2).
-    mocked.mockReturnValueOnce(null);
-    await expect(twenty!.readinessProbe(CTX)).resolves.toEqual({ connected: false });
-
-    // A disabled workspace row → Not connected.
-    mocked.mockReturnValueOnce(row({ enabled: false }));
-    await expect(twenty!.readinessProbe(CTX)).resolves.toEqual({ connected: false });
-
-    // FAIL-CLOSED (codex): a spoofed PERSONAL row squatting the fixed id must
-    // NOT light the workspace badge, even when enabled + connection-bound.
-    mocked.mockReturnValueOnce(row({ scope: "user", userId: "attacker" }));
-    await expect(twenty!.readinessProbe({ userId: null })).resolves.toEqual({ connected: false });
+  // red-first-expect: promise rejected "Error: [vitest] No
+  it("Twenty is Connected when a call of this person in the current organization takes a connection (AC1, AC2)", async () => {
+    const entry = getConnectorRegistryEntryBySlug("twenty-connector")!;
+    const server = { enabled: true, nangoConnectionId: "connection-1" };
+    vi.mocked(getServerForCall).mockImplementation(async (packageName, call) => {
+      if (packageName !== entry.packageId) return null;
+      if (call?.organizationId === "org-several") throw Object.assign(new Error("several"), { severalSharedConnections: true });
+      if (call?.organizationId === "org-broken") throw new Error("the database is away");
+      return ({ "org-1": server, "org-off": { ...server, enabled: false } } as unknown as Record<string, never>)[call?.organizationId ?? ""] ?? null;
+    });
+    const probe = (organizationId: string | null) => entry.readinessProbe({ userId: "user-1", organizationId });
+    await expect(probe("org-1")).resolves.toEqual({ connected: true });
+    for (const organizationId of ["org-2", "org-off", "org-several", null]) {
+      await expect(probe(organizationId)).resolves.toEqual({ connected: false });
+    }
+    await expect(probe("org-broken")).rejects.toThrow("the database is away");
   });
 
   it("Plane (workspace-scoped) is Connected from the connector-config row, ignoring personal scope (AC1/AC2)", async () => {
@@ -438,7 +421,7 @@ describe("built-in connector readiness probes", () => {
     // Plane setup page reflects) → Connected regardless of the viewer's
     // personal scope.
     mocked.mockReturnValueOnce({ instanceId: "plane-workspace" });
-    await expect(plane!.readinessProbe({ userId: null })).resolves.toEqual({ connected: true });
+    await expect(plane!.readinessProbe({ userId: null, organizationId: null })).resolves.toEqual({ connected: true });
 
     // No configured Plane instance → Not connected (AC2).
     mocked.mockReturnValueOnce(null);

@@ -88,6 +88,13 @@ const RADIX_BAN = [
     message:
       "Radix belongs inside the vendored shadcn primitives (components/ui or src/ui) — import the shadcn wrapper instead.",
   },
+  // Base UI is the other primitive library under the shadcn wrappers: its
+  // dialog is not the shared one (cinatra#9242).
+  {
+    group: ["@base-ui/react", "@base-ui/react/*"],
+    message:
+      "Base UI belongs inside the vendored shadcn primitives (components/ui or src/ui) — import the shadcn wrapper instead.",
+  },
 ];
 
 const UI_LIB_BAN = [
@@ -424,6 +431,116 @@ const TYPE_BANS = TYPE_BAN_SPECS.flatMap(({ pattern, message }) => [
 const TYPE_ARBITRARY_MIGRATION_ALLOWLIST = JSON.parse(
   readFileSync(new URL("./scripts/audit/type-arbitrary-allowlist.baseline.json", import.meta.url), "utf8"),
 ).files;
+
+// ─────────────────────────────────────────────────────────────────────────
+// A dialog is the shared one, and the shared one stays in its place
+// (cinatra#9242). The shared dialog, alert dialog and side panel draw their
+// dim ground below the header and beside the sidebar, and a dialog stands in
+// the middle of that area (src/app/globals.css). A dialog from
+// @base-ui/react is refused as an import (RADIX_BAN); the three forms below
+// are refused in the product's JSX files.
+//
+// Read: element names, the `role` attribute, class lists written as strings
+// and `style` objects. Not read: a class or a style that arrives through a
+// variable, a position set in a stylesheet, and test files (a stand-in in a
+// test draws nothing for a person).
+// ─────────────────────────────────────────────────────────────────────────
+const HAND_MADE_DIALOG_MESSAGE =
+  'Hand-made dialog (<dialog>, role="dialog" or role="alertdialog") — use the shared Dialog, AlertDialog or Sheet (components/ui), or AppDialog (@cinatra-ai/sdk-ui).';
+const DIALOG_ROLE = "(^|\\s)(alert)?dialog(\\s|$)";
+// A string the code only compares with. A string joined with `+` is written.
+const COMPARED_STRING = "BinaryExpression[operator=/^[!=]==?$/] > Literal";
+const HAND_MADE_DIALOG_RESTRICTIONS = [
+  "JSXOpeningElement[name.name='dialog']",
+  // A role written as a string, also inside braces (a condition too). A
+  // string the code only compares with is not a role.
+  `JSXAttribute[name.name='role'] Literal[value=/${DIALOG_ROLE}/]:not(${COMPARED_STRING})`,
+  `JSXAttribute[name.name='role'] TemplateElement[value.raw=/${DIALOG_ROLE}/]`,
+].map((selector) => ({ selector, message: HAND_MADE_DIALOG_MESSAGE }));
+
+// One class of a class list, written for a selector regex. The variants in
+// front of it (`md:`, `data-[side=left]:`) are those that keep it on the
+// element itself: `*:`, `[&>svg]:`, `before:` and the like style another box.
+const OWN_VARIANTS =
+  "(?:(?!(?:before|after|placeholder|file|marker|selection|first-line|first-letter|backdrop|details-content):)" +
+  "(?:\\[@[^\\] ]*\\]|[a-zA-Z0-9@_-](?:[a-zA-Z0-9@_-]|\\[[^\\] ]*\\])*)" +
+  `(?:${SELECTOR_SEP}[a-zA-Z0-9_-]+)?:)*`;
+const classToken = (utility) => `(?:^|\\s)${OWN_VARIANTS}!?(?:${utility})!?(?=\\s|$)`;
+// A lookahead: the class list has the class somewhere.
+const somewhere = (utility) => `(?=[\\s\\S]*${classToken(utility)})`;
+const styleKey = (names) =>
+  `Property:matches([key.name=/^(?:${names})$/], [key.value=/^(?:${names})$/])`;
+
+// An own ground: fixed, over the full height and the full width.
+const ZERO = "(?:0|\\[0(?:px)?\\])";
+const FULL_HEIGHT = `inset-${ZERO}|inset-y-${ZERO}|size-full|h-(?:full|screen|dvh|svh|lvh|\\[100d?vh\\])|min-h-(?:screen|dvh|svh|lvh)`;
+const FULL_WIDTH = `inset-${ZERO}|inset-x-${ZERO}|size-full|w-(?:full|screen|dvw|svw|lvw|\\[100d?vw\\])`;
+const OWN_GROUND_CLASSES =
+  `^${somewhere("fixed")}` +
+  `(?:${somewhere(FULL_HEIGHT)}|${somewhere(`top-${ZERO}`)}${somewhere(`bottom-${ZERO}`)})` +
+  `(?:${somewhere(FULL_WIDTH)}|${somewhere(`(?:left|start)-${ZERO}`)}${somewhere(`(?:right|end)-${ZERO}`)})`;
+const stringWith = (regex) =>
+  `:matches(Literal[value=/${regex}/], TemplateElement[value.raw=/${regex}/])`;
+const atZero = (name) =>
+  `:has(> ${styleKey(name)}:matches([value.value=0], [value.value=/^0(?:px)?$/]))`;
+const FIXED_STYLE = `JSXAttribute[name.name='style'] ObjectExpression:has(> ${styleKey("position")}[value.value='fixed'])`;
+const OWN_GROUND_RESTRICTIONS = [
+  `Literal[value=/${OWN_GROUND_CLASSES}/]`,
+  `TemplateElement[value.raw=/${OWN_GROUND_CLASSES}/]`,
+  // The pair written in two strings of one className (`cn("fixed", "inset-0")`).
+  `JSXAttribute[name.name='className']:has(${stringWith(classToken("fixed"))}):has(${stringWith(classToken(`inset-${ZERO}`))}):not(:has(${stringWith(OWN_GROUND_CLASSES)}))`,
+  `${FIXED_STYLE}${atZero("inset")}`,
+  `${FIXED_STYLE}${["top", "right", "bottom", "left"].map(atZero).join("")}`,
+  `${FIXED_STYLE}:has(> ${styleKey("width")}[value.value=/^100(?:%|d?vw)$/]):has(> ${styleKey("height")}[value.value=/^100(?:%|d?vh)$/])`,
+].map((selector) => ({
+  selector,
+  message:
+    "Own fixed ground over the full height — the shared dialog, alert dialog and side panel draw their dim ground below the header and beside the sidebar. Use them.",
+}));
+
+// A shared part moved by hand. A dialog stands in the middle, so the stock
+// classes that keep it there move nothing on it. A ground and a side panel
+// stand at an edge: the same classes move them.
+const CENTRED_PARTS =
+  "Dialog|DialogContent|AlertDialog|AlertDialogContent|AppDialog|CommandDialog|ConnectorSettingsDialog";
+const EDGE_PARTS = "DialogOverlay|AlertDialogOverlay|Sheet|SheetContent|SheetOverlay";
+const PLACE_VALUE = `(?:\\d+(?:\\.\\d+)?(?:${SELECTOR_SEP}\\d+)?|px|auto|full|\\[[^\\s]*\\]|\\([^\\s]*\\))`;
+const PLACE_CLASS = [
+  "static|fixed|absolute|relative|sticky",
+  `-?(?:top|right|bottom|left|start|end)-${PLACE_VALUE}`,
+  `-?inset-(?:(?:x|y|s|e|t|b|bs|be)-)?${PLACE_VALUE}`,
+  `-?translate-(?:(?:x|y|z)-)?${PLACE_VALUE}|translate-none`,
+  `-?m(?:[trblxyse]|bs|be)?-(?!(?:0|auto)!?(?:\\s|$))${PLACE_VALUE}`,
+  "\\[(?:position|top|right|bottom|left|translate|inset[a-z-]*|margin[a-z-]*):[^\\s]*\\]",
+  "\\[transform:translate[^\\s]*\\]",
+].join("|");
+const CENTRE_CLASS = `(?:top|left)-(?:1${SELECTOR_SEP}2|\\[50%\\])|-translate-[xy]-1${SELECTOR_SEP}2|translate-[xy]-\\[-50%\\]`;
+const partsNamed = (parts) => `JSXOpeningElement[name.name=/^(?:${parts})$/]`;
+const movedByClass = (parts, regex) => {
+  const attribute = `${partsNamed(parts)} > JSXAttribute[name.name=/^(?:className|maxWidth)$/]`;
+  return [
+    `${attribute} Literal[value=/${regex}/]:not(${COMPARED_STRING})`,
+    `${attribute} TemplateElement[value.raw=/${regex}/]`,
+  ];
+};
+const PART_STYLE = `${partsNamed(`${CENTRED_PARTS}|${EDGE_PARTS}`)} > JSXAttribute[name.name='style']`;
+const MOVED_PART_RESTRICTIONS = [
+  ...movedByClass(CENTRED_PARTS, classToken(`(?!(?:${CENTRE_CLASS})!?(?:\\s|$))(?:${PLACE_CLASS})`)),
+  ...movedByClass(EDGE_PARTS, classToken(PLACE_CLASS)),
+  `${PART_STYLE} ${styleKey("position|top|right|bottom|left|inset(?:Block|Inline)?(?:Start|End)?|transform|translate")}`,
+  `${PART_STYLE} ${styleKey("margin(?:Block|Inline)?(?:Top|Right|Bottom|Left|Start|End)?")}:not([value.value=0]):not([value.value=/^(?:0(?:px)?|auto)$/])`,
+].map((selector) => ({
+  selector,
+  message:
+    "Shared dialog, alert dialog or side panel moved by hand (position class or style) — its place comes from the shared part (src/app/globals.css). Set its size, not its place.",
+}));
+
+const DIALOG_RESTRICTIONS = [
+  ...HAND_MADE_DIALOG_RESTRICTIONS,
+  ...OWN_GROUND_RESTRICTIONS,
+  ...MOVED_PART_RESTRICTIONS,
+];
+const without = (restrictions, dropped) => restrictions.filter((r) => !dropped.includes(r));
 
 // AND a path-zone glob with an extension glob. ESLint flat config treats a
 // nested array inside `files` as a logical AND (every pattern must match), so
@@ -874,7 +991,7 @@ const eslintConfig = defineConfig([
     files: ["**/*.{jsx,tsx}"],
     ignores: ["**/components/ui/**", "**/src/ui/**"],
     rules: {
-      "no-restricted-syntax": ["error", ...RAW_JSX_RESTRICTIONS, ...TYPE_BANS, ...DYNAMIC_BANS_L1],
+      "no-restricted-syntax": ["error", ...RAW_JSX_RESTRICTIONS, ...DIALOG_RESTRICTIONS, ...TYPE_BANS, ...DYNAMIC_BANS_L1],
     },
   },
   // JSX Layer 2 (sdk-dashboard, excluding the adapter): +sdk-dashboard bans.
@@ -886,7 +1003,7 @@ const eslintConfig = defineConfig([
       "**/src/ui/**",
     ],
     rules: {
-      "no-restricted-syntax": ["error", ...RAW_JSX_RESTRICTIONS, ...TYPE_BANS, ...DYNAMIC_BANS_L2],
+      "no-restricted-syntax": ["error", ...RAW_JSX_RESTRICTIONS, ...DIALOG_RESTRICTIONS, ...TYPE_BANS, ...DYNAMIC_BANS_L2],
     },
   },
   // JSX Layer 3 (sdk-dashboard adapter): drizzle server + /mcp re-allowed.
@@ -894,7 +1011,7 @@ const eslintConfig = defineConfig([
     files: ["packages/sdk-dashboard/src/adapters/drizzle-cube/**/*.tsx"],
     ignores: ["**/components/ui/**", "**/src/ui/**"],
     rules: {
-      "no-restricted-syntax": ["error", ...RAW_JSX_RESTRICTIONS, ...TYPE_BANS, ...DYNAMIC_BANS_L3],
+      "no-restricted-syntax": ["error", ...RAW_JSX_RESTRICTIONS, ...DIALOG_RESTRICTIONS, ...TYPE_BANS, ...DYNAMIC_BANS_L3],
     },
   },
   // JSX Layer 4 (packages/dashboards/src/components):
@@ -903,14 +1020,14 @@ const eslintConfig = defineConfig([
     files: andJsx(["packages/dashboards/src/components/**"]),
     ignores: ["**/components/ui/**", "**/src/ui/**"],
     rules: {
-      "no-restricted-syntax": ["error", ...RAW_JSX_RESTRICTIONS, ...TYPE_BANS, ...DYNAMIC_BANS_L4],
+      "no-restricted-syntax": ["error", ...RAW_JSX_RESTRICTIONS, ...DIALOG_RESTRICTIONS, ...TYPE_BANS, ...DYNAMIC_BANS_L4],
     },
   },
   // JSX Layer 4b (dc-modal-a11y-scope.tsx): also re-allow Radix dynamically.
   {
     files: ["packages/dashboards/src/components/dc-modal-a11y-scope.tsx"],
     rules: {
-      "no-restricted-syntax": ["error", ...RAW_JSX_RESTRICTIONS, ...TYPE_BANS, ...DYNAMIC_BANS_L4B],
+      "no-restricted-syntax": ["error", ...RAW_JSX_RESTRICTIONS, ...DIALOG_RESTRICTIONS, ...TYPE_BANS, ...DYNAMIC_BANS_L4B],
     },
   },
   // JSX Layer 5 (vendored shadcn primitives): dynamic-loader bans only — no
@@ -945,7 +1062,7 @@ const eslintConfig = defineConfig([
     files: ["packages/sdk-ui/src/**/*.{jsx,tsx}"],
     ignores: ["**/components/ui/**", "**/src/ui/**"],
     rules: {
-      "no-restricted-syntax": ["error", ...RAW_JSX_RESTRICTIONS, ...DYNAMIC_BANS_L1],
+      "no-restricted-syntax": ["error", ...RAW_JSX_RESTRICTIONS, ...DIALOG_RESTRICTIONS, ...DYNAMIC_BANS_L1],
     },
   },
   // Test files assert class strings (including regex literals that stringify
@@ -961,6 +1078,19 @@ const eslintConfig = defineConfig([
       "no-restricted-syntax": ["error", ...RAW_JSX_RESTRICTIONS, ...DYNAMIC_BANS_L1],
     },
   },
+  // …the dashboards-components test files that the JSX Layer 4 above would
+  // still reach: that layer's set without the dialog rules, which leave test
+  // files out…
+  {
+    files: [
+      ["packages/dashboards/src/components/**", "**/__tests__/**", JSX_EXT],
+      ["packages/dashboards/src/components/**", "**/*.test.jsx"],
+    ],
+    ignores: ["**/components/ui/**", "**/src/ui/**"],
+    rules: {
+      "no-restricted-syntax": ["error", ...RAW_JSX_RESTRICTIONS, ...TYPE_BANS, ...DYNAMIC_BANS_L4],
+    },
+  },
   // …and the dashboards-components zone keeps its L4 dynamic set:
   {
     files: [["packages/dashboards/src/components/**", "**/*.test.tsx"]],
@@ -973,10 +1103,17 @@ const eslintConfig = defineConfig([
   // normalization lands with their sdk-ui adoption). The ui-glob ignores
   // keep the vendored-primitive dirs on JSX Layer 5.
   {
+    // Test files are ignored here, so the test layer above applies to them: the
+    // same set without the dialog rules.
     files: [["extensions/**", JSX_EXT]],
-    ignores: ["**/components/ui/**", "**/src/ui/**"],
+    ignores: [
+      "**/components/ui/**",
+      "**/src/ui/**",
+      "**/__tests__/**",
+      "**/*.test.{jsx,tsx}",
+    ],
     rules: {
-      "no-restricted-syntax": ["error", ...RAW_JSX_RESTRICTIONS, ...DYNAMIC_BANS_L1],
+      "no-restricted-syntax": ["error", ...RAW_JSX_RESTRICTIONS, ...DIALOG_RESTRICTIONS, ...DYNAMIC_BANS_L1],
     },
   },
   // Shrink-only migration allowlist — see TYPE_ARBITRARY_MIGRATION_ALLOWLIST
@@ -989,7 +1126,7 @@ const eslintConfig = defineConfig([
         {
           files: TYPE_ARBITRARY_MIGRATION_ALLOWLIST,
           rules: {
-            "no-restricted-syntax": ["error", ...RAW_JSX_RESTRICTIONS, ...DYNAMIC_BANS_L1],
+            "no-restricted-syntax": ["error", ...RAW_JSX_RESTRICTIONS, ...DIALOG_RESTRICTIONS, ...DYNAMIC_BANS_L1],
           },
         },
       ]),
@@ -1175,6 +1312,35 @@ const eslintConfig = defineConfig([
         ...RAW_JSX_RESTRICTIONS.filter(
           (r) => r.selector !== "JSXOpeningElement[name.name='input']",
         ),
+        ...DYNAMIC_BANS_L1,
+      ],
+    },
+  },
+
+  // ───── The named exceptions of the dialog rules (cinatra#9242) ─────
+  // Each file drops one of the three forms and keeps everything else its zone
+  // refuses.
+  {
+    // A shared part itself: its dialog is not modal, so the library draws no ground and the file draws it.
+    files: ["packages/sdk-ui/src/app-dialog.tsx"],
+    rules: {
+      "no-restricted-syntax": [
+        "error",
+        ...RAW_JSX_RESTRICTIONS,
+        ...without(DIALOG_RESTRICTIONS, OWN_GROUND_RESTRICTIONS),
+        ...DYNAMIC_BANS_L1,
+      ],
+    },
+  },
+  {
+    // The drawing gives the marketplace detail its own distance from the top.
+    files: ["packages/extensions/src/screens/marketplace-detail-modal.tsx"],
+    rules: {
+      "no-restricted-syntax": [
+        "error",
+        ...RAW_JSX_RESTRICTIONS,
+        ...without(DIALOG_RESTRICTIONS, MOVED_PART_RESTRICTIONS),
+        ...TYPE_BANS,
         ...DYNAMIC_BANS_L1,
       ],
     },

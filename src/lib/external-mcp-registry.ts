@@ -1,7 +1,7 @@
 import "server-only";
 
 import { getActorContext } from "@cinatra-ai/llm/actor-context";
-import { createHash } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { runPostgresQueriesSync } from "@/lib/postgres-sync";
 import {
   getPostgresConnectionString,
@@ -15,6 +15,7 @@ import {
   ensureNangoIntegration,
   importNangoConnection,
   deleteNangoConnection,
+  deleteNangoConnectionStrict,
 } from "@/lib/nango-system";
 import { getMcpPublicBaseUrl } from "@cinatra-ai/mcp-server/credentials";
 import type { LlmMcpServerTool } from "@cinatra-ai/llm";
@@ -374,6 +375,29 @@ function sweepManagedEndpointRows(rows: ExternalMcpServerRecord[]): void {
 // CRUD
 // ---------------------------------------------------------------------------
 
+const identityTable = () => `"${q(postgresSchema)}"."nango_connection"`;
+const serverTable = () => `"${q(postgresSchema)}"."external_mcp_servers"`;
+
+/**
+ * Is a registration one that a connector saved (cinatra#7174)? Its record names the
+ * package of the connector; the record of an ordinary server names the host, whose
+ * namespace no extension can have. The record goes when the person who saved the
+ * connection is deleted, so a server of an organization without a record of the host
+ * counts as a connector's too.
+ */
+const isOfConnector = (
+  scope = `${serverTable()}.scope`,
+  connectionId = `${serverTable()}.nango_connection_id`,
+) => {
+  const recordOf = (host: "LIKE" | "NOT LIKE") =>
+    `EXISTS (SELECT 1 FROM ${identityTable()} owned WHERE owned.connector_key = 'externalMcp' AND owned.connection_id = ${connectionId} AND owned.connector_package_id ${host} '@cinatra-ai/host:%')`;
+  return `(${recordOf("NOT LIKE")} OR (${scope} = 'org' AND NOT ${recordOf("LIKE")}))`;
+};
+
+/**
+ * The registered servers, without the ones that a connector saved: those are
+ * reached through their own functions only (`getServerForCall`).
+ */
 export function listExternalMcpServers(): ExternalMcpServerRecord[] {
   const cached = getCache();
   if (cached && Date.now() - cached.fetchedAt < CACHE_TTL_MS) {
@@ -386,15 +410,16 @@ export function listExternalMcpServers(): ExternalMcpServerRecord[] {
     connectionString: getPostgresConnectionString(),
     queries: [
       {
-        text: `SELECT id, label, server_url, nango_connection_id, scope, org_id, user_id, enabled, allowed_tools, allowed_catalog_tools, transport, created_at, updated_at FROM "${q(postgresSchema)}"."external_mcp_servers" ORDER BY created_at ASC`,
+        text: `SELECT id, label, server_url, nango_connection_id, scope, org_id, user_id, enabled, allowed_tools, allowed_catalog_tools, transport, ${isOfConnector()} AS of_connector, created_at, updated_at FROM ${serverTable()} ORDER BY created_at ASC`,
       },
     ],
   });
-  const rows = ((result?.rows ?? []) as ExternalMcpServerRow[]).map(toExternalMcpServerRecord);
+  const stored = (result?.rows ?? []) as (ExternalMcpServerRow & { of_connector?: boolean })[];
+  const every = stored.map(toExternalMcpServerRecord);
   if (!managedEndpointSweepDone) {
     managedEndpointSweepDone = true;
     try {
-      sweepManagedEndpointRows(rows);
+      sweepManagedEndpointRows(every);
     } catch (err) {
       console.warn(
         "[external-mcp-registry] managed-endpoint sweep failed — retried next process",
@@ -402,6 +427,7 @@ export function listExternalMcpServers(): ExternalMcpServerRecord[] {
       );
     }
   }
+  const rows = every.filter((_, at) => !stored[at].of_connector);
   setCache({ rows, fetchedAt: Date.now() });
   return rows;
 }
@@ -446,7 +472,7 @@ export function getExternalMcpServerByIdFresh(id: string): ExternalMcpServerReco
     connectionString: getPostgresConnectionString(),
     queries: [
       {
-        text: `SELECT id, label, server_url, nango_connection_id, scope, org_id, user_id, enabled, allowed_tools, allowed_catalog_tools, transport, created_at, updated_at FROM "${q(postgresSchema)}"."external_mcp_servers" WHERE id = $1 LIMIT 1`,
+        text: `SELECT id, label, server_url, nango_connection_id, scope, org_id, user_id, enabled, allowed_tools, allowed_catalog_tools, transport, created_at, updated_at FROM "${q(postgresSchema)}"."external_mcp_servers" WHERE id = $1 AND NOT ${isOfConnector()} LIMIT 1`,
         values: [id],
       },
     ],
@@ -471,6 +497,8 @@ async function gateExternalMcpConnectionUse(row: ExternalMcpServerRecord): Promi
   const { POLICY_VERSION } = await import("@/lib/authz/actor-context");
   const identity = await readNangoConnectionByNaturalKey("externalMcp", row.nangoConnectionId);
   if (!identity) return false;
+  // The connection of a connector is judged for the call only (`readKeyForConnector`).
+  if (!identity.connectorPackageId.startsWith("@cinatra-ai/host:")) return false;
   // A user-scoped (personal) row mints ONLY for its owner (cinatra#1407): resolve
   // the current human subject from the trusted context and let the gate's OWN
   // short-circuit (subjectUserId === identity.ownerUserId) authorize the mint for
@@ -568,7 +596,7 @@ export async function readExternalMcpServerKey(
  * setup-page create/upsert handler stores the returned connection id on the row
  * so the connector's `apiKeyConfigured` (nangoConnectionId != null) becomes true
  * and `resolveExternalMcpServerBearer` can later mint the bearer. Mirrors the
- * Twenty connect flow's import+readback step (`saveTwentyConnection`), minus the
+ * import and readback step of a connector's saved connection, minus the
  * Twenty-specific live probe (a generic MCP server has no standard probe URL).
  *
  * SECURITY: never logs, echoes, or returns the key; every failure throws a
@@ -586,13 +614,35 @@ export async function readExternalMcpServerKey(
  *   live identity — the stored key would never mint a bearer (apiKeyConfigured
  *   would be a lie). `seed:"owner"` for a per-user row (never auto-shares);
  *   `seed:"workspace"` for a shared (global) row minted by an org-bound
- *   InternalWorker an owner-only grant would deny. Mirrors saveTwentyConnection.
+ *   InternalWorker an owner-only grant would deny.
  */
 export async function importExternalMcpApiKeyConnection(
   connectionId: string,
   apiKey: string,
   identity: { ownerUserId: string; organizationId: string | null; seed: "owner" | "workspace" },
 ): Promise<void> {
+  await storeExternalMcpKey(connectionId, apiKey);
+  // Seed the `externalMcp` connection identity + one-time grant so the use-gate
+  // can mint the bearer (a unique connectionId per write never collides with a
+  // foreign identity row). A throw here leaves the credential written — the caller
+  // rolls it back via `revokeExternalMcpApiKeyConnection`.
+  const { registerSavedConnectionIdentity } = await import("@/lib/connection-identity-seam");
+  await registerSavedConnectionIdentity({
+    connectorKey: "externalMcp",
+    connectionId,
+    ownerUserId: identity.ownerUserId,
+    organizationId: identity.organizationId,
+    seed: identity.seed,
+  });
+}
+
+/** Store a key under a connection id and read it back. No error carries the key. */
+async function storeExternalMcpKey(
+  connectionId: string,
+  apiKey: string,
+  onStep?: (step: "import" | "readback") => void,
+): Promise<void> {
+  onStep?.("import");
   if (!isNangoConfigured()) {
     throw new Error(
       "The connection service (Nango) is not configured — an administrator must configure it before an API key can be stored.",
@@ -613,6 +663,7 @@ export async function importExternalMcpApiKeyConnection(
       connectionId,
       credentials: { type: "API_KEY", apiKey },
     });
+    onStep?.("readback");
     // Readback-verify the write actually landed, so a silent connection-service
     // failure fails CLOSED instead of leaving a row that claims a key it can't mint.
     const readback = await getNangoCredentials(EXTERNAL_MCP_NANGO_PROVIDER_CONFIG_KEY, connectionId, {
@@ -632,24 +683,12 @@ export async function importExternalMcpApiKeyConnection(
       "The connection service did not store the API key correctly (readback mismatch). Please try again.",
     );
   }
-  // Seed the `externalMcp` connection identity + one-time grant so the use-gate
-  // can mint the bearer (a unique connectionId per write never collides with a
-  // foreign identity row). A throw here leaves the credential written — the caller
-  // rolls it back via `revokeExternalMcpApiKeyConnection`.
-  const { registerSavedConnectionIdentity } = await import("@/lib/connection-identity-seam");
-  await registerSavedConnectionIdentity({
-    connectorKey: "externalMcp",
-    connectionId,
-    ownerUserId: identity.ownerUserId,
-    organizationId: identity.organizationId,
-    seed: identity.seed,
-  });
 }
 
 /**
  * Revoke a setup-page-created external MCP server's stored API key + identity
  * when its row is deleted or a write is rolled back (cinatra#1407 defect 1).
- * Ordered like `disconnectTwentyConnection`/`revokeConnection`: soft-delete the
+ * In this order: soft-delete the
  * `externalMcp` IDENTITY row FIRST (revocation-next-use — the use-gate fails
  * closed immediately), then best-effort delete the upstream Nango token. NEVER
  * throws — the row (the only pointer to the credential) is already gone or was
@@ -853,12 +892,13 @@ export function resolveInjectedMcpServerUrl(
 export function upsertExternalMcpServer(input: ExternalMcpServerUpsertInput): void {
   assertNotManagedConnectorEndpoint(input.serverUrl);
   ensurePostgresSchema();
-  runPostgresQueriesSync({
+  const [written] = runPostgresQueriesSync({
     connectionString: getPostgresConnectionString(),
     queries: [
       {
         text: `INSERT INTO "${q(postgresSchema)}"."external_mcp_servers" (id, label, server_url, nango_connection_id, scope, org_id, user_id, enabled, allowed_tools, allowed_catalog_tools, transport, created_at, updated_at)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, now(), now())
+               SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, now(), now()
+                WHERE NOT ${isOfConnector("$5", "$4")}
                ON CONFLICT (id) DO UPDATE SET
                  label = EXCLUDED.label,
                  server_url = EXCLUDED.server_url,
@@ -870,7 +910,9 @@ export function upsertExternalMcpServer(input: ExternalMcpServerUpsertInput): vo
                  allowed_tools = EXCLUDED.allowed_tools,
                  allowed_catalog_tools = EXCLUDED.allowed_catalog_tools,
                  transport = EXCLUDED.transport,
-                 updated_at = now()`,
+                 updated_at = now()
+               WHERE NOT ${isOfConnector()}
+               RETURNING id`,
         values: [
           input.id,
           input.label,
@@ -888,6 +930,9 @@ export function upsertExternalMcpServer(input: ExternalMcpServerUpsertInput): vo
     ],
   });
   invalidateCache();
+  if (!written?.rowCount) {
+    throw new Error("This server or its connection was saved for a connector and is not changed here.");
+  }
 }
 
 export function deleteExternalMcpServer(id: string): void {
@@ -896,7 +941,7 @@ export function deleteExternalMcpServer(id: string): void {
     connectionString: getPostgresConnectionString(),
     queries: [
       {
-        text: `DELETE FROM "${q(postgresSchema)}"."external_mcp_servers" WHERE id = $1`,
+        text: `DELETE FROM "${q(postgresSchema)}"."external_mcp_servers" WHERE id = $1 AND NOT ${isOfConnector()}`,
         values: [id],
       },
     ],
@@ -1062,6 +1107,7 @@ export function updateExternalMcpServerGuarded(
                  transport = $11,
                  updated_at = now()
                WHERE id = $1
+                 AND NOT ${isOfConnector()}
                  AND scope = $12
                  AND user_id IS NOT DISTINCT FROM $13${
                    witnessNango ? "\n                 AND nango_connection_id IS NOT DISTINCT FROM $14" : ""
@@ -1103,6 +1149,7 @@ export function deleteExternalMcpServerGuarded(
       {
         text: `DELETE FROM "${q(postgresSchema)}"."external_mcp_servers"
                WHERE id = $1
+                 AND NOT ${isOfConnector()}
                  AND scope = $2
                  AND user_id IS NOT DISTINCT FROM $3${
                    witnessNango ? "\n                 AND nango_connection_id IS NOT DISTINCT FROM $4" : ""
@@ -1157,7 +1204,8 @@ async function callOfActorFrame(): Promise<ConnectionCall> {
 
 /**
  * Build a single LlmMcpServerTool for the registered server that is named by its
- * id or its label: exact id match, then exact label match. An agent may name any
+ * id or its label: the server whose connection the call takes, by its label or
+ * the package of its connector, then exact id match, then exact label match. An agent may name any
  * server. For a list that is offered to a model (`forAll`), only one that is
  * registered for the whole installation counts, also when its use is decided.
  *
@@ -1176,15 +1224,17 @@ export async function buildSingleExternalMcpTool(
   forAll = false,
 ): Promise<LlmMcpServerTool | null> {
   try {
+    const askedBy = call ?? (await callOfActorFrame());
+    const own = forAll ? null : await connectorServerNamed(idOrLabel, askedBy);
     const allRows = forAll ? listEnabledGlobalExternalMcpServers() : listExternalMcpServers();
-    const byId = allRows.find((r) => r.id === idOrLabel);
+    const byId = own ?? allRows.find((r) => r.id === idOrLabel);
     const named = byId ?? allRows.find((r) => r.label === idOrLabel);
     if (!named) return null;
 
     const { decideExternalMcpServerUse } = await import("@/lib/external-mcp-server-use");
     const { server, readKey } = await decideExternalMcpServerUse(
       named.id,
-      call ?? (await callOfActorFrame()),
+      askedBy,
     );
     // The list can be older than the registration: a label must still be its label,
     // or the agent gets a server that it did not name.
@@ -1244,22 +1294,286 @@ export async function buildSingleExternalMcpTool(
 }
 
 // ---------------------------------------------------------------------------
+// Servers of connectors (cinatra#7174).
+//
+// A connector that talks to an outside MCP server keeps a connection as every
+// other connector does: a person saves it in an organization, its record names the
+// package of the connector, and its sharing setting says who uses it. Several
+// stand side by side. The registration row holds the address and the settings.
+// The package is given by the host code that knows which connector calls
+// (`FOR_CALLING_CONNECTOR`), never by the connector.
+//
+// Every save stores its key under a new connection id. What is in use then
+// changes in ONE transaction, and the saves and disconnects of one person for one
+// connector take turns. A key is deleted only when nothing points to it.
+// ---------------------------------------------------------------------------
+
+/** Who saves a connection of a connector, and in which organization. */
+export type ConnectionHolder = { packageName: string; userId: string; organizationId: string };
+
+/** Run statements on the database without blocking the process; `transaction` makes them one step. */
+async function onDatabase(
+  queries: { text: string; values?: unknown[] }[],
+  transaction = false,
+): Promise<Record<string, unknown>[][]> {
+  ensurePostgresSchema();
+  const { runPostgresQueriesAsync } = await import("@/lib/postgres-async");
+  const results = await runPostgresQueriesAsync({
+    connectionString: getPostgresConnectionString(),
+    transaction,
+    queries,
+  });
+  return results.map((result) => result.rows as Record<string, unknown>[]);
+}
+
+/** The record `c` of the connection that one person saved for one connector in one organization. */
+const SAVED_BY_HOLDER = `c.connector_key = 'externalMcp' AND c.connector_package_id = $1
+   AND c.organization_id = $2 AND c.owner_user_id = $3 AND c.deleted_at IS NULL`;
+const holderValues = (holder: ConnectionHolder) => [holder.packageName, holder.organizationId, holder.userId];
+
+/** The server that this person saved for the connector in this organization. Null without one. */
+export async function readServerOfHolder(holder: ConnectionHolder): Promise<ExternalMcpServerRecord | null> {
+  const [rows] = await onDatabase([
+    {
+      text: `SELECT r.* FROM ${serverTable()} r JOIN ${identityTable()} c ON c.connection_id = r.nango_connection_id WHERE ${SAVED_BY_HOLDER}`,
+      values: holderValues(holder),
+    },
+  ]);
+  return rows[0] ? { ...toExternalMcpServerRecord(rows[0] as ExternalMcpServerRow), userId: holder.userId } : null;
+}
+
+/** The person and the organization of the trusted context this call runs in. */
+async function callOfTrustedContext(): Promise<ConnectionCall> {
+  const { resolveExtensionActorSummary } = await import("@/lib/extension-host-actor");
+  const context = await resolveExtensionActorSummary();
+  return { userId: context?.userId ?? null, organizationId: context?.organizationId ?? null };
+}
+
+/**
+ * The server of a connector whose connection a call takes, with the person who saved
+ * it as its `userId`. `selectConnectionForCall` decides which one that is. Null when
+ * the call may use none; an `AmbiguousSharedConnectionError` when several are shared
+ * and none is its own.
+ */
+export async function getServerForCall(
+  packageName: string,
+  givenCall?: ConnectionCall,
+): Promise<ExternalMcpServerRecord | null> {
+  const { selectConnectionForCall } = await import("@/lib/connection-use-gate");
+  const call = givenCall ?? (await callOfTrustedContext());
+  // A save between the choice and the read renames the connection: then it is chosen once more.
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const connection = await selectConnectionForCall(packageName, call);
+    if (!connection) return null;
+    const [rows] = await onDatabase([
+      { text: `SELECT r.* FROM ${serverTable()} r WHERE r.nango_connection_id = $1`, values: [connection.connectionId] },
+    ]);
+    if (rows[0]) return { ...toExternalMcpServerRecord(rows[0] as ExternalMcpServerRow), userId: connection.ownerUserId };
+  }
+  return null;
+}
+
+/** The server that a call names by its label, or by the package of its connector. Null unless it is one. */
+async function connectorServerNamed(name: string, call: ConnectionCall): Promise<ExternalMcpServerRecord | null> {
+  if (!call.userId || !call.organizationId) return null;
+  const [packages] = await onDatabase([
+    {
+      text: `SELECT DISTINCT c.connector_package_id AS name
+               FROM ${serverTable()} r JOIN ${identityTable()} c ON c.connection_id = r.nango_connection_id
+              WHERE c.connector_key = 'externalMcp' AND c.deleted_at IS NULL AND c.organization_id = $1
+                AND c.connector_package_id NOT LIKE '@cinatra-ai/host:%' AND (r.label = $2 OR c.connector_package_id = $2)`,
+      values: [call.organizationId, name],
+    },
+  ]);
+  return packages.length === 1 ? getServerForCall(String(packages[0].name), call) : null;
+}
+
+/**
+ * The key of a server for the connector that calls. For a server that a connector
+ * saved, only that connector gets it, and only when the connection may be used in
+ * the call: the decision of every outside server (`decideExternalMcpServerUse`),
+ * on what the database holds now and not on the record that the caller has. Null
+ * when it is refused.
+ */
+export async function readKeyForConnector(
+  packageName: string,
+  server: Pick<ExternalMcpServerRecord, "nangoConnectionId">,
+  givenCall?: ConnectionCall,
+): Promise<string | null> {
+  if (!server.nangoConnectionId) return null;
+  const [rows] = await onDatabase([
+    {
+      text: `SELECT r.*, c.connector_package_id AS package_name
+               FROM ${serverTable()} r JOIN ${identityTable()} c ON c.connection_id = r.nango_connection_id
+              WHERE c.connector_key = 'externalMcp' AND c.deleted_at IS NULL AND r.nango_connection_id = $1`,
+      values: [server.nangoConnectionId],
+    },
+  ]);
+  const stored = rows.find((row) => row.package_name === packageName) as ExternalMcpServerRow | undefined;
+  if (!stored) return resolveExternalMcpServerBearer(server as ExternalMcpServerRecord);
+  const { decideExternalMcpServerUse } = await import("@/lib/external-mcp-server-use");
+  const { ConnectionUseDeniedError } = await import("@/lib/connection-use-gate");
+  try {
+    const { server: decided, readKey } = await decideExternalMcpServerUse(stored.id, givenCall ?? (await callOfTrustedContext()));
+    // A save in between gives the same row another address and another key: the caller
+    // still has the former address, so it gets no key.
+    return decided.nangoConnectionId === server.nangoConnectionId ? await readKey() : null;
+  } catch (err) {
+    if (err instanceof ConnectionUseDeniedError) return null;
+    throw err;
+  }
+}
+
+/** The saves and disconnects of one person for one connector take turns until their transaction ends. */
+const takeTurn = (holder: ConnectionHolder) => ({
+  text: "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+  values: [JSON.stringify(["connector-server", postgresSchema, ...holderValues(holder)])],
+});
+
+/**
+ * Delete a key that nothing points to. One that is in use stays. A failure is
+ * logged with the connection id, by which the key can be found in the key store;
+ * the key itself is not known here. Never throws.
+ */
+async function deleteUnusedKey(connectionId: string): Promise<void> {
+  let unused = false;
+  try {
+    const [inUse] = await onDatabase([
+      {
+        text: `SELECT 1 FROM ${serverTable()} WHERE nango_connection_id = $1
+               UNION ALL
+               SELECT 1 FROM ${identityTable()} WHERE connector_key = 'externalMcp' AND connection_id = $1 AND deleted_at IS NULL`,
+        values: [connectionId],
+      },
+    ]);
+    if (inUse.length > 0) return;
+    unused = true;
+    // The strict deletion: the other one keeps silent when the key store refuses or is away.
+    await deleteNangoConnectionStrict(EXTERNAL_MCP_NANGO_PROVIDER_CONFIG_KEY, connectionId);
+  } catch {
+    console.error(
+      unused
+        ? `[external-mcp-registry] the key of the ended connection ${connectionId} could not be deleted from the key store. Nothing uses it any more.`
+        : `[external-mcp-registry] it could not be read whether the connection ${connectionId} is in use. Its key stays in the key store.`,
+    );
+  }
+}
+
+/**
+ * Save the connection of a person for a connector. The caller has checked that the
+ * person may. It renews the one this person has, also with another address, and
+ * touches no other one. The record of the connection stays the same one, so its
+ * sharing setting stays as it is; the first save shares it with the workspace.
+ *
+ * A save that stops before the end changes nothing of what is in use.
+ */
+export async function saveConnectorServer(
+  input: {
+    holder: ConnectionHolder;
+    label: string;
+    serverUrl: string;
+    apiKey: string;
+    allowedTools: string[] | null;
+    allowedCatalogTools: string[] | null;
+  },
+  onStep?: (step: "import" | "readback" | "row-upsert" | "cleanup") => void,
+): Promise<void> {
+  const { holder } = input;
+  if (!holder.packageName || !holder.userId || !holder.organizationId) {
+    throw new Error("A connection is saved for a connector, by a person, in an organization.");
+  }
+  assertNotManagedConnectorEndpoint(input.serverUrl);
+  const { SHARED_CONNECTION_SEED } = await import("@/lib/connection-identity-seam");
+
+  const connectionId = `external-mcp-${randomUUID()}`;
+  // Written before the key, so that a process that ends in between leaves a trace of it.
+  console.log(`[external-mcp-registry] a key is being stored under the connection ${connectionId}`);
+  let former: Record<string, unknown>[];
+  try {
+    await storeExternalMcpKey(connectionId, input.apiKey, onStep);
+    onStep?.("row-upsert");
+    [, former] = await onDatabase(
+      [
+        takeTurn(holder),
+        {
+          text: `SELECT c.connection_id FROM ${identityTable()} c WHERE ${SAVED_BY_HOLDER}`,
+          values: holderValues(holder),
+        },
+        {
+          text: `UPDATE ${serverTable()} r
+                    SET label = $4, server_url = $5, nango_connection_id = $6, enabled = true,
+                        allowed_tools = $7, allowed_catalog_tools = $8, updated_at = now()
+                   FROM ${identityTable()} c WHERE ${SAVED_BY_HOLDER} AND r.nango_connection_id = c.connection_id`,
+          values: [
+            ...holderValues(holder), input.label, input.serverUrl, connectionId, input.allowedTools, input.allowedCatalogTools,
+          ],
+        },
+        {
+          text: `INSERT INTO ${serverTable()} (id, label, server_url, nango_connection_id, scope, org_id, enabled, allowed_tools, allowed_catalog_tools)
+                 SELECT $1, $2, $3, $4, 'org', $5, true, $6, $7
+                  WHERE NOT EXISTS (SELECT 1 FROM ${serverTable()} WHERE nango_connection_id = $4)`,
+          values: [
+            randomUUID(), input.label, input.serverUrl, connectionId, holder.organizationId,
+            input.allowedTools, input.allowedCatalogTools,
+          ],
+        },
+        {
+          text: `UPDATE ${identityTable()} c SET connection_id = $4 WHERE ${SAVED_BY_HOLDER}`,
+          values: [...holderValues(holder), connectionId],
+        },
+        {
+          text: `INSERT INTO ${identityTable()} (connector_package_id, organization_id, owner_user_id, connector_key, connection_id)
+                 VALUES ($1, $2, $3, 'externalMcp', $4)
+                 ON CONFLICT (connector_key, connection_id) WHERE deleted_at IS NULL DO NOTHING`,
+          values: [...holderValues(holder), connectionId],
+        },
+        {
+          text: `INSERT INTO "${q(postgresSchema)}"."extension_access_policy" (resource_kind, resource_id, policy, installed_by_user_id)
+                 SELECT 'connection', c.id::text, $2::jsonb, $3 FROM ${identityTable()} c
+                  WHERE c.connector_key = 'externalMcp' AND c.connection_id = $1 AND c.deleted_at IS NULL
+                 ON CONFLICT (resource_kind, resource_id) DO NOTHING`,
+          values: [connectionId, JSON.stringify(SHARED_CONNECTION_SEED), holder.userId],
+        },
+      ],
+      true,
+    );
+  } catch (err) {
+    await deleteUnusedKey(connectionId);
+    throw err;
+  }
+  onStep?.("cleanup");
+  for (const connection of former) await deleteUnusedKey(String(connection.connection_id));
+}
+
+/** End the connection of a person for a connector: its record, its registration and its key. No other one ends. */
+export async function disconnectConnectorServer(holder: ConnectionHolder): Promise<void> {
+  const [, , ended] = await onDatabase(
+    [
+      takeTurn(holder),
+      {
+        text: `DELETE FROM ${serverTable()} r USING ${identityTable()} c WHERE ${SAVED_BY_HOLDER} AND r.nango_connection_id = c.connection_id`,
+        values: holderValues(holder),
+      },
+      {
+        text: `UPDATE ${identityTable()} c SET deleted_at = now() WHERE ${SAVED_BY_HOLDER} RETURNING c.connection_id`,
+        values: holderValues(holder),
+      },
+    ],
+    true,
+  );
+  for (const connection of ended) await deleteUnusedKey(String(connection.connection_id));
+}
+
+// ---------------------------------------------------------------------------
 // Twenty CRM connect flow (issue cinatra-ai/twenty-connector#39).
 //
-// Productionizes the dev-auto-setup Twenty attach as a UI-triggered flow: an
-// admin pastes a Twenty instance URL + API key on the connector setup page, and
-// this code (a) guards + normalizes the URL, (b) LIVE-PROBES the key against the
-// instance BEFORE persisting (fail-closed), (c) imports the key into Nango under
-// the SHARED external-MCP provider key (EXTERNAL_MCP_NANGO_PROVIDER_CONFIG_KEY),
-// readback-verified, then (d) upserts the singleton twenty-workspace row binding
-// the connection + the Layer-B read allowlist. resolveExternalMcpServerBearer is
-// UNCHANGED (no resolver change, no seal-store change).
+// An administrator gives an instance URL and an API key on the
+// setup page of the connector. This code (a) guards and normalizes the URL,
+// (b) asks the instance whether it takes the key, before anything is stored, and
+// (c) saves the connection of that person (`saveConnectorServer`).
 //
 // It lives HERE (rather than a dedicated module) so the connect flow adds NO new
-// module to the locked route graphs that reach the external-MCP registry (the
-// dev-perf route-graph ratchet); all of its dependencies (the row CRUD above,
-// nango-system, node:crypto) are already in this module's graph — the same
-// reason createExternalMcpServerAction does its work through this module.
+// module to the locked route graphs that reach the external-MCP registry.
 //
 // SECURITY (codex-converged, issue #39):
 //   - The pasted key is NEVER logged (errors carry a generic message only).
@@ -1270,18 +1584,10 @@ export async function buildSingleExternalMcpTool(
 //     "use server" action) — this code takes only the instance URL + key. It
 //     NEVER accepts a caller-supplied Nango connection id / provider key / row
 //     id / scope (a client-supplied pointer is a credential-routing hazard).
-//   - Instance-global admin-managed singleton for the MVP; per-user connections
-//     are deferred (they need a per-user row id + an actor-aware getTwentyRow).
 // ---------------------------------------------------------------------------
 
-/** The singleton external_mcp_servers row id the Twenty CRM transport resolves
- *  by id. Instance-global / admin-managed for the MVP. */
-export const TWENTY_WORKSPACE_ROW_ID = "twenty-workspace";
-/** Default human label for the Twenty workspace row. */
+/** The label of a saved Twenty workspace, by which an agent can name it. */
 export const TWENTY_ROW_LABEL = "Twenty CRM";
-/** The Nango integration template the shared external-MCP provider uses for a
- *  bearer API key (matches the dev-auto-setup import). */
-const TWENTY_NANGO_INTEGRATION_PROVIDER = "private-api-bearer";
 /**
  * Layer-B catalog allowlist — the read tools the Twenty MCP proxy permits on
  * every execute_tool. READ-ONLY at first; write verbs land with the
@@ -1366,20 +1672,6 @@ export function normalizeTwentyInstanceUrl(raw: string): { restBase: string; mcp
 }
 
 /**
- * The Nango connection id of one owner at one instance. The key store knows a
- * key by this id only, so it is made from the instance URL, the person and the
- * organization (cinatra#7169): two owners never share an id, and every save of
- * one owner, two at the same moment included, has the same one. No person or no
- * organization is a value of its own. Another URL is another id, so a failed
- * row upsert leaves the row on its old {serverUrl, connection} pair.
- */
-function twentyConnectionIdFor(restBase: string, owner?: { userId: string; organizationId: string | null }): string {
-  const holder = JSON.stringify([restBase, owner?.userId ?? null, owner?.organizationId ?? null]);
-  const digest = createHash("sha256").update(holder).digest("hex").slice(0, 16);
-  return `${TWENTY_WORKSPACE_ROW_ID}-${digest}`;
-}
-
-/**
  * Live-probe a Twenty API key against the instance's REST surface. Returns
  * "ok" | "unauthorized" | "unreachable". Never logs the key.
  */
@@ -1420,21 +1712,16 @@ export type TwentySaveStage =
   | "probe"
   | "probe-unauthorized"
   | "probe-unreachable"
-  | "foreign-owner"
-  | "row-read"
   | "nango-import"
   | "readback"
   | "row-upsert"
-  | "identity"
   | "cleanup"
   | "done";
 
 /**
- * Connect (or re-connect) the instance-global Twenty workspace. Guards the URL,
- * live-probes the key, imports it into Nango under the shared external-MCP
- * provider (readback-verified), then upserts the singleton row. The caller MUST
- * have already authorized the actor as an admin/org-manager — this takes no
- * caller-supplied connection/scope pointer.
+ * Connect a person to a Twenty workspace, or connect it anew. The caller has
+ * checked that the person may change connections of the connector. Somebody else
+ * can be connected to the same address with a key of their own.
  *
  * `trace` (optional, cinatra#4112): the function writes the step it is running
  * into `trace.stage` before each step, so a caller can name the failing step
@@ -1444,9 +1731,8 @@ export async function saveTwentyConnection(
   input: {
     instanceUrl: string;
     apiKey: string;
-    /** The connecting admin (cinatra#952 W2): owns the connection's identity
-     * row. Threaded from the acting session by the server action. */
-    owner?: { userId: string; organizationId: string | null };
+    /** The connector, the person who saves, and the organization. */
+    holder: ConnectionHolder;
   },
   trace?: { stage: TwentySaveStage },
 ): Promise<void> {
@@ -1466,7 +1752,7 @@ export async function saveTwentyConnection(
     );
   }
 
-  // (1) MANDATORY live probe BEFORE any persistence (fail-closed).
+  // MANDATORY live probe BEFORE any persistence (fail-closed).
   at("probe");
   const probe = await probeTwentyKey(restBase, apiKey);
   if (probe === "unauthorized") {
@@ -1482,126 +1768,17 @@ export async function saveTwentyConnection(
     );
   }
 
-  // (2) Import the key into Nango under the SHARED external-MCP provider key
-  //     (the resolver reads exactly this pair). No connectorKey => no pointer
-  //     record; the resolver reads the raw connection.
-  //
-  // WHICH CONNECTION ID (cinatra#7169). The caller's own current connection at
-  // this address keeps its id, which can be one that was handed over; otherwise
-  // the id is the caller's own. A record of somebody else under either id
-  // refuses the save before anything is written; so does one that cannot be
-  // read. No organization equals no organization only, never any.
-  // This question is not one step with the write: saves of two owners at the
-  // same moment and the development handover (cinatra#8189) are not covered.
-  at("row-read");
-  const current = getExternalMcpServerByIdFresh(TWENTY_WORKSPACE_ROW_ID);
-  const priorConnectionId = current?.nangoConnectionId ?? null;
-  let connectionId = twentyConnectionIdFor(restBase, input.owner);
-  at("foreign-owner");
-  const ownRecordAt = async (id: string) => {
-    const { readNangoConnectionByNaturalKey } = await import(
-      "@cinatra-ai/extensions/connection-identity-store"
-    );
-    const held = await readNangoConnectionByNaturalKey("externalMcp", id);
-    if (
-      held &&
-      (held.ownerUserId !== input.owner?.userId || held.organizationId !== input.owner.organizationId)
-    ) {
-      throw new TwentyConnectionError(
-        "This Twenty instance is already connected under a different owner or workspace — disconnect it there first.",
-      );
-    }
-    return held;
-  };
-  if (priorConnectionId && current?.serverUrl === mcpUrl && (await ownRecordAt(priorConnectionId))) {
-    connectionId = priorConnectionId;
-  } else if (input.owner) {
-    await ownRecordAt(connectionId);
-  }
-  at("nango-import");
-  await ensureNangoIntegration({
-    provider: TWENTY_NANGO_INTEGRATION_PROVIDER,
-    providerConfigKey: EXTERNAL_MCP_NANGO_PROVIDER_CONFIG_KEY,
-    displayName: "Cinatra External MCP",
-  });
-  await importNangoConnection({
-    providerConfigKey: EXTERNAL_MCP_NANGO_PROVIDER_CONFIG_KEY,
-    connectionId,
-    credentials: { type: "API_KEY", apiKey },
-  });
-
-  // (3) Readback-verify the write landed (generic message only — never the value).
-  at("readback");
-  const readback = await getNangoCredentials(EXTERNAL_MCP_NANGO_PROVIDER_CONFIG_KEY, connectionId, {
-    forceRefresh: true,
-  });
-  const readbackKey =
-    readback && typeof readback === "object" && "apiKey" in readback
-      ? (readback as { apiKey?: unknown }).apiKey
-      : null;
-  if (readbackKey !== apiKey) {
-    throw new TwentyConnectionError(
-      "The connection service did not store the key correctly (readback mismatch). Please try again.",
-    );
-  }
-
-  // (4) Single row upsert: singleton id, workspace scope, Layer-B read allowlist.
-  at("row-upsert");
-  upsertExternalMcpServer({
-    id: TWENTY_WORKSPACE_ROW_ID,
-    label: TWENTY_ROW_LABEL,
-    serverUrl: mcpUrl,
-    nangoConnectionId: connectionId,
-    scope: "workspace",
-    orgId: null,
-    userId: null,
-    enabled: true,
-    allowedTools: null,
-    allowedCatalogTools: [...TWENTY_LAYER_B_CATALOG_TOOLS],
-  });
-
-  // (5) Identity-seam insert (cinatra#952 W2): the external-MCP connection
-  // gets its identity row (connector_key "externalMcp", owner = the
-  // connecting admin) + the owner-scoped grant seed. Without an owner
-  // (legacy programmatic path) the row gets none.
-  at("identity");
-  if (input.owner) {
-    const { registerSavedConnectionIdentity } = await import(
-      "@/lib/connection-identity-seam"
-    );
-    await registerSavedConnectionIdentity({
-      connectorKey: "externalMcp",
-      connectionId,
-      ownerUserId: input.owner.userId,
-      organizationId: input.owner.organizationId,
-      // The Twenty workspace row is admin-created instance-global by
-      // construction — behavior-preserving workspace seed (an owner-only
-      // grant would deny the org-bound InternalWorker mint).
-      seed: "workspace",
-    });
-  }
-
-  // (6) Best-effort remove the PREVIOUS connection when this save has another
-  // one — identity row FIRST (revocation-next-use), then the upstream token.
-  at("cleanup");
-  if (priorConnectionId && priorConnectionId !== connectionId) {
-    // Identity row FIRST (revocation-next-use), each step independently best-effort so a
-    // degraded identity store never blocks the upstream token removal.
-    try {
-      const { readNangoConnectionByNaturalKey, softDeleteNangoConnection } = await import(
-        "@cinatra-ai/extensions/connection-identity-store"
-      );
-      const prior = await readNangoConnectionByNaturalKey("externalMcp", priorConnectionId);
-      if (prior) await softDeleteNangoConnection(prior.id);
-    } catch {
-      // Best-effort: identity store unavailable — the token delete still runs.
-    }
-    try {
-      await deleteNangoConnection(EXTERNAL_MCP_NANGO_PROVIDER_CONFIG_KEY, priorConnectionId);
-    } catch {
-      // Best-effort: the row no longer references the prior connection.
-    }
-  }
+  await saveConnectorServer(
+    {
+      holder: input.holder,
+      label: TWENTY_ROW_LABEL,
+      serverUrl: mcpUrl,
+      apiKey,
+      allowedTools: null,
+      allowedCatalogTools: [...TWENTY_LAYER_B_CATALOG_TOOLS],
+    },
+    (step) => at(step === "import" ? "nango-import" : step),
+  );
   at("done");
 }
 
@@ -1661,28 +1838,25 @@ export function getDevInstallConnectionOwner(): { userId: string; organizationId
  * through the SAME sanctioned path the setup-page connect flow uses
  * (`saveTwentyConnection`), then VERIFY the gated bearer resolver actually mints
  * it. This closes the demo-boot credential gap: the twenty-connector's dev-mint
- * used to import the raw Nango credential directly, which leaves
- * `resolveExternalMcpServerBearer` failing CLOSED because
- * `gateExternalMcpConnectionUse` requires an `externalMcp` connection-identity
- * row + workspace grant that ONLY the sanctioned save seeds (a raw
+ * used to import the raw Nango credential directly, and the key read of the
+ * connector (`readKeyForConnector`) then refuses it: it requires the saved
+ * connection + sharing that ONLY the sanctioned save writes (a raw
  * `getNangoCredentials` readback passes — a false positive — while the gated
  * resolver returns null → the agent 401s). `saveTwentyConnection` runs the live
- * key probe, the foreign-identity preflight, the Nango import + readback, the
- * `twenty-workspace` row upsert, the identity + `seed:"workspace"` grant, and
- * the prior-key cleanup — all bound to the seeded dev actor.
+ * key probe, the Nango import + readback, the save of the server and of the
+ * connection with its sharing, and the prior-key cleanup — all bound to the
+ * seeded dev actor.
  *
- * The seeded dev actor's organization MUST be non-null: `seed:"workspace"`
- * downgrades to owner-only under a null org (the InternalWorker mint would stay
- * denied), so this fails CLOSED (`resolved:false`) when no dev actor / org
- * resolves. Never throws. SECRET BOUNDARY: the key is never logged or returned;
+ * A connection is saved in an organization, so this fails CLOSED
+ * (`resolved:false`) when no dev actor / org resolves. Never throws. SECRET BOUNDARY: the key is never logged or returned;
  * any thrown message (a generic `TwentyConnectionError`) is swallowed.
  *
  * NAMED FAILURE (cinatra#4112): a result that is not resolved carries
  * `failure`, one fixed word for the step that stopped it — `no-owner` (no
  * pushed owner with an organisation), the `TwentySaveStage` word of the
  * sanctioned save's step that threw (`key`, `url`, `nango-config`,
- * `probe-unauthorized`, `probe-unreachable`, `foreign-owner`, `row-read`,
- * `nango-import`, `readback`, `row-upsert`, `identity`), `no-row`,
+ * `probe-unauthorized`, `probe-unreachable`, `nango-import`, `readback`,
+ * `row-upsert`), `no-row`,
  * `resolver-null` or `resolver-error` — and the host logs that word
  * once on the line `[dev-attach:twenty] not resolved: <word>`. The word never
  * carries error text, a key or an address.
@@ -1706,7 +1880,7 @@ function devAttachNotResolved(
   return { resolved: false, connectionId, failure };
 }
 
-export async function devAttachTwentyBearerFromMintedKey(input: {
+export async function devAttachTwentyBearerFromMintedKey(packageName: string, input: {
   instanceUrl: string;
   apiKey: string;
 }): Promise<{ resolved: boolean; connectionId: string | null; failure?: DevAttachTwentyFailure }> {
@@ -1717,7 +1891,7 @@ export async function devAttachTwentyBearerFromMintedKey(input: {
   // graph OUT of the production route-graph pressure (this registry is broadly
   // reachable from /api/mcp, /chat, etc.; the edge would grow every route).
   const actor = readSeededDevActorForExternalMcp();
-  if (!actor?.userId || !actor?.organizationId) {
+  if (!actor?.userId || !actor.organizationId) {
     return devAttachNotResolved("no-owner", null);
   }
   const trace: { stage: TwentySaveStage } = { stage: "key" };
@@ -1726,7 +1900,7 @@ export async function devAttachTwentyBearerFromMintedKey(input: {
       {
         instanceUrl: input.instanceUrl,
         apiKey: input.apiKey,
-        owner: { userId: actor.userId, organizationId: actor.organizationId },
+        holder: { packageName, ...actor },
       },
       trace,
     );
@@ -1738,14 +1912,14 @@ export async function devAttachTwentyBearerFromMintedKey(input: {
   // inside saveTwentyConnection, so it exists here on the first boot).
   let row: ExternalMcpServerRecord | null;
   try {
-    row = getExternalMcpServerByIdFresh(TWENTY_WORKSPACE_ROW_ID);
+    row = await readServerOfHolder({ packageName, ...actor });
   } catch {
     return devAttachNotResolved("no-row", null);
   }
   if (!row) return devAttachNotResolved("no-row", null);
   let bearer: string | null;
   try {
-    bearer = await resolveExternalMcpServerBearer(row);
+    bearer = await readKeyForConnector(packageName, row, actor);
   } catch {
     return devAttachNotResolved("resolver-error", row.nangoConnectionId);
   }
@@ -1755,22 +1929,18 @@ export async function devAttachTwentyBearerFromMintedKey(input: {
 
 /**
  * DEV/PREVIEW-ONLY (cinatra#4112, cinatra#4137): hand the install-made
- * connection of the external-MCP server row `serverId` that the REFUSED
- * development fixture account owns to the owner the boot shell pushed (the
- * instance's first administrator). An earlier, private boot made the
+ * connection of the connector `packageName` that the REFUSED development fixture
+ * account saved to the owner the boot shell pushed (the instance's first
+ * administrator), when both are in the same organization. An earlier, private boot made the
  * connection for the fixture account; on a boot that refuses that account the
  * connection must follow the new owner, or the connector's hook keeps a
- * connection nobody can own and, once its key dies, mints a key per boot that
- * the sanctioned save's foreign-owner guard refuses. Generic: the connector's
- * own devSetup hook asks for it through the host's dev-setup helpers, naming
- * its row and answering `checkKey` (does its service still accept the stored
- * key?); this registry names no connector.
+ * connection nobody can change. Generic: the connector's own devSetup hook asks
+ * for it through the host's dev-setup helpers, answering `checkKey` (does its
+ * service still accept the stored key?); this registry names no connector.
  *
  * NARROW BY CONSTRUCTION: it acts only when an owner is pushed AND the row's
  * live `externalMcp` identity is owned by `refusedFixtureUserId`, the fixture
- * account the shell refused on THIS boot. Any other owner is left alone, so
- * the foreign-owner guard keeps refusing a save under somebody else's
- * connection exactly as before.
+ * account the shell refused on THIS boot. Any other owner is left alone.
  *
  * NEVER WORSE THAN BEFORE. Only the connector's service rejecting the stored
  * key is a reason to remove anything; every other uncertainty leaves the
@@ -1780,144 +1950,82 @@ export async function devAttachTwentyBearerFromMintedKey(input: {
  *     read), or the check cannot reach the service: nothing changes
  *     ("deferred").
  *   - The check answers "unauthorized": the connection is removed through
- *     `disconnectExternalMcpServerConnection` ("cleared"), so the hook mints
+ *     `disconnectConnectorServer` ("cleared"), so the hook mints
  *     ONE fresh key and attaches it for the new owner.
  *   - The check answers "ok": the key, the Nango connection and the row stay
- *     exactly as they are and only the OWNERSHIP moves — the fixture's
- *     identity is revoked and the new owner's identity is registered through
- *     the same identity seam the sanctioned save uses, with the same workspace
- *     grant seed ("reowned"; no key is minted, nothing is checked between the
- *     two writes). If the registration fails, an identity it left behind is
- *     revoked and the fixture's ownership is restored ("deferred").
- *   - A check that throws, or any other failure before a write: "failed".
+ *     exactly as they are and only the OWNERSHIP moves, in one statement and only
+ *     while the fixture still owns the connection ("reowned"). Its sharing stays.
+ *   - A check that throws, or any other failure: "failed".
  *
  * Never throws. SECRET BOUNDARY: the key is never logged or returned; it goes
  * to `checkKey` only.
  */
 export async function devReownRefusedFixtureConnection(input: {
-  serverId: string;
+  packageName: string;
   refusedFixtureUserId: string;
   checkKey: (input: { apiKey: string; serverUrl: string }) => Promise<"ok" | "unauthorized" | "unreachable">;
 }): Promise<
   "no-owner" | "no-connection" | "not-fixture-owned" | "deferred" | "reowned" | "cleared" | "failed"
 > {
-  const owner = readSeededDevActorForExternalMcp();
+  const actor = readSeededDevActorForExternalMcp();
   const fixtureUserId = input.refusedFixtureUserId;
-  if (!owner?.userId || !owner?.organizationId || !fixtureUserId || owner.userId === fixtureUserId) {
+  if (!actor?.userId || !actor.organizationId || !fixtureUserId || actor.userId === fixtureUserId) {
     return "no-owner";
   }
-  let identity: { id: string; ownerUserId: string; organizationId: string | null } | null = null;
-  let connectionId: string | null = null;
-  let identityStore: typeof import("@cinatra-ai/extensions/connection-identity-store");
-  let identitySeam: typeof import("@/lib/connection-identity-seam");
   try {
-    identityStore = await import("@cinatra-ai/extensions/connection-identity-store");
-    identitySeam = await import("@/lib/connection-identity-seam");
-    const row = getExternalMcpServerByIdFresh(input.serverId);
-    if (!row?.nangoConnectionId) return "no-connection";
-    connectionId = row.nangoConnectionId;
-    identity = await identityStore.readNangoConnectionByNaturalKey("externalMcp", connectionId);
-    if (!identity || identity.ownerUserId !== fixtureUserId) return "not-fixture-owned";
+    const { packageName } = input;
+    const fixture: ConnectionHolder = { packageName, userId: fixtureUserId, organizationId: actor.organizationId };
+    const row = await readServerOfHolder(fixture);
+    if (!row) {
+      const isConnected = await getServerForCall(packageName, actor).then(Boolean, async (error: unknown) => {
+        const { AmbiguousSharedConnectionError } = await import("@/lib/connection-use-gate");
+        if (error instanceof AmbiguousSharedConnectionError) return true; // several other people share theirs
+        throw error;
+      });
+      return isConnected ? "not-fixture-owned" : "no-connection";
+    }
     if (!isNangoConfigured()) return "deferred";
 
     // Read through the GATED resolver (the connection's own use-gate), never
     // a raw credential read. No answer is not proof the key is gone.
-    const apiKey = await resolveExternalMcpServerBearer(row);
+    const apiKey = await readKeyForConnector(packageName, row, actor);
     if (typeof apiKey !== "string" || apiKey.length === 0) return "deferred";
     const verdict = await input.checkKey({ apiKey, serverUrl: row.serverUrl });
     if (verdict === "unauthorized") {
-      await disconnectExternalMcpServerConnection(input.serverId);
+      await disconnectConnectorServer(fixture);
       return "cleared";
     }
     if (verdict !== "ok") return "deferred";
+    // A person has one connection for a connector, so one who has their own gets no second.
+    const [, moved] = await onDatabase(
+      [
+        takeTurn({ ...fixture, userId: actor.userId }),
+        {
+          text: `UPDATE ${identityTable()} c SET owner_user_id = $4
+                  WHERE ${SAVED_BY_HOLDER} AND c.connection_id = $5
+                    AND NOT EXISTS (SELECT 1 FROM ${identityTable()} own
+                         WHERE own.connector_key = 'externalMcp' AND own.connector_package_id = $1
+                           AND own.organization_id = $2 AND own.owner_user_id = $4 AND own.deleted_at IS NULL)
+                  RETURNING c.id`,
+          values: [...holderValues(fixture), actor.userId, row.nangoConnectionId],
+        },
+        {
+          // The sharing setting counts the person who installed like the owner.
+          text: `UPDATE "${q(postgresSchema)}"."extension_access_policy" p SET installed_by_user_id = $2
+                   FROM ${identityTable()} c
+                  WHERE p.resource_kind = 'connection' AND p.resource_id = c.id::text AND p.installed_by_user_id = $3
+                    AND c.connector_key = 'externalMcp' AND c.connection_id = $1 AND c.owner_user_id = $2 AND c.deleted_at IS NULL`,
+          values: [row.nangoConnectionId, actor.userId, fixtureUserId],
+        },
+      ],
+      true,
+    );
+    if (moved.length === 1) return "reowned";
+    // The new owner has their own. Nobody could end the other one, which is still shared.
+    await disconnectConnectorServer(fixture);
+    return "not-fixture-owned";
   } catch {
-    // Nothing has been written on any path that reaches here.
     return "failed";
-  }
-
-  // verdict === "ok": move the ownership only.
-  if (!identity || !connectionId) return "failed";
-  const { softDeleteNangoConnection } = identityStore;
-  const { registerSavedConnectionIdentity } = identitySeam;
-  const fixtureIdentity = identity;
-  const installed: { row: { id: string; created: boolean } | null } = { row: null };
-  try {
-    await softDeleteNangoConnection(fixtureIdentity.id);
-    await registerSavedConnectionIdentity({
-      connectorKey: "externalMcp",
-      connectionId,
-      ownerUserId: owner.userId,
-      organizationId: owner.organizationId,
-      seed: "workspace",
-      onIdentityRow: (row) => {
-        installed.row = { id: row.id, created: row.created };
-      },
-    });
-    return "reowned";
-  } catch {
-    // Put the fixture's ownership back so the connection keeps working and a
-    // later boot can retry: revoke what this attempt installed, then register
-    // the fixture's identity again with the same workspace seed.
-    try {
-      if (installed.row?.created) await softDeleteNangoConnection(installed.row.id);
-      await registerSavedConnectionIdentity({
-        connectorKey: "externalMcp",
-        connectionId,
-        ownerUserId: fixtureIdentity.ownerUserId,
-        organizationId: fixtureIdentity.organizationId,
-        seed: "workspace",
-      });
-      return "deferred";
-    } catch {
-      return "failed";
-    }
-  }
-}
-
-/**
- * Disconnect the Twenty workspace: remove the row, then best-effort delete the
- * Nango connection (`disconnectExternalMcpServerConnection` on the Twenty row).
- */
-export async function disconnectTwentyConnection(): Promise<void> {
-  await disconnectExternalMcpServerConnection(TWENTY_WORKSPACE_ROW_ID);
-}
-
-/**
- * Disconnect one external-MCP server row: revoke its connection identity,
- * remove the row, then best-effort delete the Nango connection. The row is read
- * FRESH (bypassing the TTL cache) so a stale null cache on another worker
- * cannot leave the Nango key behind.
- */
-export async function disconnectExternalMcpServerConnection(serverId: string): Promise<void> {
-  const row = getExternalMcpServerByIdFresh(serverId);
-  // Revocation ordering (codex diff-round-3 finding 2): soft-delete the
-  // IDENTITY row before the registry row — cross-worker row caches can keep
-  // serving the row for up to the cache TTL, and the identity soft-delete is
-  // what makes the use-gate deny those stale mints immediately.
-  if (row?.nangoConnectionId) {
-    try {
-      const { readNangoConnectionByNaturalKey, softDeleteNangoConnection } = await import(
-        "@cinatra-ai/extensions/connection-identity-store"
-      );
-      const identity = await readNangoConnectionByNaturalKey(
-        "externalMcp",
-        row.nangoConnectionId,
-      );
-      if (identity) await softDeleteNangoConnection(identity.id);
-    } catch {
-      // Best-effort: identity store unavailable — the row + token deletes below still run.
-    }
-  }
-  deleteExternalMcpServer(serverId);
-  if (row?.nangoConnectionId && isNangoConfigured()) {
-    // The identity row was soft-deleted above (before the row delete); the
-    // upstream token delete stays best-effort. External-MCP rows have no blob
-    // pointer record to remove.
-    try {
-      await deleteNangoConnection(EXTERNAL_MCP_NANGO_PROVIDER_CONFIG_KEY, row.nangoConnectionId);
-    } catch {
-      // Best-effort: the row (the resolver binding) is already deleted.
-    }
   }
 }
 

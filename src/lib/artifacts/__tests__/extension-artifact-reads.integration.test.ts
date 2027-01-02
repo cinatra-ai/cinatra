@@ -23,6 +23,7 @@
  * `listArtifactsPage` chain, and the content read resolves through the same
  * `resolveArtifactVersionForServe` + blob-store range read the serve route uses.
  */
+import type { OboCeilingChain } from "@cinatra-ai/mcp-server/obo-ceiling";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { Client } from "pg";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
@@ -621,7 +622,7 @@ describeDb("dependency-scoped artifact reads (cinatra#3031 acceptance 3 and 4)",
       ["the person left the organisation", "file-ok", leaveOrg, "not-member"],
       ["the person left the team that owns the item", "file-team", leaveTeam, "not-found"],
       ["the person left the project that holds the item", "file-project", leaveProject, "not-found"],
-      ["the run's scope was narrowed", "file-ok", () => setRun("obo_ceiling", JSON.stringify([{ tier: "user", id: "someone-else" }])), "not-found"],
+      ["the run's scope was narrowed", "file-ok", () => setRun("obo_ceiling", JSON.stringify([{ tier: "project", id: "another-project" }, { tier: "organization", id: ORG }])), "not-found"],
       ["the agent no longer declares the type", "file-ok", async () => { h.manifest = { ...h.manifest, cinatra: { dependencies: [] } }; }, "type-not-declared"],
     ];
     it.each(ENDINGS)("gives nothing when %s before the read", async (_name, id, change, code) => {
@@ -832,5 +833,124 @@ describeDb("dependency-scoped artifact reads (cinatra#3031 acceptance 3 and 4)",
     ).rejects.toMatchObject({ name: "ArtifactContentRefusal", reason: "type-mismatch" });
     const got = await extensionArtifactGet(ctx, { artifactId: "post-1", objectType: POST_TYPE });
     expect(got.objectType).toBe(POST_TYPE);
+  });
+
+  it("a run lists and reads what the plan gives its place, one row per place (cinatra#7659)", async () => {
+    const reads = await import("@/lib/artifacts/extension-artifact-reads");
+    // id: owner level, owner, share, project
+    const items: Record<string, [string, string, string, string | null]> = {
+      "place-org": ["organization", ORG, "organization", null],
+      "place-other-person": ["user", "usr-place-other", "private", null],
+      "place-own": ["user", PERSON, "private", null],
+      "place-project-a": ["organization", ORG, "private", "project-place-a"],
+      "place-project-b": ["organization", ORG, "private", "project-place-b"],
+      "place-team-a": ["team", "team-a", "team", null],
+      "place-team-b": ["team", "team-b", "team", null],
+      "place-team-c": ["team", "team-c", "team", null],
+      "place-workspace": ["workspace", "workspace-place", "public", null],
+    };
+    for (const project of ["project-place-a", "project-place-b"]) {
+      await admin.query(
+        `INSERT INTO "${q(SCHEMA)}"."projects" (id, name, slug, owner_level, owner_id, organization_id) VALUES ($1, $1, $1, 'user', $2, $3)`,
+        [project, PERSON, ORG],
+      );
+    }
+    for (const [id, [level, owner, share, project]] of Object.entries(items)) {
+      await seedArtifact({ id, type: POST_TYPE, orgId: ORG, createdAt: "2026-08-28T10:00:00Z", text: id });
+      await admin.query(
+        `UPDATE "${q(SCHEMA)}"."objects" SET owner_level = $2, owner_id = $3, visibility = $4, project_id = $5 WHERE id = $1`,
+        [id, level, owner, share, project],
+      );
+    }
+    // The person is in the teams A and B and in both projects. The limit is the one the route hands on.
+    const person = {
+      principalType: "HumanUser", principalId: PERSON, organizationId: ORG, authSource: "a2a", policyVersion: "v2",
+      platformRole: "member", orgRole: "member", teamIds: ["team-a", "team-b"],
+      projectIds: ["project-place-a", "project-place-b"],
+      projectGrants: ["project-place-a", "project-place-b"].map((projectId) => ({ projectId, role: "read" })),
+    };
+    const ctx = await readCtx([{
+      packageName: POST_PKG, kind: "artifact", edgeType: "runtime",
+      versionConstraint: { kind: "semver-range", range: "^1.0.0" }, requirement: "required",
+    }]);
+    const answered = async (actor: object) => {
+      const as = { ...ctx, actor: actor as never };
+      const listed = (await reads.extensionArtifactsList(as, { limit: 50 })).artifacts.map((item) => item.artifactId);
+      const read: string[] = [];
+      for (const artifactId of Object.keys(items)) {
+        const got = await reads.extensionArtifactGet(as, { artifactId }).catch(() => null);
+        const text = await reads.extensionArtifactContentRead(as, { artifactId }).catch(() => null);
+        expect(text === null).toBe(got === null);
+        if (got) read.push(artifactId);
+      }
+      // What a run finds in the list is what it can read.
+      expect(listed.filter((id) => id.startsWith("place-")).sort()).toEqual(read);
+      return read.map((id) => id.slice("place-".length));
+    };
+    const place = (tier: "user" | "team" | "workspace" | "project" | "organization", id: string): OboCeilingChain =>
+      tier === "organization" ? [{ tier, id }] : [{ tier, id }, { tier: "organization", id: ORG }];
+    const run = (...at: Parameters<typeof place>) => answered({ ...person, oboCeiling: place(...at) });
+    // Each run is started by the one before it: its limit is written as a start writes it and read back from the row.
+    const { deriveRunOboCeilingJson } = await import("../../../../packages/agents/src/agent-run-serde");
+    const { readAgentRunById } = await import("../../../../packages/agents/src/store");
+    const storedPlace = async ({ tier, id }: OboCeilingChain[number], above: { run: string; place: OboCeilingChain } | null) => {
+      const run = randomUUID();
+      const templateId = `place-${run}`;
+      await admin.query(
+        `INSERT INTO "${q(SCHEMA)}"."agent_templates" (id, org_id, name, source_nl, compiled_plan, input_schema, approval_policy, package_name, package_version, owner_level, owner_id)
+         VALUES ($1, $2, $1, 'test', '[]', '{}', '{}', $3, '1.0.0', $4, $5)`,
+        [templateId, ORG, `@example/${templateId}`, tier, id],
+      );
+      const [person1, team, workspace] = [place("user", PERSON)[0]!, place("team", "team-a")[0]!, place("workspace", "workspace-place")[0]!];
+      const oboCeiling = await deriveRunOboCeilingJson({
+        templateId, orgId: ORG, projectId: null, parentOboCeiling: above?.place ?? null,
+        ownerContainments: [{ narrower: person1, wider: team }, { narrower: person1, wider: workspace }, { narrower: team, wider: workspace }],
+      });
+      await admin.query(
+        `INSERT INTO "${q(SCHEMA)}"."agent_runs" (id, template_id, org_id, run_by, status, input_params, obo_ceiling, started_by_run_id) VALUES ($1, $2, $3, $4, 'running', '{}', $5, $6)`,
+        [run, templateId, ORG, PERSON, oboCeiling, above?.run ?? null],
+      );
+      const stored = await readAgentRunById(run);
+      return { run, place: stored!.oboCeiling! };
+    };
+    const started = async (...places: OboCeilingChain[]) => {
+      let last: { run: string; place: OboCeilingChain } | null = null;
+      for (const [own] of places) last = await storedPlace(own!, last);
+      return answered({ ...person, oboCeiling: last!.place });
+    };
+    const mayOpen = ["org", "own", "project-a", "project-b", "team-a", "team-b", "workspace"];
+    expect({
+      workspace: await run("workspace", "workspace-place"),
+      organization: await run("organization", ORG),
+      team: await run("team", "team-a"),
+      project: await run("project", "project-place-a"),
+      personal: await run("user", PERSON),
+      "personal, of somebody else": await run("user", "usr-place-other"),
+      "personal, started by the team": await started(place("team", "team-a"), place("user", PERSON)),
+      "personal, started by the workspace": await started(place("workspace", "workspace-place"), place("user", PERSON)),
+      "personal, started by a personal run of the team":
+        await started(place("team", "team-a"), place("user", PERSON), place("user", PERSON)),
+      "personal, started by the team that the workspace started":
+        await started(place("workspace", "workspace-place"), place("team", "team-a"), place("user", PERSON)),
+      "team, started by the personal run": await started(place("user", PERSON), place("team", "team-a")),
+      "organization, started by a personal run of the team":
+        await started(place("team", "team-a"), place("user", PERSON), place("organization", ORG)),
+      "no run": await answered(person),
+    }).toEqual({
+      workspace: ["workspace"],
+      organization: mayOpen,
+      team: ["org", "team-a", "workspace"],
+      project: ["project-a"],
+      personal: ["org", "own", "team-a", "team-b", "workspace"],
+      "personal, of somebody else": ["org", "workspace"],
+      // A started run reads its own place, and beyond it only what the runs above it read.
+      "personal, started by the team": ["org", "own", "team-a", "workspace"],
+      "personal, started by the workspace": ["own", "workspace"],
+      "personal, started by a personal run of the team": ["org", "own", "team-a", "workspace"],
+      "personal, started by the team that the workspace started": ["own", "workspace"],
+      "team, started by the personal run": ["org", "own", "team-a", "workspace"],
+      "organization, started by a personal run of the team": ["org", "own", "team-a", "workspace"],
+      "no run": mayOpen,
+    });
   });
 });

@@ -5,16 +5,14 @@
 // connections for the instance's first administrator (cinatra#4112). A
 // connection an earlier boot made for the fixture account is handed to that
 // administrator by the hook that made it, through the host helper on its
-// context (`helpers.reownRefusedFixtureConnection`): the hook names its own
-// external-MCP row and answers the key check for its own service; the HOST
+// context (`helpers.reownRefusedFixtureConnection`): the hook
+// answers the key check for its own service; the HOST knows the connector and
 // resolves the refused account and the new owner. The shell itself no longer
 // hands anything over and names no connector.
 //
 // Driven through the REAL shell (`runDevAutoSetup`) and the REAL registry
-// writers, with one FAKE connector (`@cinatra-unit/fake-4137-connector`, row
-// `fake-workspace`) whose hook asks for the hand-over. Only the edges are
-// faked, in memory: the database, the connection service, the identity store
-// + seam + use gate. Each case is one fresh boot over the state it seeds.
+// writers, with one FAKE connector (`@cinatra-unit/fake-4137-connector`) whose hook asks for the hand-over. Only the edges are
+// faked, in memory: the database, the connection service, the use gate. Each case is one fresh boot over the state it seeds.
 //
 // SECRET BOUNDARY: the keys are synthetic; assertions compare them by identity.
 
@@ -22,6 +20,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { savedEarlier } from "./helpers/connector-servers-in-memory";
 
 const h = vi.hoisted(() => {
   const db = {
@@ -41,12 +40,11 @@ const h = vi.hoisted(() => {
     deletedAt: Date | null;
   }> = [];
   const grants = new Set<string>();
-  const faults = { nangoReadThrows: 0, identityFailOwner: null as string | null };
+  const faults = { nangoReadThrows: 0, handOverFails: false };
   const hook = {
     /** What the fake connector's hook saw and got back. */
     offered: undefined as boolean | undefined,
     outcome: undefined as string | undefined,
-    serverId: "fake-workspace",
     ask: true,
   };
   return {
@@ -58,7 +56,7 @@ const h = vi.hoisted(() => {
     hook,
     publicBaseUrl: { value: null as string | null },
     checkKey: vi.fn(async (): Promise<"ok" | "unauthorized" | "unreachable"> => "ok"),
-    identityReads: { count: 0 },
+    serverReads: { count: 0 },
   };
 });
 
@@ -113,6 +111,19 @@ vi.mock("@/lib/postgres-sync", async (importOriginal) => ({
 
 // ---- the connection service ------------------------------------------------
 
+vi.mock("@/lib/postgres-async", async (importOriginal) => {
+  const { answerForConnectorServers } = await import("./helpers/connector-servers-in-memory");
+  return {
+    ...(await importOriginal<Record<string, unknown>>()),
+    runPostgresQueriesAsync: async (input: { queries: Array<{ text: string; values?: unknown[] }> }) =>
+      input.queries.map((q) => {
+        h.serverReads.count += 1;
+        if (h.faults.handOverFails && q.text.includes("SET owner_user_id = $4")) throw new Error("the database is away (injected)");
+        return answerForConnectorServers({ servers: h.db.servers, identities: h.identities, grants: h.grants }, q);
+      }),
+  };
+});
+
 vi.mock("@/lib/nango-system", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   isNangoConfigured: () => true,
@@ -124,12 +135,12 @@ vi.mock("@/lib/nango-system", async (importOriginal) => ({
     const apiKey = h.nango.get(connectionId);
     return apiKey ? { type: "API_KEY", apiKey } : null;
   },
-  deleteNangoConnection: async (_key: string, connectionId: string) => {
+  deleteNangoConnectionStrict: async (_key: string, connectionId: string) => {
     h.nango.delete(connectionId);
   },
 }));
 
-// ---- the connection identity store, seam and use gate ----------------------
+// ---- the use gate ----------------------------------------------------------
 
 function liveIdentity(connectorKey: string, connectionId: string) {
   return (
@@ -138,64 +149,28 @@ function liveIdentity(connectorKey: string, connectionId: string) {
   );
 }
 
-vi.mock("@cinatra-ai/extensions/connection-identity-store", async (importOriginal) => ({
-  ...(await importOriginal<Record<string, unknown>>()),
-  readNangoConnectionByNaturalKey: async (connectorKey: string, connectionId: string) => {
-    h.identityReads.count += 1;
-    return liveIdentity(connectorKey, connectionId);
-  },
-  softDeleteNangoConnection: async (id: string) => {
-    const row = h.identities.find((r) => r.id === id && r.deletedAt === null);
-    if (row) row.deletedAt = new Date();
-  },
-}));
-
-vi.mock("@/lib/connection-identity-seam", async (importOriginal) => ({
-  ...(await importOriginal<Record<string, unknown>>()),
-  registerSavedConnectionIdentity: async (input: {
-    connectorKey: string;
-    connectionId: string;
-    ownerUserId: string;
-    organizationId: string | null;
-    seed?: "owner" | "workspace";
-    onIdentityRow?: (row: { id: string; created: boolean }) => void;
-  }) => {
-    let row = liveIdentity(input.connectorKey, input.connectionId);
-    let created = false;
-    if (!row) {
-      row = {
-        id: `identity-${h.identities.length + 1}`,
-        organizationId: input.organizationId,
-        connectorPackageId: "@unit/external-mcp",
-        connectorKey: input.connectorKey,
-        connectionId: input.connectionId,
-        ownerUserId: input.ownerUserId,
-        createdAt: new Date(),
-        deletedAt: null,
-      };
-      h.identities.push(row);
-      created = true;
-    }
-    input.onIdentityRow?.({ id: row.id, created });
-    if (row.ownerUserId !== input.ownerUserId) throw new Error("The connection is already registered to a different user");
-    if (h.faults.identityFailOwner === input.ownerUserId) {
-      h.faults.identityFailOwner = null;
-      throw new Error("grant seed failed (injected)");
-    }
-    if (input.seed === "workspace") h.grants.add(row.id);
-    return { ...row, created };
-  },
-}));
-
 vi.mock("@/lib/connection-use-gate", async (importOriginal) => {
-  const original = await importOriginal<Record<string, unknown> & { ConnectionUseDeniedError: new (...a: unknown[]) => Error }>();
+  const { connectionForCall } = await import("./helpers/connector-servers-in-memory");
   return {
-    ...original,
-    enforceConnectionUse: async (input: { identity: { id: string } }) => {
-      if (!h.grants.has(input.identity.id)) throw Object.create(original.ConnectionUseDeniedError.prototype);
-    },
+    ...(await importOriginal<Record<string, unknown>>()),
+    selectConnectionForCall: async (packageName: string, call: never) =>
+      connectionForCall({ servers: h.db.servers, identities: h.identities, grants: h.grants }, packageName, call),
   };
 });
+
+vi.mock("@/lib/external-mcp-server-use", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  decideExternalMcpServerUse: async (id: string) => ({
+    server: { nangoConnectionId: h.db.servers.get(id)?.nango_connection_id },
+    readKey: async () => {
+      if (h.faults.nangoReadThrows > 0) {
+        h.faults.nangoReadThrows -= 1;
+        return null;
+      }
+      return h.nango.get(String(h.db.servers.get(id)?.nango_connection_id)) ?? null;
+    },
+  }),
+}));
 
 vi.mock("@/lib/connector-client-providers", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -220,7 +195,8 @@ vi.mock("@/lib/generated/extensions.server", async (importOriginal) => ({
           h.hook.offered = typeof helper === "function";
           if (h.hook.ask && typeof helper === "function") {
             h.hook.outcome = await (helper as (input: unknown) => Promise<string>)({
-              serverId: h.hook.serverId,
+              // A published hook still names a fixed row; no stored row has this id, and the host does not read it.
+              serverId: "a-fixed-row-id",
               checkKey: h.checkKey,
             });
           }
@@ -261,6 +237,7 @@ vi.mock("@cinatra-ai/mcp-server/credentials", async (importOriginal) => ({
 
 const FIXTURE_EMAIL = "cinatra-uat@example.com";
 const LANE_ADDRESS = "https://lane-4137.example.com";
+const PACKAGE = "@cinatra-unit/fake-4137-connector";
 const ORG = "org-default";
 const ADMIN_ID = "admin-user-1";
 const FIXTURE_ID = "fixture-user-1";
@@ -297,12 +274,11 @@ beforeEach(() => {
   h.identities.length = 0;
   h.grants.clear();
   h.faults.nangoReadThrows = 0;
-  h.faults.identityFailOwner = null;
+  h.faults.handOverFails = false;
   h.hook.offered = undefined;
   h.hook.outcome = undefined;
-  h.hook.serverId = "fake-workspace";
   h.hook.ask = true;
-  h.identityReads.count = 0;
+  h.serverReads.count = 0;
   h.publicBaseUrl.value = null;
   h.checkKey.mockReset();
   h.checkKey.mockImplementation(async () => "ok");
@@ -346,37 +322,13 @@ function refusedFixtureAndAdministrator(): void {
   seatUser({ id: ADMIN_ID, email: "operator@example.test", role: "admin", createdAt: 20 });
 }
 
-/** An install-made connection an earlier boot made for `owner` on row `id`. */
-function existingConnection(owner: string, id = "fake-workspace"): string {
-  const connectionId = `${id}-connection`;
+/** A connection that an earlier boot made for `owner` and the connector `packageName`. */
+function existingConnection(owner: string, packageName = PACKAGE): string {
+  const connectionId = "earlier-connection";
   h.nango.set(connectionId, KEY);
-  h.db.servers.set(id, {
-    id,
-    label: "Unit row",
-    server_url: SERVER_URL,
-    nango_connection_id: connectionId,
-    scope: "workspace",
-    org_id: null,
-    user_id: null,
-    enabled: true,
-    allowed_tools: null,
-    allowed_catalog_tools: null,
-    transport: "unknown",
-    created_at: new Date(0),
-    updated_at: new Date(0),
+  savedEarlier({ servers: h.db.servers, identities: h.identities, grants: h.grants }, {
+    packageName, userId: owner, organizationId: ORG, connectionId, serverUrl: SERVER_URL,
   });
-  const identity = {
-    id: `identity-earlier-${id}`,
-    organizationId: ORG,
-    connectorPackageId: "@unit/external-mcp",
-    connectorKey: "externalMcp",
-    connectionId,
-    ownerUserId: owner,
-    createdAt: new Date(0),
-    deletedAt: null,
-  };
-  h.identities.push(identity);
-  h.grants.add(identity.id);
   return connectionId;
 }
 
@@ -394,7 +346,7 @@ describe("the generic hand-over of a refused fixture account's connection (cinat
 
     expect(h.hook.offered).toBe(true);
     expect(h.hook.outcome).toBe("no-owner");
-    expect(h.identityReads.count).toBe(0);
+    expect(h.serverReads.count).toBe(0);
     expect(h.checkKey).not.toHaveBeenCalled();
     expect(ownerOf(connectionId)).toBe(FIXTURE_ID);
   });
@@ -407,11 +359,11 @@ describe("the generic hand-over of a refused fixture account's connection (cinat
     await boot();
 
     expect(h.hook.outcome).toBe("no-owner");
-    expect(h.identityReads.count).toBe(0);
+    expect(h.serverReads.count).toBe(0);
     expect(h.checkKey).not.toHaveBeenCalled();
   });
 
-  it("the named row carries no connection: no-connection, nothing checked", async () => {
+  it("nobody connected the connector: no-connection, nothing checked", async () => {
     refusedFixtureAndAdministrator();
 
     await boot();
@@ -445,7 +397,8 @@ describe("the generic hand-over of a refused fixture account's connection (cinat
     expect(ownerOf(connectionId)).toBe(ADMIN_ID);
     expect(h.grants.has(liveIdentity("externalMcp", connectionId)!.id)).toBe(true);
     expect(h.nango.get(connectionId)).toBe(KEY);
-    expect(h.db.servers.get("fake-workspace")?.nango_connection_id).toBe(connectionId);
+    expect([...h.db.servers.values()].map((row) => row.nango_connection_id)).toEqual([connectionId]);
+    expect([...h.db.servers.keys()]).not.toContain("a-fixed-row-id");
   });
 
   it("the key no longer works: cleared — the connection, its key and its identity are removed", async () => {
@@ -456,7 +409,7 @@ describe("the generic hand-over of a refused fixture account's connection (cinat
     await boot();
 
     expect(h.hook.outcome).toBe("cleared");
-    expect(h.db.servers.has("fake-workspace")).toBe(false);
+    expect(h.db.servers.size).toBe(0);
     expect(h.nango.has(connectionId)).toBe(false);
     expect(ownerOf(connectionId)).toBeNull();
   });
@@ -482,16 +435,27 @@ describe("the generic hand-over of a refused fixture account's connection (cinat
     expect(ownerOf(connectionId)).toBe(FIXTURE_ID);
   });
 
-  it("a failed ownership registration is undone: deferred, and the fixture keeps its working connection", async () => {
+  it("a hand-over that fails: failed, and the fixture keeps its working connection", async () => {
     refusedFixtureAndAdministrator();
     const connectionId = existingConnection(FIXTURE_ID);
-    h.faults.identityFailOwner = ADMIN_ID;
+    h.faults.handOverFails = true;
 
     await boot();
 
-    expect(h.hook.outcome).toBe("deferred");
+    expect(h.hook.outcome).toBe("failed");
     expect(ownerOf(connectionId)).toBe(FIXTURE_ID);
     expect(h.nango.get(connectionId)).toBe(KEY);
+  });
+
+  it("a connection that the refused account saved for another connector is not this hook's: no-connection", async () => {
+    refusedFixtureAndAdministrator();
+    const connectionId = existingConnection(FIXTURE_ID, "@cinatra-unit/another-connector");
+
+    await boot();
+
+    expect(h.hook.outcome).toBe("no-connection");
+    expect(h.checkKey).not.toHaveBeenCalled();
+    expect(ownerOf(connectionId)).toBe(FIXTURE_ID);
   });
 
   it("a key check that throws: failed — nothing is written", async () => {
@@ -505,15 +469,14 @@ describe("the generic hand-over of a refused fixture account's connection (cinat
 
     expect(h.hook.outcome).toBe("failed");
     expect(ownerOf(connectionId)).toBe(FIXTURE_ID);
-    expect(h.db.servers.has("fake-workspace")).toBe(true);
+    expect(h.db.servers.size).toBe(1);
     expect(h.nango.get(connectionId)).toBe(KEY);
   });
 
   it("the shell hands nothing over by itself: a refused fixture's connection no hook asks for stays where it is", async () => {
     refusedFixtureAndAdministrator();
     h.hook.ask = false;
-    // The row the shell used to hand over by itself before cinatra#4137.
-    const connectionId = existingConnection(FIXTURE_ID, "twenty-workspace");
+    const connectionId = existingConnection(FIXTURE_ID);
     vi.stubGlobal("fetch", async () => new Response(null, { status: 200 }));
 
     await boot();

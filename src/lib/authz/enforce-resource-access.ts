@@ -34,6 +34,7 @@ import {
   resourceWithinCeiling,
   type CeilingResource,
 } from "@cinatra-ai/mcp-server/obo-ceiling";
+import { resourceReadableInCeiling } from "@/lib/derived-store-ownership";
 
 /**
  * Resource envelope consumed by the helper. The `resourceType` union
@@ -277,6 +278,8 @@ export type ResourceDecisionActor = {
   userId?: string;
   /** Raw team-role bag for the team-admin short-circuit. */
   teamRoles?: unknown;
+  /** The teams of this user; only the reading rule of a run asks them. */
+  teamIds?: readonly string[];
   /** Agent-run OBO scope-ceiling chain (W2/#1051), when delegated. */
   oboCeiling?: PrimitiveActorContext["oboCeiling"];
 };
@@ -338,10 +341,19 @@ export function decideResourceAccess(
   //    re-running the ceiling on that probe would compare the wrong facets and
   //    could false-deny/allow. `resourceType !== "run"` keeps this gate off that
   //    delegated path.
+  //
+  //    READING an object asks the wider reading rule the SQL filter asks too;
+  //    every other operation and every other resource stays strictly inside.
   if (
     actor.oboCeiling &&
     resource.resourceType !== "run" &&
-    !resourceWithinCeiling(toCeilingResource(resource), actor.oboCeiling)
+    !(resource.resourceType === "object" && op === "object.read"
+      ? resourceReadableInCeiling(
+          { ...toCeilingResource(resource), visibility: resource.visibility },
+          actor.oboCeiling,
+          actor,
+        )
+      : resourceWithinCeiling(toCeilingResource(resource), actor.oboCeiling))
   ) {
     // Mirror the kernel-deny status policy below: hide existence on reads so a
     // confined agent cannot enumerate ids; 403 on mutating ops.
@@ -456,6 +468,7 @@ export function decideResourceAccessForActorContext(
       kernelActor: actorContext,
       userId: actorContext.principalId,
       teamRoles: actorContext.teamRoles,
+      teamIds: actorContext.teamIds,
       oboCeiling: actorContext.oboCeiling,
     },
     op,
@@ -629,6 +642,7 @@ export async function enforceResourceAccess(
       kernelActor: actorContext,
       userId: actor.userId,
       teamRoles: (actor as unknown as { teamRoles?: unknown }).teamRoles,
+      teamIds: (actor as unknown as { teamIds?: string[] }).teamIds ?? actorContext.teamIds,
       oboCeiling: actor.oboCeiling,
     },
     op,
