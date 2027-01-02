@@ -2986,9 +2986,17 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
   // ---------------------------------------------------------------------------
   // Pause / Resume wiring
   // ---------------------------------------------------------------------------
-  // isPaused is local — survives only the current session; page refresh
-  // shows CancelledCard for a stopped run regardless. Acceptable for v1.
-  const [isPaused, setIsPaused] = useState(false);
+  // What a Pause or a Resume of this page leaves on it belongs to the run as it was then: a start that follows a stop
+  // ends it (cinatra#7462). So it is kept with the restarts read by then and only compared, and no order of frames,
+  // renders and answers can leave it standing. No transitions: React ends all that are under way together.
+  // It is local: after a reload a stopped run shows CancelledCard.
+  const { restarts } = stream;
+  const [pause, setPause] = useState<{ restarts: number; answered: boolean } | null>(null);
+  const [resume, setResume] = useState<{ restarts: number } | null>(null);
+  const ownPause = pause !== null && pause.restarts === restarts ? pause : null;
+  const isPaused = ownPause !== null && ownPause.answered;
+  const isPausing = ownPause !== null && !ownPause.answered && status !== "stopped";
+  const isResuming = resume !== null && resume.restarts === restarts;
 
   // cinatra#7462: the server says whether this stopped run can be resumed, by the check the resume itself makes. Both
   // stopped cards use this one answer: null until it is there, false when it cannot be read.
@@ -3013,46 +3021,33 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
       ? toDisplayIndex(highestStepNumberRef.current) + 1
       : activeStep;
 
-  // Reset isPaused when the run transitions back to running (after resume).
-  useEffect(() => {
-    if (status === "running") setIsPaused(false);
-  }, [status]);
-
-  const [isPausing, startPause] = useTransition();
-  const [isResuming, startResume] = useTransition();
-
-  const handlePause = () => {
-    startPause(async () => {
-      try {
-        const r = await cancelOrchestratorAction(runId);
-        if (!r.ok) {
-          toast.error("Could not pause this run. Try again.");
-        } else {
-          setIsPaused(true);
-        }
-      } catch {
-        toast.error("Could not pause this run. Try again.");
-      }
-    });
+  const handlePause = async () => {
+    const sent = { restarts, answered: false };
+    setPause(sent);
+    const ok = await cancelOrchestratorAction(runId).then((r) => r.ok, () => false);
+    setPause((now) => (now !== sent ? now : ok ? { restarts, answered: true } : null));
+    if (!ok) toast.error("Could not pause this run. Try again.");
   };
 
-  const handleResume = () => {
-    startResume(async () => {
-      try {
-        const r = await followRunAfterItsEnd(runId, () => resumeStoppedOrchestratorAction(runId));
-        if (!r.ok) {
-          if (r.error === "no-context") {
-            toast.error("This run can't be resumed — no checkpoint found.");
-          } else {
-            toast.error(resumeErrorMessage(r.error));
-          }
+  const handleResume = async () => {
+    const sent = { restarts };
+    setResume(sent);
+    try {
+      const r = await followRunAfterItsEnd(runId, () => resumeStoppedOrchestratorAction(runId));
+      if (!r.ok) {
+        if (r.error === "no-context") {
+          toast.error("This run can't be resumed — no checkpoint found.");
         } else {
-          setIsPaused(false);
+          toast.error(resumeErrorMessage(r.error));
         }
-      } catch {
-        toast.error("Could not resume this run. Try again or start fresh.");
+      } else {
+        // The pause it was pressed on, never a later one.
+        setPause((now) => (now === pause ? null : now));
       }
-    });
+    } catch {
+      toast.error("Could not resume this run. Try again or start fresh.");
+    }
+    setResume((now) => (now === sent ? null : now));
   };
 
   // ---------------------------------------------------------------------------

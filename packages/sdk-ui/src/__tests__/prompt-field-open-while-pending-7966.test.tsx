@@ -10,6 +10,7 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { ArrowUp } from "lucide-react";
 import { PromptField, type PromptFieldProps } from "../prompt-field";
 
 if (typeof globalThis.ResizeObserver === "undefined") {
@@ -51,11 +52,13 @@ const drawn = (element: Element): Drawn =>
   [element.localName, Object.fromEntries(Array.from(element.attributes, ({ name, value }) => [name, value])), ...Array.from(element.children, drawn)];
 /** The name of the button and its whole drawing. */
 const shown = () => [button().getAttribute("aria-label"), button().textContent, ...Array.from(button().children, drawn)];
-const STOP = ["Stop", "", ["svg", { viewBox: "0 0 24 24", fill: "currentColor", class: "h-3.5 w-3.5" },
+// The signs of the drawing at 16px: the small filled square (11 of 24) and the arrow with its line of 2.
+const STOP = ["Stop", "", ["svg", { viewBox: "0 0 24 24", fill: "currentColor", class: "size-4" },
   ["rect", { x: "6.5", y: "6.5", width: "11", height: "11", rx: "2" }]]];
-const SEND = ["Send message", "", [
-  "svg", { viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": "2.5", "stroke-linecap": "round", "stroke-linejoin": "round", class: "h-3.5 w-3.5" },
-  ["path", { d: "M12 19V5" }], ["path", { d: "m5 12 7-7 7 7" }]]];
+const arrow = render(<ArrowUp className="size-4" />);
+const SEND = ["Send message", "", drawn(arrow.container.firstElementChild!)];
+arrow.unmount();
+arrow.container.remove();
 const type = (text: string) => {
   field().textContent = text;
   fireEvent.input(field());
@@ -212,10 +215,17 @@ describe("a word that is still being composed", () => {
 });
 
 describe("a text field that does not ask for it", () => {
+  it("is dimmed while it is locked and nothing can stop the answer", () => {
+    draw({ pending: true, defaultValue: "A text that was there", onStop: undefined });
+    expect(field().getAttribute("contenteditable")).toBe("false");
+    expect(field().className).toContain("opacity-50");
+  });
+
   it("is locked while the assistant answers, and its button stops", () => {
     draw({ pending: true, defaultValue: "A text that was there", onAttachmentsSelected: vi.fn() });
     expect(field().getAttribute("contenteditable")).toBe("false");
-    expect(field().className).toContain("opacity-50");
+    // The text keeps its full strength where the button can stop the answer.
+    expect(field().className).not.toContain("opacity-50");
     expect(shown()).toEqual(STOP);
     fireEvent.keyDown(field(), { key: "Enter" });
     fireEvent.click(button());

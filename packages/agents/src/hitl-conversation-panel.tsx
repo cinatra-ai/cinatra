@@ -403,11 +403,6 @@ export function HitlConversationPanel({
             submitAriaLabel={RUN_WINDOW_SEND_LABEL}
             canSubmitEmpty={false}
             pending={promptPending}
-            fieldClassName="border-line shadow-lg"
-            // Paperclip surfaces only when the caller opts in via
-            // `enableAttachments`. PromptField shows the paperclip iff
-            // `onAttachmentsSelected` is defined; an undefined prop =
-            // no paperclip = byte-identical legacy.
             onAttachmentsSelected={
               enableAttachments ? handleAttachmentsSelected : undefined
             }

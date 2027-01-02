@@ -37,6 +37,7 @@ const state = vi.hoisted(() => ({
   delivered: [] as string[][],
   prompts: [] as string[],
 }));
+const log = vi.hoisted(() => [] as { runId: string; event: { type: string } }[]);
 const grants = vi.hoisted(() => () =>
   state.readable ? [{ projectId: "grove", effectiveRole: "read", accessSource: "user" }] : []);
 vi.mock("@/lib/auth-session", () => ({
@@ -96,12 +97,22 @@ vi.mock("@cinatra-ai/skills/agent-skill-assignability", () => ({
     ),
 }));
 vi.mock("@cinatra-ai/a2a", () => ({
-  xaddRunEvent: async () => "1-1",
+  xaddRunEvent: async (runId: string, event: { type: string }) => `${log.push({ runId, event })}-0`,
   expireRunStream: async () => undefined,
   readRecentRunEventsReverse: async () => [],
 }));
 vi.mock("@cinatra-ai/agent-ui-protocol/server", () => ({
-  subscribeToAgUiEventsWithId: async function* () {},
+  // The events of the turn, up to its end: a stream without an event is an error for the page.
+  subscribeToAgUiEventsWithId: async function* (runId: string) {
+    for (let next = 0, waits = 0; waits < 1000; waits += 1) {
+      for (const own = log.filter((entry) => entry.runId === runId); next < own.length; next += 1) {
+        const { event } = own[next];
+        yield { id: `${next + 1}-0`, event };
+        if (event.type === "RUN_FINISHED" || event.type === "RUN_ERROR") return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+  },
 }));
 vi.mock("@/lib/assistant-registry-reader", () => ({ isBuiltinAssistantByPackage: vi.fn() }));
 vi.mock("@/lib/assistant-runtime/pending-confirmation-context", () => ({
