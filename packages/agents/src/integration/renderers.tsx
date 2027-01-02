@@ -16,7 +16,7 @@ export function AgentTemplateListRow({
         {value.name}
       </Link>
       {value.status ? (
-        <Badge className="rounded-full px-2 py-0.5 text-xs uppercase">{value.status}</Badge>
+        <Badge className="rounded-full px-2 py-0.5 text-xs label-case">{value.status}</Badge>
       ) : null}
       {!compact && value.description ? (
         <span className="text-xs text-muted-foreground line-clamp-1">{value.description}</span>

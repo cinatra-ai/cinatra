@@ -313,30 +313,16 @@ export function resolveAccessLabel(
 // combobox. ONE exported component, ONE import, ONE contract; each mode keeps
 // its own render treatment + data shape (adapters may remain — AC1).
 // ---------------------------------------------------------------------------
-// cinatra#3523 — the CLOSED trigger's prefix node, drawn as the ratified
-// drawing gives it (app-permissions.html §III):
-//
-//   .pk-trigger .pfx { font-size: 10px; text-transform: uppercase;
-//                      letter-spacing: 0.08em; color: var(--muted);
-//                      font-family: var(--font-mono); flex: none; }
-//
-// written in the app's OWN token utilities, never a raw value: `font-mono` IS
-// var(--font-mono); `text-badge-xs` IS the scale's 10px (the design theme's own
-// note: "The drawing's 10px tags need no token of their own: text-badge-xs IS
-// 10px"); `text-muted-foreground` IS the drawing's var(--muted) (the application
-// names the muted ink --muted-foreground); `shrink-0` IS the rule's `flex: none`. The `uppercase` is the
-// drawing's TEXT-TRANSFORM — the prefix STRING stays the label module's own
-// ("Workspace:", never "WORKSPACE:"), so "trigger ≡ row, verbatim" (c-3.1)
-// still holds on the DOM text, which is what the trigger-equals-row suite reads.
-//
-// The rule's 0.08em letter-spacing rides on `tracking-picker-prefix`, the named
-// token this change adds beside the scale's other tracking tokens
-// (--picker-prefix-tracking: 0.08em in the token file, mapped to the utility in
-// the @theme block): the scale carried no 0.08em lane and this repo's
-// design-system gate refuses the bracket literal (`tracking-[0.08em]` is a
-// no-restricted-syntax ERROR), so the drawing's value is NAMED, never arbitrary.
+// cinatra#3523: the CLOSED trigger's prefix node, written in the theme's own
+// utilities and never in a raw value. The theme decides on the look of the
+// letters (`label-*` in packages/design/src/theme.css, cinatra#7115): sans, as
+// written and with no tracking in the default theme; mono, in capitals and with
+// the 0.08em of `tracking-picker-prefix` in the retro pack. The case is a CSS
+// transform only. The prefix STRING stays the label module's own ("Workspace:",
+// never "WORKSPACE:"), so "trigger ≡ row, verbatim" (c-3.1) holds on the DOM
+// text, which is what the trigger-equals-row suite reads.
 const TRIGGER_PREFIX_CLASS =
-  "font-mono text-badge-xs uppercase tracking-picker-prefix text-muted-foreground shrink-0";
+  "label-font text-badge-xs label-case tracking-picker-prefix text-muted-foreground shrink-0";
 
 export function AccessCombobox(props: AnyAccessComboboxProps) {
   if (props.selectionMode === "multiple") {
@@ -552,7 +538,7 @@ function AccessComboboxSingleSelect({
   // unchanged and the gap keeps owning the visual spacing.
   const rowLabel = (prefix: string, name: string) => (
     <span className="flex items-baseline gap-1 min-w-0">
-      <span className="text-xs tracking-wide text-muted-foreground shrink-0">
+      <span className="text-xs label-tracking-wide text-muted-foreground shrink-0">
         {prefix}:
       </span>{" "}
       <span className="text-foreground whitespace-nowrap">{name}</span>
@@ -821,7 +807,7 @@ function AccessComboboxSingleSelect({
           >
             {/* Trigger ≡ row, verbatim (spec c-3.1): EVERY kind carries its
                 `<Type>:` prefix, in the SAME casing as the row — the prefix
-                STRING is the label module's, and the drawing's uppercase is a
+                STRING is the label module's, and the capitals of the retro pack are a
                 CSS text-transform on the prefix node (cinatra#3523), never a
                 re-cased string, so this is not the old TEAM:/PROJECT: text
                 divergence from the row's Team:/Project:. Both spans mirror
@@ -1000,7 +986,7 @@ function AccessComboboxMultiSelect({
         <span className="flex items-baseline gap-1 min-w-0">
           {parts.type && (
             <>
-              <span className="text-xs tracking-wide text-muted-foreground shrink-0">
+              <span className="text-xs label-tracking-wide text-muted-foreground shrink-0">
                 {parts.type}:
               </span>{" "}
             </>

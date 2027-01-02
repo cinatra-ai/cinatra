@@ -179,7 +179,7 @@ export function ManagedApiCard(props: ManagedApiCardProps) {
       <AppDialog open={prerequisiteModalOpen} onOpenChange={setPrerequisiteModalOpen} maxWidth="max-w-md">
         <div className="flex items-start gap-4">
           <div>
-            <p className="font-mono text-xs uppercase tracking-[0.25em] text-muted-foreground">Setup required</p>
+            <p className="label-font label-weight-400 text-xs label-case tracking-page-label text-muted-foreground">Setup required</p>
             <h2 className="mt-2 text-2xl font-semibold tracking-tight text-foreground">
               {props.prerequisite?.title ?? "Finish the setup first"}
             </h2>

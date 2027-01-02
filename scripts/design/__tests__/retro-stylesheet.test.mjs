@@ -416,6 +416,19 @@ describe("the retro stylesheet", () => {
     expect(CSS).toMatch(/\[data-theme="retro"\]\s*\{\s*--retro-radius-scale:\s*1;[^}]*\}/);
   });
 
+  it("a small label has capitals, tracking and the mono face in the retro pack only (cinatra#7115)", () => {
+    // Each value reads a property of the PACK rule. Its fallback is the label
+    // of the default theme, so a pack that sets nothing draws that one.
+    const theme = read("packages/design/src/theme.css").replace(/\/\*[\s\S]*?\*\//g, "");
+    const lanes = [...theme.matchAll(/--(tracking-(?:kicker|kicker-wide|page-label|badge|picker-prefix)|text-badge-2xs--letter-spacing):\s*([^;]+);/g)];
+    expect(lanes).toHaveLength(6);
+    for (const [, name, value] of lanes) expect(value, `--${name} holds without the retro pack`).toContain("* var(--retro-label-scale, 0)");
+    expect(theme).toMatch(/text-transform:\s*var\(--retro-label-case, none\)/);
+    expect(theme).toMatch(/font-family:\s*var\(--retro-label-font, var\(--font-sans\)\)/);
+    const pack = LAYERS.flatMap((layer) => rules(layer.body)).find(isPack).declarations;
+    for (const value of ["--retro-label-scale: 1;", "--retro-label-case: uppercase;", "--retro-label-font: var(--font-mono);"]) expect(pack).toContain(value);
+  });
+
   it("a REMAP rule is one stock class on a slot, at the specificity of that class", () => {
     const remap = remapRules();
     expect(remap.length).toBeGreaterThan(0);

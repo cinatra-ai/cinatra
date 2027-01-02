@@ -204,7 +204,7 @@ function AccessList({ relations }: { relations: MemberRelation[] }) {
     <div className="flex flex-col gap-2">
       {sortRelations(relations).map((relation) => (
         <div key={`${relation.kind}:${relation.id}:${relation.role}`} className="flex min-w-0 flex-wrap items-center gap-1.5">
-          <span className="text-xs uppercase text-muted-foreground">
+          <span className="text-xs label-case text-muted-foreground">
             {formatRelationKind(relation.kind)}:
           </span>
           {relation.kind !== "workspace" ? (

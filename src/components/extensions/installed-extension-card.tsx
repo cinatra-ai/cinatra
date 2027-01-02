@@ -176,7 +176,7 @@ export type InstalledExtensionCardProps = {
 /**
  * §III "Update available" chip (published design system §III, spec-line update
  * states). It REUSES the §VI status-indicator badge treatment — the same
- * `text-badge-2xs`, mono, uppercase, weight-700, 12px-mark kicker style as
+ * small label at `text-badge-2xs` with a 12px mark as
  * `InstalledStatusIndicator` — but in the `--info` (`text-info`) blue action
  * accent with a circular-arrow glyph, so it reads as timely NEWS, not an
  * action (the update itself runs from the §II detail-modal footer; the card's
@@ -191,9 +191,9 @@ export function UpdateAvailableChip() {
       data-slot="status-indicator"
       data-status="update-available"
       className={cn(
-        // Mirror InstalledStatusIndicator's canonical badge kicker (named
-        // tokens per the ui-design-system gate; no arbitrary text-[]/tracking-[]).
-        "inline-flex items-center gap-1.5 font-mono text-badge-2xs font-bold uppercase",
+        // The label of InstalledStatusIndicator: the small label of the theme
+        // at badge-2xs (the retro pack draws it mono, bold and in capitals).
+        "inline-flex items-center gap-1.5 label-font text-badge-2xs label-weight-700 label-case",
         "text-info",
       )}
       title="A newer compatible version is published — update from More details."

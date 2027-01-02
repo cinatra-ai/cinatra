@@ -6,8 +6,8 @@ import { cn } from "@cinatra-ai/sdk-ui/lib/utils";
 
 /**
  * §VI "Installed extensions" status indicator (published design system §VI
- * drawing, refreshed 2026-07-05). Three lifecycle glyphs beside the mono,
- * uppercase, letter-spaced label:
+ * drawing, refreshed 2026-07-05). Three lifecycle glyphs beside the small
+ * label of the theme:
  *   • active   → a green check;
  *   • locked   → a green LOCK (cinatra#1570). A system extension IS live, so it
  *     shares the green `--success` ink, but it now reads DISTINCTLY from a
@@ -38,10 +38,10 @@ export function InstalledStatusIndicator({
       data-slot="installed-status-indicator"
       data-status={status}
       className={cn(
-        // §VI status label = the canonical badge-2xs kicker style (9.5px mono,
-        // uppercase, the design-system badge letter-spacing) — named tokens per
+        // §VI status label = the small label of the theme at badge-2xs (9.5px);
+        // the retro pack draws it mono, bold and in capitals. Named tokens per
         // the ui-design-system gate; no arbitrary text-[]/tracking-[].
-        "inline-flex items-center gap-1.5 font-mono text-badge-2xs font-bold uppercase",
+        "inline-flex items-center gap-1.5 label-font text-badge-2xs label-weight-700 label-case",
         archived ? "text-muted-foreground" : "text-success",
       )}
       title={

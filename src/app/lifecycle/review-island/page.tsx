@@ -482,7 +482,7 @@ export default async function ReviewTargetIslandPage({ searchParams }: PageProps
           Part of the target's context, not of the decision. */}
       {surface.agentSummary ? (
         <p className="max-w-[66ch] text-xs leading-relaxed text-muted-foreground">
-          <span className="font-mono text-badge-2xs uppercase tracking-widest text-muted-foreground">
+          <span className="label-font label-weight-400 text-badge-2xs label-case label-tracking-widest text-muted-foreground">
             Agent summary
           </span>{" "}
           {surface.agentSummary}

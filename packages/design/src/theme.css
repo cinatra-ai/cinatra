@@ -212,6 +212,10 @@
   --font-mono: var(--font-pack-mono), "SFMono-Regular", "IBM Plex Mono", "Menlo", monospace;
 
 
+  /* The tracking of a small label (kicker, page label, badge, picker prefix)
+     is multiplied by `--retro-label-scale`. The fallback 0 gives no tracking;
+     the retro pack sets 1. The label utilities below this block hold the
+     other parts of a small label. */
   /* Type / tracking / badge scale — utilities `text-page-title-{sm,md,lg}`,
      `text-listing-title`, `text-modal-title`, `text-rating-average`,
      `text-badge-xs`, `text-badge-2xs`,
@@ -237,7 +241,7 @@
   --text-rating-average--line-height: 1;
   --text-badge-xs: var(--badge-text-xs);
   --text-badge-2xs: var(--badge-text-2xs);
-  --text-badge-2xs--letter-spacing: var(--badge-tracking);
+  --text-badge-2xs--letter-spacing: calc(var(--badge-tracking) * var(--retro-label-scale, 0));
   /* Scope dashboards use body text for the caption and empty title. */
   --text-scope-caption: 14px;
   --text-scope-caption--line-height: 1.5;
@@ -308,12 +312,12 @@
   --text-message: 15px;
   --text-micro: 11px;
   --text-code-inline: 0.85em;
-  --tracking-badge: var(--badge-tracking);
+  --tracking-badge: calc(var(--badge-tracking) * var(--retro-label-scale, 0));
   --tracking-title-tight: var(--title-tracking-tight);
-  --tracking-kicker: var(--kicker-tracking);
-  --tracking-kicker-wide: var(--kicker-tracking-wide);
-  --tracking-page-label: var(--page-label-tracking);
-  --tracking-picker-prefix: var(--picker-prefix-tracking);
+  --tracking-kicker: calc(var(--kicker-tracking) * var(--retro-label-scale, 0));
+  --tracking-kicker-wide: calc(var(--kicker-tracking-wide) * var(--retro-label-scale, 0));
+  --tracking-page-label: calc(var(--page-label-tracking) * var(--retro-label-scale, 0));
+  --tracking-picker-prefix: calc(var(--picker-prefix-tracking) * var(--retro-label-scale, 0));
 
   /* Body text scale — change --text-sm to shift the entire app */
   --text-sm: 0.875rem; /* 14px — body baseline (shadcn default) */
@@ -325,4 +329,30 @@
   --color-chart-3: var(--chart-3);
   --color-chart-4: var(--chart-4);
   --color-chart-5: var(--chart-5);
+}
+
+/* Small label: the text above a section, a table head or a value, and the text
+   of a chip. The default theme draws it in the sans family at weight 500, as
+   it is written, with no tracking. The retro pack sets three properties in the
+   PACK rule of `retro.css`, and they select the earlier look of each label:
+   the mono family, capitals, and the weight and the tracking that the class
+   names.
+     label-font        the family
+     label-case        the case
+     label-weight-600  500, and 600 in the retro pack
+     label-tracking-*  no tracking, and the named Tailwind step in the retro
+                       pack; `tracking-kicker` and the other label lanes of the
+                       theme need no such class
+   A name, an id or another stored value takes no `label-case`. */
+@utility label-font {
+  font-family: var(--retro-label-font, var(--font-sans));
+}
+@utility label-case {
+  text-transform: var(--retro-label-case, none);
+}
+@utility label-weight-* {
+  font-weight: calc(500 + (--value(integer) - 500) * var(--retro-label-scale, 0));
+}
+@utility label-tracking-* {
+  letter-spacing: calc(--value(--tracking-*) * var(--retro-label-scale, 0));
 }

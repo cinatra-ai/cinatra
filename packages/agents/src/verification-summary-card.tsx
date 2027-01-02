@@ -329,7 +329,7 @@ function FieldDiffTable({
                   <TableCell className="align-top font-mono whitespace-normal">
                     {row.field}
                     {inScope ? null : (
-                      <span className="ms-1.5 whitespace-nowrap rounded-chip border border-warning/40 bg-warning/15 px-1.5 py-0.5 font-mono text-badge-2xs uppercase tracking-wide text-warning">
+                      <span className="ms-1.5 whitespace-nowrap rounded-chip border border-warning/40 bg-warning/15 px-1.5 py-0.5 label-font label-weight-400 text-badge-2xs label-case label-tracking-wide text-warning">
                         out of scope
                       </span>
                     )}
@@ -375,7 +375,7 @@ function AdvisoryComments({
 }): ReactElement {
   return (
     <div className="flex min-w-0 flex-col gap-1.5" data-verification-advisory="">
-      <span className="font-mono text-badge-2xs uppercase tracking-widest text-muted-foreground">
+      <span className="label-font label-weight-400 text-badge-2xs label-case label-tracking-widest text-muted-foreground">
         Advisory comments
       </span>
       {comments === null ? (
@@ -395,7 +395,7 @@ function AdvisoryComments({
               data-advisory-comment={index}
               data-advisory-author-kind={comment.authorKind}
             >
-              <span className="font-mono text-badge-2xs uppercase tracking-wide text-muted-foreground">
+              <span className="label-font label-weight-400 text-badge-2xs label-case label-tracking-wide text-muted-foreground">
                 {comment.authorKind}
               </span>
               {/* `whitespace-pre-wrap` keeps the author's own line breaks;

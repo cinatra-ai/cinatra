@@ -36,11 +36,12 @@
   padding: 0;
   border-radius: 0;
   box-shadow: none;
-  /* Token-driven (tokens.css): badge-xs size + kicker tracking. */
+  /* Token-driven (tokens.css): badge-xs size. The weight, the tracking and the
+     case follow the small label of theme.css. */
   font-size: var(--badge-text-xs, 10px);
-  font-weight: 600;
-  letter-spacing: var(--kicker-tracking, 0.18em);
-  text-transform: uppercase;
+  font-weight: calc(500 + 100 * var(--retro-label-scale, 0));
+  letter-spacing: calc(var(--kicker-tracking, 0.18em) * var(--retro-label-scale, 0));
+  text-transform: var(--retro-label-case, none);
   color: var(--muted-foreground);
 }
 

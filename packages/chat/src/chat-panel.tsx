@@ -147,7 +147,7 @@ export function ChatPanel({
       {teamsOpen && (
         <div className="absolute inset-y-0 left-full z-20 flex w-72 flex-col border-r border-border bg-background shadow-md">
           <div className="flex items-center justify-between px-3 pt-3 pb-1">
-            <span className="text-xs font-medium text-muted-foreground uppercase tracking-wide">Teams</span>
+            <span className="text-xs font-medium text-muted-foreground label-case label-tracking-wide">Teams</span>
             <Button
               type="button"
               variant="ghost"

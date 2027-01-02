@@ -712,7 +712,7 @@ function ChangelogEntryRow({
         </span>
         {date && <span className="font-mono text-badge-xs text-muted-foreground">{date}</span>}
         {isLatest && (
-          <span className="rounded-[5px] border border-success px-1.5 py-px font-mono text-badge-2xs font-bold text-success uppercase">
+          <span className="rounded-[5px] border border-success px-1.5 py-px label-font text-badge-2xs label-weight-700 text-success label-case">
             Latest
           </span>
         )}
@@ -847,7 +847,7 @@ function ReviewItem({ review, isLast }: { review: MarketplaceDetailReview; isLas
         <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
           <span className="text-sm font-bold text-foreground">{review.author}</span>
           {review.verifiedOwner && (
-            <span className="inline-flex items-center gap-1 font-mono text-badge-2xs uppercase text-success">
+            <span className="inline-flex items-center gap-1 label-font label-weight-400 text-badge-2xs label-case text-success">
               <Check className="size-3" aria-hidden="true" strokeWidth={2.6} />
               verified owner
             </span>

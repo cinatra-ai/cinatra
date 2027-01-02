@@ -79,7 +79,7 @@ function SectionHeading({ model, section }: { model: ScopeAssignmentPageModel; s
     <div
       id={sectionLabelId(model, section)}
       data-slot="scope-assignment-section-label"
-      className="font-mono text-badge-2xs font-bold uppercase text-muted-foreground"
+      className="label-font text-badge-2xs label-weight-700 label-case text-muted-foreground"
     >
       {section.label}
     </div>
@@ -220,7 +220,7 @@ export function ScopeAssignmentPage({ model }: { model: ScopeAssignmentPageModel
           <div
             id="scope-assignment-current-scope"
             data-slot="scope-assignment-scope"
-            className="font-mono text-badge-2xs font-bold uppercase text-muted-foreground"
+            className="label-font text-badge-2xs label-weight-700 text-muted-foreground"
           >
             {model.scopeLabel}
           </div>

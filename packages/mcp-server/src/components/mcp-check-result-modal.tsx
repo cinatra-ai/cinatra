@@ -57,13 +57,13 @@ export function McpCheckResultModal({
         </div>
         {rawReqDisplay && (
           <div>
-            <p className="mb-2 text-xs font-semibold uppercase tracking-widest text-muted-foreground">Request</p>
+            <p className="mb-2 text-xs label-weight-600 label-case label-tracking-widest text-muted-foreground">Request</p>
             <pre className="overflow-x-auto rounded-xl border border-line bg-surface-muted px-4 py-3 font-mono text-xs text-foreground whitespace-pre-wrap">{rawReqDisplay}</pre>
           </div>
         )}
         {rawResDisplay && (
           <div>
-            <p className="mb-2 text-xs font-semibold uppercase tracking-widest text-muted-foreground">Response</p>
+            <p className="mb-2 text-xs label-weight-600 label-case label-tracking-widest text-muted-foreground">Response</p>
             <pre className="overflow-x-auto rounded-xl border border-line bg-surface-muted px-4 py-3 font-mono text-xs text-foreground whitespace-pre-wrap">{rawResDisplay}</pre>
           </div>
         )}

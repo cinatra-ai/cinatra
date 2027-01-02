@@ -2,7 +2,7 @@
   "_doc": "The hand-style inventory (cinatra#6724): for each script file the places where a component writes a type size, capitals or letter spacing, a corner, a shadow, a whole card frame or a circle itself, or gives a stock component another look. Shrink-only: `node scripts/design/scan-hand-styles.mjs --check` fails when a count grows and when this file is stale; `--write` refreshes it after a cleanup. The counting method is in the script header.",
   "totals": {
     "size": 23,
-    "letters": 75,
+    "letters": 36,
     "corner": 36,
     "shadow": 9,
     "frame": 231,
@@ -39,11 +39,10 @@
       "frame": 2
     },
     "packages/agents/src/integration/renderers.tsx": {
-      "letters": 1,
       "restyle": 1
     },
     "packages/agents/src/markdown-render-core.ts": {
-      "letters": 1,
+      "letters": 2,
       "frame": 3
     },
     "packages/agents/src/orchestrator-run-panel.tsx": {
@@ -81,7 +80,7 @@
       "restyle": 2
     },
     "packages/agents/src/review-gate-card.tsx": {
-      "letters": 4,
+      "letters": 8,
       "frame": 7,
       "round": 2,
       "restyle": 1
@@ -112,12 +111,10 @@
       "frame": 1
     },
     "packages/agents/src/run-recommendation-chip-row.tsx": {
-      "letters": 1,
       "round": 1,
       "restyle": 5
     },
     "packages/agents/src/run-step-rail-extra-entry.tsx": {
-      "letters": 2,
       "corner": 2,
       "frame": 1,
       "round": 1
@@ -153,7 +150,6 @@
       "restyle": 1
     },
     "packages/agents/src/verification-summary-card.tsx": {
-      "letters": 3,
       "frame": 3,
       "restyle": 2
     },
@@ -174,7 +170,6 @@
       "restyle": 12
     },
     "packages/chat/src/chat-panel.tsx": {
-      "letters": 1,
       "restyle": 6
     },
     "packages/chat/src/chat-sidebar-bar.tsx": {
@@ -185,7 +180,6 @@
       "restyle": 9
     },
     "packages/chat/src/chat-view-panel.tsx": {
-      "letters": 1,
       "restyle": 3
     },
     "packages/chat/src/inline-agent-run-card.tsx": {
@@ -201,11 +195,10 @@
       "frame": 1
     },
     "packages/chat/src/renderable-views/change-history-card.tsx": {
-      "letters": 2,
       "frame": 1
     },
     "packages/chat/src/renderable-views/citation-group-card.tsx": {
-      "letters": 1,
+      "letters": 2,
       "frame": 1
     },
     "packages/chat/src/renderable-views/lifecycle-card.tsx": {
@@ -247,11 +240,8 @@
     "packages/extensions/src/screens/card-face-switcher.tsx": {
       "restyle": 1
     },
-    "packages/extensions/src/screens/extension-install-scope-panel.tsx": {
-      "letters": 1
-    },
     "packages/extensions/src/screens/extension-resolution-panel.tsx": {
-      "letters": 1
+      "letters": 2
     },
     "packages/extensions/src/screens/extension-settings-view.tsx": {
       "corner": 2,
@@ -261,7 +251,6 @@
       "restyle": 1
     },
     "packages/extensions/src/screens/marketplace-detail-modal.tsx": {
-      "letters": 2,
       "corner": 6,
       "frame": 2,
       "restyle": 6
@@ -278,17 +267,14 @@
       "frame": 1
     },
     "packages/mcp-server/src/components/mcp-check-result-modal.tsx": {
-      "letters": 2,
       "frame": 2
     },
     "packages/mcp-server/src/components/mcp-client-manager.tsx": {
-      "letters": 2,
       "shadow": 1,
       "frame": 14,
       "restyle": 19
     },
     "packages/mcp-server/src/components/mcp-consent-screen.tsx": {
-      "letters": 2,
       "shadow": 1,
       "frame": 3,
       "round": 2,
@@ -324,7 +310,6 @@
       "restyle": 2
     },
     "packages/metric-cost-api/src/components/legacy-cost-list.tsx": {
-      "letters": 1,
       "frame": 8,
       "restyle": 28
     },
@@ -369,13 +354,11 @@
       "letters": 2
     },
     "packages/permissions/src/user-impersonation-panel.tsx": {
-      "letters": 1,
       "frame": 1,
       "round": 2,
       "restyle": 3
     },
     "packages/sdk-ui/src/access-combobox.tsx": {
-      "letters": 1,
       "restyle": 19
     },
     "packages/sdk-ui/src/background-process-modal-actions.tsx": {
@@ -412,12 +395,8 @@
       "restyle": 3
     },
     "packages/sdk-ui/src/managed-api-card.tsx": {
-      "letters": 2,
       "frame": 2,
       "restyle": 1
-    },
-    "packages/sdk-ui/src/page-header.tsx": {
-      "letters": 1
     },
     "packages/sdk-ui/src/permissions-panel.tsx": {
       "frame": 1,
@@ -430,9 +409,6 @@
     "packages/sdk-ui/src/prompt-field.tsx": {
       "size": 1,
       "restyle": 3
-    },
-    "packages/sdk-ui/src/section-header.tsx": {
-      "letters": 1
     },
     "packages/sdk-ui/src/tabs.tsx": {
       "restyle": 1
@@ -564,7 +540,6 @@
       "restyle": 4
     },
     "src/app/configuration/permissions/page.tsx": {
-      "letters": 1,
       "frame": 1,
       "restyle": 8
     },
@@ -613,7 +588,6 @@
       "corner": 2
     },
     "src/app/lifecycle/review-island/page.tsx": {
-      "letters": 1,
       "frame": 1
     },
     "src/app/not-authorized/page.tsx": {
@@ -642,15 +616,11 @@
     "src/app/setup/model/page.tsx": {
       "restyle": 1
     },
-    "src/app/setup/setup-step-nav.tsx": {
-      "letters": 1
-    },
     "src/app/teams/[teamId]/settings/team-members-section.tsx": {
       "corner": 1,
       "frame": 1
     },
     "src/app/users/[userId]/page.tsx": {
-      "letters": 1,
       "restyle": 1
     },
     "src/app/workspace/dashboards/[dashboardId]/page.tsx": {
@@ -706,7 +676,6 @@
       "restyle": 1
     },
     "src/components/artifacts/library-upload.tsx": {
-      "letters": 3,
       "corner": 2,
       "frame": 3,
       "round": 3,
@@ -793,15 +762,8 @@
     "src/components/extensions/install-activate-cta.tsx": {
       "restyle": 1
     },
-    "src/components/extensions/install-batch-panel.tsx": {
-      "letters": 1
-    },
     "src/components/extensions/installed-extension-card.tsx": {
-      "letters": 1,
       "frame": 2
-    },
-    "src/components/extensions/installed-status-indicator.tsx": {
-      "letters": 1
     },
     "src/components/extensions/required-dependencies-section.tsx": {
       "restyle": 2
@@ -818,7 +780,6 @@
       "restyle": 1
     },
     "src/components/list-controls.tsx": {
-      "letters": 4,
       "frame": 5
     },
     "src/components/list-item-actions.tsx": {
@@ -836,9 +797,6 @@
     "src/components/page-header-rule.tsx": {
       "restyle": 1
     },
-    "src/components/page-header.tsx": {
-      "letters": 1
-    },
     "src/components/permissions-form-draft.tsx": {
       "frame": 1,
       "restyle": 5
@@ -850,7 +808,6 @@
       "restyle": 1
     },
     "src/components/scope-assignment/scope-assignment-page.tsx": {
-      "letters": 2,
       "corner": 1,
       "frame": 1,
       "restyle": 1
@@ -862,7 +819,6 @@
       "restyle": 4
     },
     "src/components/scope-badge.tsx": {
-      "letters": 1,
       "round": 1
     },
     "src/components/sidebar-nav.tsx": {
@@ -878,7 +834,6 @@
       "restyle": 2
     },
     "src/components/visibility-badge.tsx": {
-      "letters": 1,
       "round": 1
     },
     "src/lib/approvals/agent-decision-actions.tsx": {

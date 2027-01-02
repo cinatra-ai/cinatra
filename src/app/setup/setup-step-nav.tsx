@@ -23,7 +23,7 @@ type SetupStepNavProps = {
 // the CONNECTORS give way (see connectorWidthClass) instead of the labels, and
 // only if that is not enough does the nav scroll (overflow-x-auto).
 const PILL_BASE =
-  "flex h-8 shrink-0 items-center gap-2 whitespace-nowrap rounded-full px-3 text-xs font-semibold uppercase tracking-wide";
+  "flex h-8 shrink-0 items-center gap-2 whitespace-nowrap rounded-full px-3 text-xs label-weight-600 label-case label-tracking-wide";
 // The three states of `specs/app-setup.html` §III, at rest. There is no fourth
 // treatment: a step the operator has passed is `done`, uniformly, however it
 // was satisfied (the owner's 2026-08-07 decision on cinatra#2502 dropped the

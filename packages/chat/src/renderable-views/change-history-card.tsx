@@ -16,7 +16,7 @@ export function ChangeHistoryCard({ view }: { view: ChangeHistoryView }) {
       className="my-3 rounded-lg border border-line bg-surface p-3"
       data-view-type="change_history"
     >
-      <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+      <div className="mb-2 text-xs label-weight-600 label-case label-tracking-wide text-muted-foreground">
         Change history
       </div>
       <ul className="flex flex-col gap-1.5">
@@ -28,7 +28,7 @@ export function ChangeHistoryCard({ view }: { view: ChangeHistoryView }) {
           >
             <span className="truncate text-foreground">{e.label}</span>
             {e.undoable && (
-              <span className="shrink-0 rounded border border-line px-1.5 py-0.5 text-badge-2xs uppercase tracking-wide text-muted-foreground">
+              <span className="shrink-0 rounded border border-line px-1.5 py-0.5 label-weight-400 text-badge-2xs label-case label-tracking-wide text-muted-foreground">
                 undoable
               </span>
             )}

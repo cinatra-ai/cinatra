@@ -69,8 +69,8 @@ describe("ScopeBadge component contract", () => {
     expect(src).toMatch(/px-2\.5/);
     expect(src).toMatch(/py-0\.5/);
     expect(src).toMatch(/text-badge-xs/); // 10px badge size via the named design token
-    expect(src).toMatch(/font-semibold/);
-    expect(src).toMatch(/uppercase/);
+    expect(src).toMatch(/label-weight-600/); // the small label of the theme: capitals in the retro pack only
+    expect(src).toMatch(/label-case/);
     expect(src).toMatch(/tracking-badge/); // --badge-tracking (0.14em) via the named design token, cinatra#886
   });
 });
