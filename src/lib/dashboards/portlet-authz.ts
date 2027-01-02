@@ -75,6 +75,7 @@ export function objectResourceCheck(row: ObjectRecord) {
       row.visibility === "private" || row.visibility === "team" || row.visibility === "organization" || row.visibility === "public"
         ? row.visibility
         : "private",
+    projectId: row.projectId,
   };
 }
 

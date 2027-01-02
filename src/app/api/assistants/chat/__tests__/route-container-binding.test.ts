@@ -22,7 +22,7 @@ const readChatThreadOwnershipById = vi.fn();
 const createAssistantThread = vi.fn();
 const getAssistantThread = vi.fn();
 const bindThreadContainerIfUnbound = vi.fn();
-const appendAssistantTurn = vi.fn();
+const claimAnswer = vi.fn();
 const endAnswer = vi.fn();
 const touchAssistantThread = vi.fn();
 const xaddRunEvent = vi.fn();
@@ -83,7 +83,12 @@ vi.mock("@/lib/chat-thread-store", () => ({
   readChatThreadOwnershipById: (id: string) => readChatThreadOwnershipById(id),
   isActorTeamMemberForChat: () => false,
 }));
-vi.mock("@/lib/assistant-answer-store", () => ({ endAnswer: (...a: unknown[]) => endAnswer(...a) }));
+vi.mock("@/lib/assistant-answer-store", () => ({
+  ANSWER_RENEW_MS: 3_000,
+  claimAnswer: (...a: unknown[]) => claimAnswer(...a),
+  renewAnswer: async () => true,
+  endAnswer: (...a: unknown[]) => endAnswer(...a),
+}));
 vi.mock("@/lib/assistant-thread-store", async (importOriginal) => ({
   // The real rule of which assistant a chat belongs to.
   CINATRA_SELECTOR: ((await importOriginal()) as typeof import("@/lib/assistant-thread-store")).CINATRA_SELECTOR,
@@ -96,7 +101,8 @@ vi.mock("@/lib/assistant-thread-store", async (importOriginal) => ({
   // bind, for a row this request did not create. Inert here; this suite is
   // about the container binding.
   freezeAssistantThreadAssignmentScopeIfAbsent: () => false,
-  appendAssistantTurn: (...a: unknown[]) => appendAssistantTurn(...a),
+  // The route wrote the row of an answer with this before the claim. Now nobody calls it.
+  appendAssistantTurn: () => ({ id: "turn-1" }),
   touchAssistantThread: (id: string) => touchAssistantThread(id),
 }));
 // The REAL container gate, with only its two data sources injected.
@@ -182,7 +188,7 @@ beforeEach(() => {
   getAssistantThread.mockReturnValue(null);
   createAssistantThread.mockImplementation((input: Record<string, unknown>) => input);
   bindThreadContainerIfUnbound.mockReturnValue({ kind: "bound" });
-  appendAssistantTurn.mockImplementation((i: Record<string, unknown>) => ({ id: "turn-1", ...i }));
+  claimAnswer.mockResolvedValue({ kind: "started", runId: "run-1", turnId: "turn-1" });
   endAnswer.mockResolvedValue(true);
   xaddRunEvent.mockResolvedValue("1-0");
   expireRunStream.mockResolvedValue(undefined);
@@ -258,7 +264,7 @@ describe("the container a new thread is bound to", () => {
     expect(await res.json()).toEqual({ error: "Assistant not found" });
     expect(createAssistantThread).not.toHaveBeenCalled();
     expect(bindThreadContainerIfUnbound).not.toHaveBeenCalled();
-    expect(appendAssistantTurn).not.toHaveBeenCalled();
+    expect(claimAnswer).not.toHaveBeenCalled();
   });
 
   it("an UNAUTHORIZED instance 404s and persists nothing", async () => {
@@ -315,18 +321,18 @@ describe("the MIRROR-WON ordering (the field's normal one)", () => {
     );
   });
 
-  it("binds BEFORE the turn row is appended — so a first turn that fails afterwards still leaves a bound thread", async () => {
+  it("binds BEFORE the answer is claimed — so a first turn that fails afterwards still leaves a bound thread", async () => {
     await run(turn);
     const bindOrder = bindThreadContainerIfUnbound.mock.invocationCallOrder[0]!;
-    const appendOrder = appendAssistantTurn.mock.invocationCallOrder[0]!;
-    expect(bindOrder).toBeLessThan(appendOrder);
+    const claimOrder = claimAnswer.mock.invocationCallOrder[0]!;
+    expect(bindOrder).toBeLessThan(claimOrder);
   });
 
   it("a REFUSED bind does not fail the turn — the row stays exactly as unbound as it is today, where the #2649 backstop still reaches it", async () => {
     bindThreadContainerIfUnbound.mockReturnValue({ kind: "refused-ineligible" });
     const res = await run(turn);
     expect(res.status).toBe(200);
-    expect(appendAssistantTurn).toHaveBeenCalled();
+    expect(claimAnswer).toHaveBeenCalled();
     expect(endAnswer.mock.calls).toEqual([[expect.objectContaining({ status: "completed" })]]);
   });
 
@@ -431,7 +437,7 @@ describe("the assistant that answers a turn", () => {
       away();
       const res = await run(turn);
       expect([res.status, answered()]).toEqual([404, []]);
-      expect(appendAssistantTurn).not.toHaveBeenCalled();
+      expect(claimAnswer).not.toHaveBeenCalled();
     });
 
   it.each([["nobody", {}, 404, []], ["Cinatra", { assistant: "cinatra" }, 200, ["cinatra"]]])(
@@ -440,7 +446,7 @@ describe("the assistant that answers a turn", () => {
       stored({});
       bindThreadContainerIfUnbound.mockReturnValue({ kind: "bound-elsewhere", container: { assistantPackage: OTHER, instanceId: null } });
       const res = await run({ ...turn, ...name, chatContainer: { assistantPackage: LOCAL } });
-      expect([res.status, answered(), appendAssistantTurn.mock.calls.length]).toEqual([status, expected, expected.length]);
+      expect([res.status, answered(), claimAnswer.mock.calls.length]).toEqual([status, expected, expected.length]);
     });
 
   it("is nobody when the assistant of the chat is paused while the turn is prepared", async () => {
@@ -451,7 +457,7 @@ describe("the assistant that answers a turn", () => {
       return { ok: true, runtimeConfig: { answersAs: "au-own" } };
     });
     const res = await run(turn);
-    expect([res.status, answered(), appendAssistantTurn.mock.calls.length]).toEqual([404, [], 0]);
+    expect([res.status, answered(), claimAnswer.mock.calls.length]).toEqual([404, [], 0]);
   });
 
   it("is Cinatra in the chat of an assistant that answers through an outside service, also while that one is paused", async () => {

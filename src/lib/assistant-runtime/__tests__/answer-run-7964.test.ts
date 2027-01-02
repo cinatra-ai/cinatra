@@ -4,13 +4,14 @@
 import { access } from "node:fs/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const store = vi.hoisted(() => ({ appendAssistantTurn: vi.fn(), updateAssistantTurn: vi.fn() }));
-const answers = vi.hoisted(() => ({ endAnswer: vi.fn() }));
+const store = vi.hoisted(() => ({ claimAnswer: vi.fn(), renewAnswer: vi.fn(), endAnswer: vi.fn() }));
 const log = vi.hoisted(() => ({ xaddRunEvent: vi.fn(), expireRunStream: vi.fn() }));
 const reading = vi.hoisted(() => ({ subscribeToAgUiEventsWithId: vi.fn() }));
-vi.mock("@/lib/assistant-answer-store", () => answers);
+vi.mock("@/lib/assistant-answer-store", () => ({ ANSWER_RENEW_MS: 3_000, ...store }));
 vi.mock("@/lib/assistant-thread-store", () => ({
-  ...store, bindThreadContainerIfUnbound: vi.fn(), createAssistantThread: vi.fn(), freezeAssistantThreadAssignmentScopeIfAbsent: vi.fn(),
+  // The route wrote the row of an answer with this before the claim.
+  appendAssistantTurn: () => ({ id: "turn-1" }),
+  bindThreadContainerIfUnbound: vi.fn(), createAssistantThread: vi.fn(), freezeAssistantThreadAssignmentScopeIfAbsent: vi.fn(),
   getAssistantThread: vi.fn(), touchAssistantThread: vi.fn(),
 }));
 vi.mock("@/lib/chat-thread-store", () => ({ isActorTeamMemberForChat: vi.fn(), readChatThreadOwnershipById: vi.fn() }));
@@ -24,7 +25,8 @@ type End = { status: string; content?: { content: string } };
 
 const FAILED = "error(The assistant stream failed. Please try again.)";
 /** Each step, and what it brings: first what the server does, in its order, then what the page gets.
- *  The events that only frame a text are left out, except where they take time. */
+ *  The events that only frame a text are left out, except where they take time. So are the
+ *  renewals, except where they are the point. */
 const CASES: Array<[name: string, steps: Array<[step: string, server: string, page: string]>]> = [
   // The end is stored, and then heard.
   ["a whole answer", [
@@ -124,7 +126,12 @@ const CASES: Array<[name: string, steps: Array<[step: string, server: string, pa
   ["the log takes a word too late, and nothing happens twice", [
     ["asks", "log begin", "begin"], ["the log takes 12 s", "", ""], ["says A", "", ""], ["9 s", "", ""],
     ["1 s", "told to stop, row error A, expire", `${FAILED}, closed`],
-    ["2 s", "log (text", ""], ["is done", "", ""],
+    ["2 s", "log (text, expire", ""], ["is done", "", ""],
+  ]],
+  ["the log takes the first event too late: it is told again how long it is kept", [
+    ["the log takes 12 s", "", ""], ["asks", "", ""], ["9 s", "", ""],
+    ["1 s", "told to stop, row error, expire", `${FAILED}, closed`],
+    ["2 s", "log begin, expire", ""], ["is done", "", ""],
   ]],
   ["the log refuses the end of a text, before the word for a failure", [
     ["asks", "log begin", "begin"], ["says A", "log A", "A"], ["the log refuses", "", ""],
@@ -200,32 +207,65 @@ const CASES: Array<[name: string, steps: Array<[step: string, server: string, pa
   // The page goes away. The answer is told to stop, and ends when its assistant does.
   ...["its request breaks", "it closes its stream"].flatMap((goes): typeof CASES => [
     [`the page goes away, and the assistant listens: ${goes}`, [
-      ["asks", "log begin", "begin"], ["says A", "log A", "A"], [goes, "told to stop", "closed"],
+      ["asks", "log begin", "begin"], ["says A", "log A", "A"], [goes, "gives up its place, told to stop", "closed"],
       ["1 s", "", ""], ["fails", "log error(It broke), row error A, expire", ""],
     ]],
     [`the page goes away, and the assistant does not listen: ${goes}`, [
-      ["asks", "log begin", "begin"], ["says A", "log A", "A"], [goes, "told to stop", "closed"],
+      ["asks", "log begin", "begin"], ["says A", "log A", "A"], [goes, "gives up its place, told to stop", "closed"],
       ["says B", "log B", ""], ["is done", "row completed AB, log end, expire", ""],
     ]],
     [`the page goes away while its reading hangs: ${goes}`, [
-      ["the reading hangs", "", ""], ["asks", "log begin", ""], [goes, "told to stop", "closed"],
+      ["the reading hangs", "", ""], ["asks", "log begin", ""], [goes, "gives up its place, told to stop", "closed"],
       ["says B", "log B", ""], ["is done", "row completed B, log end, expire", ""],
     ]],
     [`the page goes away, and then the log refuses a word: ${goes}`, [
-      ["asks", "log begin", "begin"], [goes, "told to stop", "closed"], ["the log refuses", "", ""],
+      ["asks", "log begin", "begin"], [goes, "gives up its place, told to stop", "closed"], ["the log refuses", "", ""],
       ["says A", "no log (text, row error A, expire", ""],
     ]],
   ]),
-  ["the page went away before the answer began", [
-    ["its request breaks", "", ""], ["asks", "told to stop, log begin", "closed"],
-    ["says A", "log A", ""], ["is done", "row completed A, log end, expire", ""],
+  ["the page goes away during the look that gets the place", [
+    ["its request breaks", "", ""], ["asks", "log begin, gives up its place, log error(This operation was aborted), row error, expire", "closed"],
+  ]],
+  // The place in the conversation.
+  ["an answer renews its place, and not after its end", [
+    ["renewals count", "", ""], ["asks", "log begin", "begin"], ["3 s", "renewed", ""], ["3 s", "renewed", ""],
+    ["is done", "row completed, log end, expire", "end, closed"], ["6 s", "", ""],
+  ]],
+  ["a renewal that fails costs nothing", [
+    ["renewals count", "", ""], ["asks", "log begin", "begin"], ["the renewals fail", "", ""], ["3 s", "not renewed", ""],
+    ["the renewals work", "", ""], ["3 s", "renewed", ""], ["says A", "log A", "A"], ["is done", "row completed A, log end, expire", "end, closed"],
+  ]],
+  ["the renewals get no reply: after five seconds the next one does not wait for it", [
+    ["renewals count", "", ""], ["asks", "log begin", "begin"], ["the renewals hang", "", ""],
+    ["3 s", "asked to renew", ""], ["3 s", "", ""], ["3 s", "asked to renew", ""], ["3 s", "", ""],
+    ["the renewals work", "", ""], ["3 s", "renewed", ""], ["3 s", "renewed", ""],
+    ["is done", "row completed, log end, expire", "end, closed"],
+  ]],
+  ["the answer was closed while its server stood still, and its assistant does not listen", [
+    ["asks", "log begin", "begin"], ["says A", "log A", "A"], ["the answer is closed", "", ""],
+    ["3 s", `told to stop, log ${FAILED}, nowhere error A, expire`, `${FAILED}, closed`],
+    ["says B", "", ""], ["is done", "", ""],
+  ]],
+  ["the place is renewed while the end is given again", [
+    ["renewals count", "", ""], ["asks", "log begin", "begin"], ["says Hi", "log Hi", "Hi"], ["2 s", "", ""], ["the database is away", "", ""],
+    ["is done", "no row completed Hi", ""], ["the renewals work", "", ""], ["the database is back", "", ""],
+    ["2 s", "renewed, row completed Hi, log end, expire", "end, closed"], ["6 s", "", ""],
+  ]],
+  ["a renewal finds the stored end before its reply was given again", [
+    ["asks", "log begin", "begin"], ["says Hi", "log Hi", "Hi"], ["2 s", "", ""], ["the next reply of the database is lost", "", ""],
+    ["is done", "row completed Hi", ""], ["2 s", "told to stop, row completed Hi, log end, expire", "end, closed"],
+  ]],
+  ["the page goes away, and the database does not hear it at once", [
+    ["renewals count", "", ""], ["asks", "log begin", "begin"], ["the renewals fail", "", ""],
+    ["its request breaks", "does not give up its place, told to stop", "closed"], ["the renewals work", "", ""],
+    ["3 s", "gives up its place", ""], ["says A", "log A", ""], ["is done", "row completed A, log end, expire", ""],
   ]],
 ];
 
 type Asked = Parameters<typeof streamAgUiChatTurn>[0];
 const ask = (runProducer: Asked["runProducer"], signal?: AbortSignal) => streamAgUiChatTurn({
   request: new Request("https://app.test/api/assistants/chat", { method: "POST", signal }),
-  threadId: "t-1", mirrorOrgId: null, needsStructuredRow: false, userId: "u-1", isAdmin: false,
+  threadId: "t-1", mirrorOrgId: null, needsStructuredRow: false, checked: { ownerUserId: "u-1", teamId: null }, userId: "u-1", isAdmin: false,
   container: { assistantPackage: "@cinatra-ai/cinatra-assistant", instanceId: null } as Asked["container"], runProducer,
 });
 
@@ -235,7 +275,7 @@ async function play(steps: string[]): Promise<Array<[string, string, string]>> {
   /** The readings that are open. */
   const readings = new Set<AbortSignal>();
   const page = new AbortController();
-  const does = { append: "takes", reads: "well", expires: true, rows: "takes" };
+  const does = { append: "takes", reads: "well", expires: true, rows: "takes", renews: "well", counts: false };
   const clock = performance.now.bind(performance);
   let stoodStill = 0;
   vi.spyOn(performance, "now").mockImplementation(() => clock() + stoodStill);
@@ -303,8 +343,19 @@ async function play(steps: string[]): Promise<Array<[string, string, string]>> {
       readings.delete(signal);
     }
   });
-  store.appendAssistantTurn.mockReturnValue({ id: "turn-1" });
-  /** The row of the answer. False: it is not there. */
+  store.claimAnswer.mockResolvedValue({ kind: "started", runId: "r-1", turnId: "turn-1" });
+  let ended = false;
+  store.renewAnswer.mockImplementation(async (_run: string, { left }: { left: boolean }) => {
+    if (does.renews === "hangs") server.push("asked to renew");
+    if (does.renews === "hangs" || does.rows === "silent") await new Promise(() => {});
+    if (does.renews === "fails") server.push(left ? "does not give up its place" : "not renewed");
+    if (does.renews === "fails" || does.rows === "away") throw new Error("the database is away");
+    if (does.rows === "gone" || ended) return false;
+    if (left) server.push("gives up its place");
+    else if (does.counts) server.push("renewed");
+    return true;
+  });
+  /** The row of the answer. False: it is not there, or somebody closed it. */
   const takes = ({ status, content }: End): boolean => {
     const end = [status, ...(content ? [content.content] : [])].join(" ");
     if (does.rows === "gone") return server.push(`nowhere ${end}`) === 0;
@@ -321,19 +372,18 @@ async function play(steps: string[]): Promise<Array<[string, string, string]>> {
       throw Object.assign(new Error("the database did not take it"), { code });
     }
     server.push(`row ${end}`);
+    ended = true;
     if (does.rows === "takes, and its reply is lost") {
       does.rows = "takes";
       throw new Error("Connection terminated unexpectedly");
     }
     return true;
   };
-  answers.endAnswer.mockImplementation(async (end: End) => {
+  store.endAnswer.mockImplementation(async (end: End) => {
     if (does.rows === "silent") await wait(30_000);
     if (does.rows === "refuses a text late" && end.content) await wait(20_000);
     return takes(end);
   });
-  // The response wrote the row with this before its run did.
-  store.updateAssistantTurn.mockImplementation((_id: string, end: End) => void takes(end));
 
   let send: (event: string, data: unknown) => void = () => {};
   let leaves: { well: () => void; badly: (reason: Error) => void } = { well: () => {}, badly: () => {} };
@@ -390,6 +440,11 @@ async function play(steps: string[]): Promise<Array<[string, string, string]>> {
     "the next reply of the database is lost": mode({ rows: "takes, and its reply is lost" }),
     "the database is silent": mode({ rows: "silent" }),
     "the conversation is deleted": mode({ rows: "gone" }),
+    "the answer is closed": mode({ rows: "gone" }),
+    "renewals count": mode({ counts: true }),
+    "the renewals fail": mode({ renews: "fails" }),
+    "the renewals hang": mode({ renews: "hangs" }),
+    "the renewals work": mode({ renews: "well" }),
   };
   const found: Array<[string, string, string]> = [];
   for (const step of steps) {
@@ -423,11 +478,12 @@ describe("an answer and its end (cinatra#7964)", () => {
   });
 
   it("names one conversation, one run and one turn to everybody", async () => {
-    store.appendAssistantTurn.mockReturnValue({ id: "turn-1" });
+    store.claimAnswer.mockResolvedValue({ kind: "started", runId: "r-1", turnId: "turn-1" });
+    store.renewAnswer.mockResolvedValue(true);
     log.expireRunStream.mockResolvedValue(undefined);
     log.xaddRunEvent.mockReset().mockResolvedValue("1-0");
     // The row is gone, so the run says an error for the end.
-    answers.endAnswer.mockReset().mockResolvedValue(false);
+    store.endAnswer.mockReset().mockResolvedValue(false);
     reading.subscribeToAgUiEventsWithId.mockReset().mockImplementation(async function* () { await new Promise(() => {}); });
     let turn: unknown;
     const page = new AbortController();
@@ -438,19 +494,20 @@ describe("an answer and its end (cinatra#7964)", () => {
     expect(vi.getTimerCount()).toBe(2);
     page.abort();
     const runId = response.headers.get("X-Cinatra-Run-Id");
-    expect(runId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(runId).toBe("r-1");
     expect(turn).toEqual({ turnId: "turn-1", runId });
-    expect(answers.endAnswer.mock.calls).toEqual([[{ runId, status: "completed" }]]);
+    expect(store.endAnswer.mock.calls).toEqual([[{ runId, status: "completed" }]]);
     expect(log.xaddRunEvent.mock.calls.map(([run, { type, threadId, runId: named }]) => [run, type, threadId, named])).toEqual([
       [runId, "RUN_STARTED", "t-1", runId], [runId, "RUN_ERROR", "t-1", runId],
     ]);
   });
 
   it("says every 15 seconds that the response is alive, and nothing runs on after its end", async () => {
-    store.appendAssistantTurn.mockReturnValue({ id: "turn-1" });
+    store.claimAnswer.mockResolvedValue({ kind: "started", runId: "r-1", turnId: "turn-1" });
+    store.renewAnswer.mockResolvedValue(true);
     log.expireRunStream.mockResolvedValue(undefined);
     log.xaddRunEvent.mockReset().mockResolvedValue("1-0");
-    answers.endAnswer.mockReset().mockResolvedValue(true);
+    store.endAnswer.mockReset().mockResolvedValue(true);
     reading.subscribeToAgUiEventsWithId.mockReset().mockImplementation(async function* () { await new Promise(() => {}); });
     let returns = (): void => {};
     const response = await ask(() => new Promise<void>((resolve) => { returns = resolve; }));
@@ -480,8 +537,9 @@ describe("an answer and its end (cinatra#7964)", () => {
     vi.spyOn(globalThis, "setTimeout").mockImplementation(((go: () => void, ms = 0) => later(go, ms / 100)) as typeof setTimeout);
     vi.spyOn(globalThis, "setInterval").mockImplementation(((go: () => void, ms = 0) => every(go, ms / 100)) as typeof setInterval);
     vi.spyOn(performance, "now").mockImplementation(() => now() * 100);
-    store.appendAssistantTurn.mockReturnValue({ id: "turn-1" });
-    answers.endAnswer.mockReset().mockResolvedValue(true);
+    store.claimAnswer.mockResolvedValue({ kind: "started", runId: "r-1", turnId: "turn-1" });
+    store.renewAnswer.mockResolvedValue(true);
+    store.endAnswer.mockReset().mockResolvedValue(true);
     log.expireRunStream.mockResolvedValue(undefined);
     // The log is asked twice for one event. The first reply comes from outside of the process
     // while it stands still, and only then can the process ask the second time.
@@ -494,6 +552,24 @@ describe("an answer and its end (cinatra#7964)", () => {
     }));
     reading.subscribeToAgUiEventsWithId.mockImplementation(async function* () {});
     await (await ask(async (send) => { send("text", { content: "Hi" }); send("done", {}); })).text();
-    expect(answers.endAnswer.mock.calls).toEqual([[{ runId: expect.any(String), status: "completed", content: expect.objectContaining({ content: "Hi" }) }]]);
+    expect(store.endAnswer.mock.calls).toEqual([[{ runId: "r-1", status: "completed", content: expect.objectContaining({ content: "Hi" }) }]]);
+  });
+
+  it.each([
+    ["another answer runs", () => store.claimAnswer.mockResolvedValue({ kind: "taken" }), 409],
+    ["the conversation is gone, or somebody else has it now", () => store.claimAnswer.mockResolvedValue({ kind: "gone" }), 404],
+    ["the page went away while it waited for its turn", (page: AbortController) => store.claimAnswer.mockImplementation(async ({ signal }: { signal: AbortSignal }) => {
+      page.abort();
+      signal.throwIfAborted();
+    }), 499],
+  ])("starts nothing when %s", async (_why, finds, status) => {
+    const [page, assistant] = [new AbortController(), vi.fn()];
+    log.xaddRunEvent.mockReset();
+    finds(page);
+    expect((await ask(assistant, page.signal)).status).toBe(status);
+    expect([assistant.mock.calls, log.xaddRunEvent.mock.calls]).toEqual([[], []]);
+    expect(store.claimAnswer).toHaveBeenLastCalledWith({
+      threadId: "t-1", checked: { ownerUserId: "u-1", teamId: null }, askedBy: "u-1", assistantUserId: null, signal: expect.any(AbortSignal),
+    });
   });
 });

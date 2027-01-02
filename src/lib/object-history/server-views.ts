@@ -146,6 +146,7 @@ export async function assertChangeSetRestoreAccess(
         visibility:
           (event.visibility as "private" | "team" | "organization" | "public") ??
           "organization",
+        projectId: event.projectId,
       },
       actor,
       mode,

@@ -61,16 +61,16 @@ export type ResourceForAccessCheck = {
    */
   coOwnerUserIds?: string[];
   /**
-   * Optional PROJECT-axis identity of the resource, consumed ONLY by the
-   * agent-run OBO scope-ceiling gate (W2/#1051). This is the resource's
-   * project refinement:
+   * Optional PROJECT-axis identity of the resource, consumed by the agent-run
+   * OBO scope-ceiling gate (W2/#1051) and by the rule for a personal result.
+   * This is the resource's project refinement:
    *   - objects: `objects.project_id` (nullable);
    *   - projects: the project row's OWN id (a project IS its project axis);
    *   - a create envelope / a resource with no project refinement: omit.
    * A project-tier ceiling denies any resource whose `projectId` does not
    * match (undefined never matches), which is the correct fail-closed
-   * confinement for a project-anchored agent. Absent for every non-ceiling
-   * call path (behaviorally inert when `actor.oboCeiling` is undefined).
+   * confinement for a project-anchored agent. An object of a project is not a
+   * personal result, so a caller that writes an object passes it.
    */
   projectId?: string | null;
 };
@@ -94,6 +94,13 @@ const RESOURCE_COOWNER_OPS: ReadonlySet<Permission> = new Set<Permission>([
   "project.manageMembers",
   "object.read",
   "object.update",
+]);
+
+/** The visibility values with which a person has opened their result to others. */
+const OPENED_TO_OTHERS: ReadonlySet<Visibility | null> = new Set<Visibility>([
+  "team",
+  "organization",
+  "public",
 ]);
 
 /**
@@ -290,6 +297,7 @@ export type ResourceDecisionActor = {
  *   1. Owner short-circuit (user-owned resources only).
  *   2. Co-owner short-circuit (read/update/manageMembers only).
  *   2b. Team-admin short-circuit (team-owned resources).
+ *   2c. A personal result is changed and deleted by its owner only.
  *   3. Kernel `can()` — cross-org guard + role-grant union.
  */
 export function decideResourceAccess(
@@ -388,6 +396,20 @@ export function decideResourceAccess(
       const role = (rawTeamRoles as Record<string, unknown>)[resource.ownerId];
       if (role === "admin" || role === "team_admin") return null;
     }
+  }
+
+  // 2c. A personal result is changed and deleted only by its owner (cinatra#7766): no role
+  //     replaces the owner, who passed step 1. Personal means owned by a person, not opened to
+  //     others and not a project's. A caller that names no person (a program of the
+  //     installation) keeps the decision of step 3. Refused as an unseen result is.
+  if (
+    actor.userId &&
+    (op === "object.update" || op === "object.delete") &&
+    resource.ownerLevel === "user" &&
+    !resource.projectId &&
+    !OPENED_TO_OTHERS.has(resource.visibility)
+  ) {
+    return new AuthzError({ statusCode: 404, reason: "hidden", message: "Not found." });
   }
 
   // 3. Kernel decision.
