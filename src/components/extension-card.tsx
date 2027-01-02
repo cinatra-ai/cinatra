@@ -82,7 +82,7 @@ export type ExtensionCardProps = {
    *     badges top-right, name BELOW the emblem. Used by the agent-run grid and
    *     every other shell-mode list.
    *   - `"listing"` — the §IV marketplace listing banner: a 46×46 SQUARE icon
-   *     tile + the name INSIDE the banner (Archivo italic-800, line-clamp 3),
+   *     tile + the name INSIDE the banner (sans 600, line-clamp 2),
    *     with the icon resolving `iconUrl` → `emblem`. The marketplace storefront
    *     opts in explicitly so no other shell caller is restyled.
    */
@@ -129,8 +129,8 @@ export function ExtensionCard({
         data-slot="extension-card"
         data-accent={accentColor}
         // `aria-label` is explicit so axe-core picks up the accessible name
-        // even when the visible name uses `font-display` italic-800, which
-        // some scrapers treat as decorative.
+        // whatever type the theme sets on the visible name; some scrapers treat
+        // a display face as decorative.
         aria-label={name}
         className={cn(
           // Reset the Button base/ghost chrome so this stays the full-bleed
@@ -235,7 +235,7 @@ function ExtensionCardChip({
           />
         ) : null}
       </div>
-      <div className="font-display text-page-title-sm font-extrabold italic leading-tight tracking-tight">
+      <div data-slot="extension-card-chip-name" className="font-sans text-page-title-sm font-semibold leading-tight tracking-tight">
         {name}
       </div>
     </div>
@@ -245,7 +245,7 @@ function ExtensionCardChip({
 /**
  * Marketplace listing-card banner (design spec 0.5.0 §I). The coloured banner
  * area (category colour, min-h 88px) lays the 46×46 SQUARE icon tile beside a
- * name + byline column — the human-readable name (Archivo italic-800, 18px,
+ * name + byline column — the human-readable name (sans 600, 18px,
  * line-clamp 2) with the `{Kind} by {Vendor}` `byline` slot directly beneath it
  * (0.5.0 moved the byline off the body/middle panel into this coloured ground,
  * recoloured to match the name). Both live INSIDE the banner, not beneath the
@@ -260,7 +260,7 @@ function ExtensionCardChip({
  * `badges` (kind + commerce) overlay the top-right corner so the icon+name row
  * stays the §IV layout; the name reserves right padding when badges are present
  * so a long (line-clamped) name never renders underneath them. The visible name
- * uses `font-display` italic-800; the shell-mode card is a plain `<div>` so the
+ * takes its type from the theme; the shell-mode card is a plain `<div>` so the
  * visible name stays in the accessibility tree (the button-mode card carries an
  * explicit `aria-label`).
  *
@@ -435,11 +435,11 @@ export function ExtensionCardListingBanner({
           className={cn(
             // Name clamps at 2 lines (0.5.0 §I: was 3) — the byline now takes
             // the third line's room beneath it.
-            "line-clamp-2 min-w-0 font-display text-listing-title font-extrabold italic",
+            "line-clamp-2 min-w-0 font-sans text-listing-title font-semibold",
             // Reserve room for the top-right badge overlay so a long, line-clamped
             // name never runs underneath the badges. Without badges, the italic
             // overhang safe-area (cinatra#2409) keeps the final right-leaning
-            // glyph clear of `line-clamp`'s overflow clip; the badge reservation
+            // glyph of the retro theme clear of `line-clamp`'s overflow clip; the badge reservation
             // is a superset of that safe-area, so exactly one of the two applies.
             badges ? "pr-20" : "italic-overhang-safe",
           )}
