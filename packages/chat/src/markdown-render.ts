@@ -59,6 +59,9 @@ function createMarkers() {
   const toLabel = (text: string) => text.replace(pattern, (_marker, i: string) => marks[Number(i)].label);
   const toWritten = (text: string) => text.replace(pattern, (_marker, i: string) => marks[Number(i)].written);
 
+  /** Whether a marker in `text` stands for a match over several lines. */
+  const overLines = (text: string) => [...text.matchAll(pattern)].some(([, i]) => /[\r\n]/.test(marks[Number(i)].written));
+
   /** Put a marker in the place of `match`. `draw` gets the match as it was written. */
   function mark(match: string, draw: (written: string) => { html: string; label?: string }): string {
     const written = toWritten(match);
@@ -67,7 +70,7 @@ function createMarkers() {
     return `%%M${name}x${marks.length - 1}%%`;
   }
 
-  return { mark, toHtml, toLabel, toWritten };
+  return { mark, toHtml, toLabel, toWritten, overLines };
 }
 
 /** `plain` is the text before any marker stands in it. */
@@ -116,42 +119,54 @@ function createMarkedInstance(plain: string, theme: ThemeName = "github-light", 
     appLinksInNewTab,
   });
 
-  // The text of each code block in `plain`, in document order. It is read only
-  // when a code block holds a marker, and once for a message.
-  let plainBlocks: string[] | undefined;
-  function readPlainBlocks(): string[] {
-    const blocks: string[] = [];
-    md.walkTokens(md.lexer(normalizeCoreMarkdown(plain)), (token) => {
-      if (token.type === "code") blocks.push(token.text);
+  /** The code blocks of a parsed text, in document order. */
+  function codeBlocks(tokens: Token[]): Token[] {
+    const blocks: Token[] = [];
+    md.walkTokens(tokens, (token) => {
+      if (token.type === "code") blocks.push(token);
     });
     return blocks;
   }
 
-  let blockIndex = 0;
-  /** The text of the next code block as it was written, without the quote or the indent around the block. */
-  function codeText(text: string): string {
-    const index = blockIndex++;
-    const written = markers.toWritten(text);
-    if (written === text) return text;
-    plainBlocks ??= readPlainBlocks();
-    const block = plainBlocks[index];
-    // Where a match reaches over a code fence, the two texts have other blocks.
+  /**
+   * Give each code block its text as it was written. Only the further lines of a
+   * match still have the quote or the indent around the block. Then the text comes
+   * from the same block of `plain`, where marked took that off. Where a match
+   * reaches over a code fence, the two texts have other blocks, and it stays.
+   */
+  function writeCodeBlocks(blocks: Token[]): void {
+    let plainBlocks: Token[] | undefined;
     const signs = (code: string) => code.replace(/[\s>]/g, "");
-    return block !== undefined && signs(block) === signs(written) ? block : written;
+    blocks.forEach((block, i) => {
+      if (block.type !== "code") return;
+      const written = markers.toWritten(block.text);
+      if (markers.overLines(block.text)) {
+        plainBlocks ??= codeBlocks(md.lexer(normalizeCoreMarkdown(plain)));
+        const same = plainBlocks.length === blocks.length ? plainBlocks[i] : undefined;
+        block.text = same?.type === "code" && signs(same.text) === signs(written) ? same.text : written;
+      } else {
+        block.text = written;
+      }
+    });
   }
 
   // Each value that a renderer writes into an attribute gets its markers back
   // as plain text BEFORE the renderer checks and escapes it. A code block also
   // keeps its source in an attribute, so it gets the text as it was written.
   md.use({
+    hooks: {
+      processAllTokens(tokens) {
+        writeCodeBlocks(codeBlocks(tokens));
+        return tokens;
+      },
+    },
     walkTokens(token: Token) {
       if (token.type === "link" || token.type === "image") {
         token.href = markers.toLabel(token.href);
         if (token.title) token.title = markers.toLabel(token.title);
         if (token.type === "image") token.text = markers.toLabel(token.text);
-      } else if (token.type === "code") {
-        token.text = codeText(token.text);
-        if (token.lang) token.lang = markers.toWritten(token.lang);
+      } else if (token.type === "code" && token.lang) {
+        token.lang = markers.toWritten(token.lang);
       }
     },
   });

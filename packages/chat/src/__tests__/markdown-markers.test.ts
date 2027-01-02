@@ -160,6 +160,21 @@ describe("a prepared part over several lines", () => {
     expect(code(text)[0]?.kept.replaceAll("$$", "@@")).toBe(code(text.replaceAll("$$", "@@"))[0]?.kept);
   });
 
+  it("gives a block with a match on one line its own text beside a block that differs in the indent only", () => {
+    const text = "> ```\n> GET\n> /campaigns/1\n> ```\n\n```yaml\na:\nb: $x_1$\n```\n\n```yaml\na:\n  b: $x_1$\n```";
+    // One block more in front and one less behind: the number of blocks is the same, their places are not.
+    const joined = "\n\n```sh\necho $$\n```\n\n```sh\nkill $$\n```";
+    for (const message of [text, text + joined]) {
+      expect(code(message).slice(2, 4).map(({ kept }) => kept)).toEqual(["a:\nb: $x_1$", "a:\n  b: $x_1$"]);
+    }
+  });
+
+  it("gives a block with a match over lines its own text where the written text has another number of blocks", () => {
+    const quoted = (line: string) => `> \`\`\`sh\n> echo $$\n> ${line}\n> \`\`\``;
+    const text = `> \`\`\`\n> GET\n> /campaigns/1\n> \`\`\`\n\n${quoted("kill $$")}\n\n${quoted("  kill $$")}`;
+    expect(code(text).slice(-2).map(({ kept }) => kept)).toEqual(["echo $$\n> kill $$", "echo $$\n>   kill $$"]);
+  });
+
   // red-first-pin: a prepared part over several lines keeps the text behind a code block whose match reaches over the fence
   it("keeps the text behind a code block whose match reaches over the fence", () => {
     const box = draw("```sh\necho $$\n```\n\nThen:\n\n$$\nx\n$$\n\nThe end.");
