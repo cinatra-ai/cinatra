@@ -59,6 +59,7 @@ const workspaceSkill = "@test/notes-skill:workspace";
 // An agent with a skill of its own, which a read without a person finds.
 const requiredAgent = "@test/required-agent-7455";
 const ownSkill = "@test/notes-skill:own";
+const requiredTemplateId = `required-template-${suffix}`;
 const revision = (skillId: string) => `${skillId}@7`;
 // A skill of a package in the installed store, which a direct assignment can name.
 const storedPackage = "@test/stored-skill-7455";
@@ -288,6 +289,10 @@ describe.skipIf(!HAS_DB)("Which skills reach the model step", () => {
       VALUES ($1, $2, $3, 'member', now())`, [`member-${suffix}`, orgId, userId]);
     await store.createAgentTemplate({
       id: templateId, orgId, name: "Notes", sourceNl: "Write notes", packageName: agentId,
+      status: "active", compiledPlan: [], inputSchema: {}, approvalPolicy: { steps: [] },
+    });
+    await store.createAgentTemplate({
+      id: requiredTemplateId, orgId, name: "Required notes", sourceNl: "Write notes", packageName: requiredAgent,
       status: "active", compiledPlan: [], inputSchema: {}, approvalPolicy: { steps: [] },
     });
     for (const id of [...projectSkills, workspaceSkill]) {
@@ -532,6 +537,34 @@ describe.skipIf(!HAS_DB)("Which skills reach the model step", () => {
     }
   });
 
+  it("A repeated schedule's run does not take over what the worker applied by itself -7455", async () => {
+    const policy = await import("../../../packages/agents/src/lifecycle-policy-store");
+    const scorer = await import("@cinatra-ai/skills/recommendation-server");
+    const score = vi.spyOn(scorer, "recommendSkillsForAgentTask");
+    try {
+      score.mockImplementation(scoreWithin());
+      await policy.upsertLifecyclePolicyRule({ ...recommendationRule, bound: "required" });
+      // Nobody is asked: the worker applies the required recommendation.
+      const source = await newRun(requiredTemplateId);
+      expect(await recordedByTheWorker(source)).toEqual([ownSkill]);
+      const applied = [{ skillId: ownSkill, selectionSource: "recommended_auto_applied" }];
+      expect(choices.readRunSelectedSkillRevisions(source)).toMatchObject(applied);
+      // The run waits again, and then gets its repeated schedule.
+      await admin.query(
+        `UPDATE "${schema}".agent_runs SET status = 'pending_input', error = NULL WHERE id = $1`, [source]);
+      for (const copy of await scheduledCopies(source)) {
+        expect(choices.readRunSkillChoice(copy)).toEqual({ kind: "unanswered" });
+        score.mockClear();
+        expect(await recordedByTheWorker(copy)).toEqual([ownSkill]);
+        expect(score).toHaveBeenCalled();
+        expect(choices.readRunSelectedSkillRevisions(copy)).toMatchObject(applied);
+      }
+    } finally {
+      score.mockRestore();
+      await policy.deleteLifecyclePolicyRule(recommendationRule);
+    }
+  });
+
   it("A required recommendation of a workspace skill reaches the step beside five project skills -7455", async () => {
     const policy = await import("../../../packages/agents/src/lifecycle-policy-store");
     const scorer = await import("@cinatra-ai/skills/recommendation-server");
@@ -600,11 +633,6 @@ describe.skipIf(!HAS_DB)("Which skills reach the model step", () => {
     const policy = await import("../../../packages/agents/src/lifecycle-policy-store");
     const scorer = await import("@cinatra-ai/skills/recommendation-server");
     const { resolveSkillIdsForRecordedChoice } = await import("@/lib/agent-run-actor-resolve");
-    const template = randomUUID();
-    await store.createAgentTemplate({
-      id: template, orgId, name: "Required notes", sourceNl: "Write notes", packageName: requiredAgent,
-      status: "active", compiledPlan: [], inputSchema: {}, approvalPolicy: { steps: [] },
-    });
     const root = await mkdtemp(join(tmpdir(), "agents-7455-"));
     const definition = join(root, ".agent-mount", "cinatra-ai", "broken-agent", "cinatra");
     await mkdir(definition, { recursive: true });
@@ -615,7 +643,7 @@ describe.skipIf(!HAS_DB)("Which skills reach the model step", () => {
     try {
       score.mockImplementation(scoreWithin());
       await policy.upsertLifecyclePolicyRule({ ...recommendationRule, bound: "required" });
-      const runId = await newRun(template);
+      const runId = await newRun(requiredTemplateId);
       const { run } = await runAgent(runId);
       await expect(resolveSkillIdsForRecordedChoice(run, requiredAgent)).rejects.toThrow("could not be read");
 

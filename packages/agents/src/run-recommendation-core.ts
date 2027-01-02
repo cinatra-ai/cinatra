@@ -1065,6 +1065,7 @@ export type RunSkillSelectionWriteResult = {
   /**
    * The reader-facing sentence for a refusal that describes the CALLER'S OWN
    * next step (cinatra#2906: the offer the card made can no longer be honoured).
+   * Absent for a denial at the execute tier, which keeps the generic refusal.
    * An owner check that fails on skip returns the generic refusal.
    *
    * It can ride a SUCCESSFUL result (cinatra#2815 S3 part 4): a keep the run's

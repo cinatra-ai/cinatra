@@ -132,6 +132,9 @@ export function readRunSelectedSkillRevisions(runId: string): RunSelectedSkillRe
 /**
  * Copy the selections and skip marker in the transaction that creates the run.
  * One statement reads both from the same snapshot.
+ *
+ * What the worker applied by itself is nobody's answer and stays behind. The
+ * new run is then unanswered and gets its own required recommendation.
  */
 export async function copyRunSkillChoice(
   tx: OrgWriteTx,
@@ -144,7 +147,9 @@ export async function copyRunSkillChoice(
       INSERT INTO ${schema}.run_selected_skill_revisions
         (id, run_id, skill_id, skill_revision_id, selection_source)
       SELECT gen_random_uuid()::text, ${newRunId}, skill_id, skill_revision_id, selection_source
-      FROM ${schema}.run_selected_skill_revisions WHERE run_id = ${sourceRunId}
+      FROM ${schema}.run_selected_skill_revisions
+      WHERE run_id = ${sourceRunId}
+        AND selection_source <> ${SELECTION_SOURCES.recommendedAutoApplied}
     )
     INSERT INTO ${schema}.run_recommendation_skips (run_id, skipped_by, candidate_count)
     SELECT ${newRunId}, skipped_by, candidate_count
