@@ -288,7 +288,7 @@ describe.skipIf(!hasDb)("one press of Update", () => {
     ]);
   });
 
-  it("installs beside a bundled row that is too old for the new version, and asks no archived row", async () => {
+  it("installs beside a bundled row that is too old for the new version, asks no archived row, and updates its own row the next time", async () => {
     const name = "@x9267/with-bundled";
     const extra = `${name}-extra`;
     await installed(name, WORKSPACE);
@@ -298,7 +298,12 @@ describe.skipIf(!hasDb)("one press of Update", () => {
     const before = await rows(extra);
     await publish(name, "0.5.0", [extra], "artifact", "0.5.0");
     expect(await press(name, "settings")).toBeUndefined();
-    expect(await rows(extra)).toEqual([...before, expect.objectContaining({ org: null, level: "workspace", version: "0.5.0" })]);
+    const [added, ...more] = (await rows(extra)).slice(before.length);
+    expect([added, more]).toEqual([expect.objectContaining({ org: null, level: "workspace", version: "0.5.0" }), []]);
+    await publish(extra, "0.6.0");
+    await publish(name, "0.6.0", [extra], "artifact", "0.6.0");
+    expect(await press(name, "settings", "0.6.0")).toBeUndefined();
+    expect(await rows(extra)).toEqual([...before, { ...added, version: "0.6.0" }]);
   });
 
   it("refuses a version that another extension of the workspace cannot work with", async () => {

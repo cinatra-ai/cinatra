@@ -454,6 +454,35 @@ describe("planDependencyInstall — INSTALLED_VERSION_CONFLICT carries dedupe ev
     ).rejects.toMatchObject({ code: "MEMBER_UNRESOLVABLE" });
   });
 
+  // The workspace's installed row wins over the version of the image, as in `applyInstallRowPrecedence`.
+  const own = { ownerLevel: "workspace", ownerId: null, organizationId: null };
+  const beside = { ownerLevel: "platform", ownerId: null, organizationId: null };
+  it.each([
+    { image: "0.2.1", installed: ["0.2.2"], end: { action: "update", updateAt: own } },
+    { image: "0.3.0", installed: ["0.2.2"], end: { action: "update", updateAt: own } },
+    { image: "0.4.0", installed: ["0.2.2"], end: { action: "update", updateAt: own } },
+    { image: "0.2.1", installed: ["0.3.0"], end: "is there" },
+    { image: "0.2.1", installed: ["0.2.2", "0.2.3"], end: "MEMBER_UNRESOLVABLE" },
+    { image: "0.2.1", installed: [], end: { action: "update", updateAt: beside } },
+    { image: "0.3.0", installed: [], end: "is there" },
+  ])("#9267: 0.3.0 is needed, the image has $image, installed are $installed", async ({ image, installed, end }) => {
+    const deps = makeDeps(
+      {
+        [ROOT]: { version: "1.0.0", dependencies: [edge(D, { versionConstraint: { kind: "semver-range", range: "^0.3.0" } })] },
+        [D]: { version: "0.3.0" },
+      },
+      [
+        { ...row(D, image), id: "image", version: image, ...beside, source: { type: "bundled", packageName: D, version: image } },
+        ...installed.map((version) => ({ ...row(D, version), id: version, ...own })),
+      ] as unknown as InstalledExtension[],
+    );
+    const result = await planDependencyInstall({ root: { packageName: ROOT, version: "1.0.0" }, orgId: null, closure: null }, deps)
+      .then(({ ordered }) => ordered.find((m) => m.packageName === D)!)
+      .then(({ alreadyInstalled, action, updateAt }) => (alreadyInstalled ? "is there" : { action, updateAt }))
+      .catch((error: DependencyPlanError) => error.code);
+    expect(result).toEqual(end);
+  });
+
   it("org-scoped install conflicting with a PLATFORM row evaluates dependents at the PLATFORM scope (scope-fallback regression)", async () => {
     // The install runs at org "org-1", but D is installed only at the PLATFORM
     // scope (organizationId null). A PLATFORM dependent pins ~0.2.0. The

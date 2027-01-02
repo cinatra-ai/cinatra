@@ -47,6 +47,10 @@ import {
   DependencyClosureError,
   installedVersionOfRow,
 } from "@cinatra-ai/extensions/dependency-closure";
+import {
+  applyInstallRowPrecedence,
+  isStaticBundleAnchorSource,
+} from "@cinatra-ai/extensions/static-bundle-anchor";
 
 /** One exact-pinned closure member ({name, version}) — structurally identical
  *  to the marketplace authorize closure entries (the vendored
@@ -474,6 +478,17 @@ function resolveScopeRows(
 function defaultLiveRow(scopeRows: InstalledExtension[]): InstalledExtension | null {
   const defaults = scopeRows.filter((r) => r.isDefault !== false);
   return defaults.length === 1 ? defaults[0]! : null;
+}
+
+/**
+ * The rows of a scope without a bundled row that an installed one overrides. `applyInstallRowPrecedence`
+ * has the rule: one installed default row wins over the version of the image. So the planner means the
+ * same row as the extension's own resolver, also when it is asked again with a newer version
+ * (cinatra#9267). Copies beside the default stay, and two installed default rows stay ambiguous.
+ */
+function withoutOverriddenBundledRow(scopeRows: InstalledExtension[]): InstalledExtension[] {
+  const isBundled = (r: InstalledExtension) => isStaticBundleAnchorSource(r.source);
+  return applyInstallRowPrecedence(scopeRows).some(isBundled) ? scopeRows : scopeRows.filter((r) => !isBundled(r));
 }
 
 /** The row's REGISTRY version: the canonical `version` column (S1) when it is a
@@ -985,11 +1000,12 @@ export async function planDependencyInstall(
       // re-scopes its own checks to the SUB-CHAIN rooted there. For the
       // extension default `[organization, platform]` this equals the pre-#1039
       // `findLiveRowsInScope(installedRows, packageName, orgId)`.
-      const { rows: scopeRows, index: scopeIndex } = resolveScopeRows(
+      const { rows: liveScopeRows, index: scopeIndex } = resolveScopeRows(
         installedRows,
         packageName,
         memberScopeChain,
       );
+      const scopeRows = withoutOverriddenBundledRow(liveScopeRows);
       const atPin = scopeRows.find((r) => registryVersionOfRow(r) === pin);
       const row = atPin ?? (scopeRows.length > 0 ? defaultLiveRow(scopeRows) : null);
       if (scopeRows.length > 0 && row === null) {
