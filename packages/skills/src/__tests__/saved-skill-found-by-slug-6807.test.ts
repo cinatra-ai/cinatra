@@ -6,7 +6,7 @@
  * agent list and the package resolver are real. The database, the model and the
  * run are doubled.
  */
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { writeFile } from "fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -180,6 +180,13 @@ const listOnDiskOnly = () => {
   db.installedReadable = false;
 };
 
+/** A mount with a folder that is no vendor's and cannot be read: its definition file is a link to itself. */
+const holdAnUnreadableFolder = () => {
+  db.agentsOnDisk = mkdtempSync(path.join(tmpdir(), "s6807-mount-"));
+  mkdirSync(path.join(db.agentsOnDisk, "lost+found"));
+  symlinkSync("cinatra", path.join(db.agentsOnDisk, "lost+found", "cinatra"));
+};
+
 describe("the skill saved from a person's review answers", () => {
   beforeEach(async () => {
     await runSkillAutosaveOnRunCompletion("run-1");
@@ -187,6 +194,10 @@ describe("the skill saved from a person's review answers", () => {
   it("is stored under the full package name and found by the slug a step sends", async () => {
     expect(saved()).toMatchObject({ agentId: FULL, content: expect.stringContaining("Write short sentences.") });
     expect(await found(FULL)).toBe(saved().id);
+    expect(await found(SLUG)).toBe(saved().id);
+  });
+  it("is found by the slug beside an unreadable folder of the agent mount", async () => {
+    holdAnUnreadableFolder();
     expect(await found(SLUG)).toBe(saved().id);
   });
   it("is found for its owner only, and for its agent only", async () => {
@@ -280,6 +291,12 @@ describe("the skill the person made on the skills page", () => {
     expect(personal()).toEqual([expect.objectContaining(updated(made.id))]);
     expect(vi.mocked(runResolvedDeterministicLlmTask).mock.calls[0]![0].user).toContain("Mine.");
     expect(await found(SLUG)).toBe(made.id);
+  });
+  it("is updated by the autosave beside an unreadable folder of the agent mount", async () => {
+    const made = await saveOnThePage(SLUG);
+    holdAnUnreadableFolder();
+    await autosave();
+    expect(personal()).toEqual([expect.objectContaining(updated(made.id))]);
   });
   it("is the one updated where an earlier run had already saved a second one", async () => {
     await autosave();

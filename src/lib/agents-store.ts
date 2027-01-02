@@ -444,14 +444,14 @@ const PROVIDER_DEFAULT_VENDOR_SEGMENT = "cinatra-ai";
  * The first-party default is always retained. Mirrors
  * `safeVendorSegmentsForRead()` in agent-source-paths.ts.
  */
-function safeProviderVendorSegments(options: { throwOnError?: boolean } = {}): string[] {
+function safeProviderVendorSegments(options: { failOnUnreadable?: boolean } = {}): string[] {
   const out: string[] = [];
   let instanceSegment = PROVIDER_DEFAULT_VENDOR_SEGMENT;
   try {
     const identity = readInstanceIdentity();
     if (identity?.instanceNamespace) instanceSegment = identity.instanceNamespace;
   } catch (err) {
-    if (options.throwOnError) throw err;
+    if (options.failOnUnreadable) throw err;
     // A read failure must not crash the picker — fall back to first-party only.
     console.warn("[agents-store] readInstanceIdentity failed:", err);
   }
@@ -474,9 +474,13 @@ function safeProviderVendorSegments(options: { throwOnError?: boolean } = {}): s
  *   - Per-agent parse / read errors are swallowed; the agent is skipped.
  *   - Root-directory enumeration errors propagate iff `throwOnError: true`,
  *     so the matcher caller can fail closed (mirrors `readInstalledAgentTemplates`).
+ *   - `failOnUnreadable`, set with `throwOnError` by the check of a recorded
+ *     choice: an identity or a path of a vendor folder that cannot be read fails
+ *     too, and only a missing path counts as missing. The flat layout is never
+ *     read, so it stays as it is.
  */
 export function readProviderDeclaredAgents(
-  options: { throwOnError?: boolean } = {},
+  options: { throwOnError?: boolean; failOnUnreadable?: boolean } = {},
 ): PersistedAgent[] {
   let installRoot: string;
   try {
@@ -487,9 +491,8 @@ export function readProviderDeclaredAgents(
     return [];
   }
 
-  // Under `throwOnError` only a missing path counts as missing.
   const isThere = (target: string): boolean => {
-    if (!options.throwOnError) return existsSync(target);
+    if (!options.failOnUnreadable) return existsSync(target);
     try {
       statSync(target);
       return true;
@@ -551,7 +554,8 @@ export function readProviderDeclaredAgents(
   for (const entry of topEntries) {
     if (!entry.isDirectory()) continue;
     const dir = path.join(installRoot, entry.name);
-    looked.push({ dir, flat: true, present: present(dir) });
+    // Only named in a warning, never read: it can hide no installed agent.
+    looked.push({ dir, flat: true, present: DEFINITION_PLACES.filter((place) => existsSync(path.join(dir, place))) });
   }
   for (const source of classifyAgentSourceDirs(looked, { root: installRoot, vendors: vendorSegments })) {
     if (source.state === "read") {
@@ -665,7 +669,7 @@ export function readProviderDeclaredAgents(
 }
 
 export async function readAgentsForSkillMatching(
-  options: { throwOnError?: boolean } = {},
+  options: { throwOnError?: boolean; failOnUnreadable?: boolean } = {},
 ): Promise<PersistedAgent[]> {
   // The matcher write path must NOT silently overwrite
   // cinatra.skill_matches projection with [] on a transient
@@ -1048,7 +1052,8 @@ export async function getAssignedSkillIdsForAgent(
   let systemGlobalIds: string[] = [];
   let installed: PersistedAgent[] | undefined;
   if (actor) {
-    installed = await readAgentsForSkillMatching({ throwOnError: true }).catch((err) => {
+    const strict = { throwOnError: true, failOnUnreadable: options.failOnReadError };
+    installed = await readAgentsForSkillMatching(strict).catch((err) => {
       onUnread("the installed agents", err);
       // Without the installed agents no second name is known.
       console.warn("[agents-store] installed agents unreadable; assignments read under one name", { agent: agentId }, err);
@@ -1139,7 +1144,8 @@ export async function getAssignedSkillIdsForAgent(
       (options.snapshot || options.failOnReadError
         ? readSkillsCatalogSnapshot()
         : readSkillsCatalog()) as Promise<typeof catalog>,
-      installed ?? readAgentsForSkillMatching({ throwOnError: options.failOnReadError }),
+      installed ??
+        readAgentsForSkillMatching({ throwOnError: options.failOnReadError, failOnUnreadable: options.failOnReadError }),
     ]);
   } catch (err) {
     onUnread("the skill catalog or the installed agents", err);

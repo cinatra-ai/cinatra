@@ -25,7 +25,10 @@
  * mock returning rows for every owner_type, so what the chain admits is what is
  * asserted.
  */
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 
@@ -109,6 +112,7 @@ vi.mock("@cinatra-ai/skills", async () => {
 });
 
 import { getAssignedSkillIdsForAgent } from "../agents-store";
+import { resolveAgentRuntimeMountDir } from "@cinatra-ai/agents/agent-runtime-mount";
 import { readInstalledAgentTemplates } from "@cinatra-ai/agents/store";
 import {
   readCustomSkillAssignmentsForAgent,
@@ -239,6 +243,47 @@ describe("personal assignments under either agent name", () => {
     seedAssignments([personal(full, "own"), personal(short, "unknown")]);
     expect(await getAssignedSkillIdsForAgent(full, WIDE_ACTOR, scope)).toEqual(["own"]);
     expect(readCustomSkillAssignmentsForAgent).toHaveBeenCalledOnce();
+  });
+});
+
+describe("an unreadable folder in the agent mount", () => {
+  const full = "@example/quill";
+  const short = "quill";
+  const scope = { snapshot: snapshot({ originatingHumanUserId: "user-1" }) };
+  let mount = "";
+
+  // A link to itself cannot be read, and it is not missing.
+  function holdUnreadable(folder: string, link: string) {
+    mkdirSync(path.join(mount, folder), { recursive: true });
+    symlinkSync(link, path.join(mount, folder, link));
+  }
+
+  beforeEach(() => {
+    mount = mkdtempSync(path.join(tmpdir(), "mount-"));
+    vi.mocked(resolveAgentRuntimeMountDir).mockReturnValue(mount);
+    vi.mocked(readInstalledAgentTemplates).mockResolvedValueOnce([{ packageName: full }] as never);
+    seedAssignments([{ ...assignment("own", "user", "user-1"), agentId: full }]);
+  });
+  afterEach(() => {
+    vi.mocked(resolveAgentRuntimeMountDir).mockReturnValue("/nonexistent-install-dir");
+    rmSync(mount, { recursive: true, force: true });
+  });
+
+  it.each([
+    ["a run nobody answered", {}],
+    ["a run with a recorded choice", { failOnReadError: true }],
+  ])("keeps both agent names beside a folder that is no vendor's: %s", async (_run, options) => {
+    holdUnreadable("lost+found", "cinatra");
+    expect(await getAssignedSkillIdsForAgent(short, WIDE_ACTOR, scope, options)).toEqual(["own"]);
+  });
+
+  it("stops a recorded choice on a vendor folder that cannot be read, and no other run", async () => {
+    symlinkSync("cinatra-ai", path.join(mount, "cinatra-ai"));
+    const outcome = await getAssignedSkillIdsForAgent(short, WIDE_ACTOR, scope, { failOnReadError: true })
+      .catch((err: Error) => err.message);
+    expect(outcome).toContain("the installed agents could not be read");
+    vi.mocked(readInstalledAgentTemplates).mockResolvedValueOnce([{ packageName: full }] as never);
+    expect(await getAssignedSkillIdsForAgent(short, WIDE_ACTOR, scope)).toEqual(["own"]);
   });
 });
 

@@ -3,7 +3,7 @@
 // Only dispatch, the queue and its Redis flag are doubled in the delivery path.
 // The worker job is the real one.
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rename, rm, symlink, writeFile, chmod } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "pg";
@@ -758,6 +758,38 @@ describe.skipIf(!HAS_DB)("Which skills reach the model step", () => {
         };
       }],
     ];
+
+    // Root lists a folder whatever its mode says.
+    it.skipIf(process.getuid?.() === 0)("A folder of the agent mount that no vendor can have stops no step -7455", async () => {
+      const folder = join(root, ".agent-mount", "lost+found");
+      await mkdir(folder, { recursive: true });
+      await chmod(folder, 0o000);
+      try {
+        const runId = await newRun(storedTemplate);
+        expect(choices.replaceRunSelectedSkillRevisionsBeforeStart({
+          runId, scopeSkillIds: [storedSkill],
+          selections: [{
+            skillId: storedSkill, skillRevisionId: revision(storedSkill), selectionSource: "recommended_confirmed",
+          }],
+        })).toBe(true);
+        expect(injectedCatalogSkillIds(await step(runId))).toEqual([storedSkill]);
+      } finally {
+        await chmod(folder, 0o700);
+        await rm(join(root, ".agent-mount"), { recursive: true, force: true });
+      }
+    });
+
+    it("A later start that reads less keeps what a run nobody answered recorded -7455", async () => {
+      const runId = await newRun(storedTemplate);
+      expect(await recordedByTheWorker(runId)).toEqual([storedSkill]);
+      // The read of a run nobody answered goes on without an unreadable source.
+      await admin.query(`ALTER TABLE "${schema}".agent_assigned_skills RENAME TO unavailable`);
+      try {
+        expect(await recordedByTheWorker(runId)).toEqual([storedSkill]);
+      } finally {
+        await admin.query(`ALTER TABLE "${schema}".unavailable RENAME TO agent_assigned_skills`);
+      }
+    });
 
     it.each(sources)("An unreadable %s stops the step and keeps the choice -7455", async (_source, breakIt) => {
       const runId = await newRun(storedTemplate);

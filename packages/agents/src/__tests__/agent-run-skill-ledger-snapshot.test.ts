@@ -273,6 +273,7 @@ describe("agent-run skill-usage ledger snapshot (#848)", () => {
     expect(skillLedgerMock.snapshotSkillsAtRunStart).toHaveBeenCalledWith({
       runId: "run-ledger-1",
       skills: [{ skillId: "leaf", skillKind: "installed" }],
+      replacesPlan: true,
     });
   });
 
@@ -284,6 +285,7 @@ describe("agent-run skill-usage ledger snapshot (#848)", () => {
     expect(skillLedgerMock.snapshotSkillsAtRunStart).toHaveBeenCalledWith({
       runId: "run-ledger-1",
       skills: [{ skillId: "leaf", skillKind: "installed" }],
+      replacesPlan: true,
     });
   });
 
@@ -291,7 +293,7 @@ describe("agent-run skill-usage ledger snapshot (#848)", () => {
     skillLedgerMock.readRunSkillChoice.mockReturnValue({ kind: "none" });
     expectReadForAChoice(await startWithSkills());
     expect(skillLedgerMock.snapshotSkillsAtRunStart).toHaveBeenCalledWith({
-      runId: "run-ledger-1", skills: [],
+      runId: "run-ledger-1", skills: [], replacesPlan: true,
     });
   });
 
@@ -358,7 +360,7 @@ describe("agent-run skill-usage ledger snapshot (#848)", () => {
     await startWithUnreadAssignments();
     expect(
       skillLedgerMock.snapshotSkillsAtRunStart.mock.calls, "a skip does not clear the record",
-    ).toEqual([[{ runId: "run-ledger-1", skills: [] }]]);
+    ).toEqual([[{ runId: "run-ledger-1", skills: [], replacesPlan: true }]]);
   });
 
   it("skips the snapshot for templates without a packageName (legacy / DB-only)", async () => {

@@ -10,8 +10,9 @@
  *     invocation_count=0 and delivery_mode/invocation_attributable left NULL
  *     (mode is not yet known at the sessionless run-start seam — it resolves at
  *     the per-step llm-bridge boundary). Idempotent on (run_id, skill_id).
- *     Drops rows an earlier start planned and this one does not, unless the
- *     model already received the skill or a step recorded why it did not.
+ *     With `replacesPlan` it drops rows an earlier start planned and this one
+ *     does not, unless the model already received the skill or a step recorded
+ *     why it did not.
  *     Called once per dispatch by the agent-execution worker
  *     (packages/agents/src/execution.ts).
  *   - Exposure at the delivery boundary: recordSkillExposure() upserts one row
@@ -62,14 +63,16 @@ export type AgentRunSkillUsed = {
 export function snapshotSkillsAtRunStart(input: {
   runId: string;
   skills: Array<{ skillId: string; skillKind: SkillKind }>;
+  /** The list is the run's whole plan, so a row planned earlier and not in it goes. */
+  replacesPlan?: boolean;
 }): void {
   const connectionString = getPostgresConnectionString();
   const schema = postgresSchema;
   const table = `"${schema.replaceAll('"', '""')}"."agent_run_skills_used"`;
-  // The choice can change while the run waits for input, so the plan of an
-  // earlier start is replaced. What a step recorded stays.
-  const queries: { text: string; values: unknown[] }[] = [
-    {
+  const queries: { text: string; values: unknown[] }[] = [];
+  // What a step recorded stays.
+  if (input.replacesPlan) {
+    queries.push({
       text: `DELETE FROM ${table}
              WHERE run_id = $1
                AND skill_id <> ALL($2::text[])
@@ -77,8 +80,8 @@ export function snapshotSkillsAtRunStart(input: {
                AND injection_drop_reason IS NULL
                AND invocation_count = 0`,
       values: [input.runId, input.skills.map((s) => s.skillId)],
-    },
-  ];
+    });
+  }
   // Build a single multi-row insert with ON CONFLICT DO NOTHING so re-running
   // the snapshot is idempotent (e.g. on resume after pending_input).
   const valuesSql: string[] = [];
@@ -97,6 +100,7 @@ export function snapshotSkillsAtRunStart(input: {
       values: params,
     });
   }
+  if (queries.length === 0) return;
   runPostgresQueriesSync({ connectionString, queries, transaction: true });
 }
 

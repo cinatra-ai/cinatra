@@ -4764,9 +4764,8 @@ async function runAgentBuilderExecutionJobInner(
   //
   // This is the single per-run seam: every producer (LangGraph/MCP `agent_run`,
   // WayFlow/A2A) enqueues AGENT_BUILDER_EXECUTION, which this worker consumes
-  // exactly once per dispatch. The write replaces the plan of an earlier start, so
-  // re-entry on resume is safe, and best-effort — a ledger write must never
-  // fail a run.
+  // exactly once per dispatch. The write is idempotent, so re-entry on resume is
+  // safe, and best-effort — a ledger write must never fail a run.
   // ---------------------------------------------------------------------------
   // Point R — headless skill RECOMMENDATION (cinatra#2041, epic #2037 S3).
   //
@@ -4843,6 +4842,10 @@ async function runAgentBuilderExecutionJobInner(
             skillId,
             skillKind: "installed" as const,
           })),
+          // A choice can change while the run waits for input, so a recorded one
+          // replaces the plan of an earlier start. Without one the list is the
+          // tolerant read, which may be short: it only adds.
+          ...(choice.kind === "unanswered" ? {} : { replacesPlan: true }),
         });
       }
     } catch (err) {

@@ -210,13 +210,16 @@ describe("readProviderDeclaredAgents + readAgentsForSkillMatching union", () => 
     readInstanceIdentityMock.mockImplementation(() => {
       throw new Error("identity unreadable");
     });
-    expect(() => readProviderDeclaredAgents({ throwOnError: true })).toThrow("identity unreadable");
+    const strict = { throwOnError: true, failOnUnreadable: true };
+    expect(() => readProviderDeclaredAgents(strict)).toThrow("identity unreadable");
+    expect(readProviderDeclaredAgents({ throwOnError: true })).toEqual([]);
     expect(readProviderDeclaredAgents()).toEqual([]);
 
     readInstanceIdentityMock.mockReturnValue(null);
     // A link to itself cannot be read, and it is not missing.
     symlinkSync("cinatra-ai", path.join(tmpRoot, "cinatra-ai"));
-    expect(() => readProviderDeclaredAgents({ throwOnError: true })).toThrow("ELOOP");
+    expect(() => readProviderDeclaredAgents(strict)).toThrow("ELOOP");
+    expect(readProviderDeclaredAgents({ throwOnError: true })).toEqual([]);
     expect(readProviderDeclaredAgents()).toEqual([]);
   });
 
