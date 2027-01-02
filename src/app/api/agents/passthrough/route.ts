@@ -504,7 +504,18 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
     // The handler reads `actor.orgId` and falls back to null when absent,
     // which fails the upsertObjectAndEnqueue cross-tenant guard
     // (`orgId scope required for non-admin actor`).
+    // A run reads the rows of the team and of the project that its place names.
+    // Another team or project of the person is not on this actor.
+    const inPlace = (tier: string, id: string) =>
+      oboCeiling.some((part) => part.tier === tier && part.id === id);
+    const projectGrants = (actorContext.projectGrants ?? []).filter((grant) => inPlace("project", grant.projectId));
+    const standingInPlace = {
+      teamIds: (actorContext.teamIds ?? []).filter((id) => inPlace("team", id)),
+      projectGrants,
+      projectIds: projectGrants.map((grant) => grant.projectId),
+    };
     actor = {
+      ...standingInPlace,
       actorType: actorContext.principalType === "HumanUser" ? "human" : "system",
       userId:
         actorContext.principalType === "HumanUser" ? actorContext.principalId : undefined,
@@ -972,7 +983,8 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
           dependentInstallId: run.dependentInstallId ?? null,
           verifiedStepId: verifiedStepId ?? null,
         },
-        actor: alsActorContext,
+        // cinatra#7659: these reads keep to the place of the run, as its object calls do.
+        actor: { ...alsActorContext, oboCeiling },
         // cinatra#5668, cinatra#5694: objects_save_many and a tool module's
         // objects.save write under the actor objects_save gets; cinatra#6285:
         // objects_read by identity reads under it through objects_get.
