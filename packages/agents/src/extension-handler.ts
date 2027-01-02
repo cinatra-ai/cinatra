@@ -190,7 +190,7 @@ async function restoreRegisteredSkills(
  * PluginDependencyCycleError from installAgentPackageWithDependencies
  * propagates without any rollback — no template was created.
  */
-async function installAndRegisterSkills(ref: PackageRef, actor: Actor, status?: "draft" | "published" | "active", rowOwnership?: InstallRowOwnership | null): Promise<{ rootTemplateId: string; installedTemplateIds: string[]; wayflowReload?: import("./wayflow-reload-client").ReloadResult }> {
+async function installAndRegisterSkills(ref: PackageRef, actor: Actor, status?: "draft" | "published" | "active", rowOwnership?: InstallRowOwnership | null, updateAt?: { organizationId: string | null }): Promise<{ rootTemplateId: string; installedTemplateIds: string[]; wayflowReload?: import("./wayflow-reload-client").ReloadResult }> {
   // cinatra#793: the store-payload anchor scope — the SAME org the dispatcher
   // ensured the canonical row at (null = platform scope).
   //
@@ -198,7 +198,12 @@ async function installAndRegisterSkills(ref: PackageRef, actor: Actor, status?: 
   // (the scope the operator chose on the install screen), the native agent row
   // is anchored at THAT tuple, not at a second one derived from the actor. With
   // no planned anchor the values are byte-identical to the previous derivation.
-  const derivedOwnership = resolveNativeInstallOwnership(actor.orgId ?? null, rowOwnership ?? null);
+  //
+  // cinatra#9267: `updateAt`, the place of the row that an update works on, says only
+  // where the finalized files stand. It is no new owner: an update never moves the
+  // owner of an installed agent, whoever presses the button.
+  const filesAtOrgId = updateAt ? updateAt.organizationId : (actor.orgId ?? null);
+  const derivedOwnership = resolveNativeInstallOwnership(filesAtOrgId, rowOwnership ?? null);
   // cinatra#3534: TRANSLATE A WORKSPACE-ANCHORED INSTALL INTO THE DETERMINATE
   // ORGANIZATION ANCHOR. The two workspace install targets ("Workspace: All" and
   // "Workspace: Admins only") both map to the WORKSPACE row anchor, which the
@@ -345,7 +350,7 @@ async function installAndRegisterSkills(ref: PackageRef, actor: Actor, status?: 
             ...(nativeOwnership.ownerId ? { ownerId: nativeOwnership.ownerId } : {}),
             requireStorePayload: true,
             ...(suppliedProvenance ? { suppliedClaimContext: {
-              rootAnchor: resolveInstallRowAnchor(actor.orgId ?? null, rowOwnership ?? null),
+              rootAnchor: resolveInstallRowAnchor(filesAtOrgId, rowOwnership ?? null),
               provenance: suppliedProvenance,
             } } : {}),
             ...overInstalled,
@@ -370,6 +375,7 @@ async function installAndRegisterSkills(ref: PackageRef, actor: Actor, status?: 
           // cinatra#793: the ROOT node is dispatcher-routed → require its
           // finalized store payload; transitive deps keep the registry extract.
           anchorOrgId,
+          ...(updateAt && actor.orgId ? { installerOrgId: actor.orgId } : {}),
           ...(nativeOwnership.ownerLevel ? { ownerLevel: nativeOwnership.ownerLevel } : {}),
           ...(nativeOwnership.ownerId ? { ownerId: nativeOwnership.ownerId } : {}),
           requireStorePayloadForRoot: true,
@@ -506,11 +512,15 @@ export function createAgentExtensionHandler(): ExtensionTypeHandler {
       return result as unknown as void;
     },
 
-    async update(ref: PackageRef, actor: Actor) {
+    async update(
+      ref: PackageRef,
+      actor: Actor,
+      options?: { rowOwnership?: { organizationId: string | null } },
+    ) {
       // installAgentPackageWithDependencies performs a true upsert — existing
       // template rows are updated in-place (preserving run history and trigger
       // config). Skill registration re-upserts with new-version content.
-      const result = await installAndRegisterSkills(ref, actor);
+      const result = await installAndRegisterSkills(ref, actor, undefined, undefined, options?.rowOwnership);
       // Re-evaluate the agent against current skills.
       try {
         await enqueueInlineForAgent(ref.packageName);

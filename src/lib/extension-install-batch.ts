@@ -60,6 +60,7 @@ import type {
   DependencyInstallPlan,
   DependencyPlanDeps,
   MemberSummary,
+  PlannedMember,
   RowOwnership,
 } from "@/lib/extension-dependency-plan";
 import type {
@@ -390,6 +391,8 @@ export type InstallBatchSagaDeps = {
      * every non-root dedupe-upward member and every manual caller.
      */
     expectedInstalledVersion?: string,
+    /** cinatra#9267: the place of the row to update, where the caller named the root's. */
+    place?: RowOwnership,
   ) => Promise<void>;
   /**
    * DECLARATION-DRIVEN PROTECTION (cinatra#1927) — does this member's own
@@ -1049,15 +1052,25 @@ export async function makeDefaultInstallBatchSagaDeps(): Promise<InstallBatchSag
           : []),
       );
     },
-    updateMemberPackage: async (member, actor, expectedInstalledVersion) => {
+    updateMemberPackage: async (member, actor, expectedInstalledVersion, place) => {
       const { extensionRegistry } = await import("@cinatra-ai/extensions");
       await extensionRegistry.update(
         member.typeId,
         { registryUrl: "", packageName: member.packageName, version: member.version },
         actor,
         // #1042 slice-1: forward the CAS precondition only when the batch
-        // supplied it (root update member). `undefined` = no CAS.
-        ...(expectedInstalledVersion !== undefined ? [{ expectedInstalledVersion }] : []),
+        // supplied it (root update member). `undefined` = no CAS. No canonical row
+        // has the level "project" (see installMember).
+        ...(expectedInstalledVersion !== undefined || place
+          ? [
+              {
+                ...(expectedInstalledVersion !== undefined ? { expectedInstalledVersion } : {}),
+                ...(place && place.ownerLevel !== "project"
+                  ? { rowOwnership: { ...place, ownerLevel: place.ownerLevel } }
+                  : {}),
+              },
+            ]
+          : []),
       );
     },
     isMemberProtected: async (packageName) => {
@@ -1393,6 +1406,19 @@ export async function installExtensionWithDependencies(
           ? (m.rowOwnership.organizationId ?? null)
           : orgId;
 
+    /**
+     * cinatra#9267: the place of an update, as arguments. `input.actor` keeps the
+     * person's own organization, where the plan looks for and installs agents; the
+     * root's row can stand elsewhere. With the root for the whole workspace, the rows
+     * of its dependencies there are updated in their places too. Everywhere else the
+     * dispatcher finds a dependency's row with the actor, as before.
+     */
+    const placeOfUpdate = (m: PlannedMember): [] | [RowOwnership] => {
+      if (input.rootAction !== "update" || !input.rowOwnership) return [];
+      if (m.packageName === input.packageName) return [input.rowOwnership];
+      return input.rowOwnership.organizationId === null && m.updateAt ? [m.updateAt] : [];
+    };
+
     // 2. PLAN (+ pre-state capture + overlap guard + ledger begin) under the
     //    GLOBAL lifecycle lock. The whole batch already holds it (see the end of
     //    this function), so nothing changes between the plan and the last member.
@@ -1547,7 +1573,12 @@ export async function installExtensionWithDependencies(
           rootIsUpdate
             ? // #1042 slice-1: the depless root is always `input.packageName`, so
               // forward the CAS precondition (undefined for manual callers).
-              deps.updateMemberPackage(root, input.actor, input.expectedRootInstalledVersion)
+              deps.updateMemberPackage(
+                root,
+                input.actor,
+                input.expectedRootInstalledVersion,
+                ...placeOfUpdate(root),
+              )
             : deps.installMember(root, input.actor),
         );
       } catch (err) {
@@ -1768,6 +1799,7 @@ export async function installExtensionWithDependencies(
                   member.packageName === input.packageName
                     ? input.expectedRootInstalledVersion
                     : undefined,
+                  ...placeOfUpdate(member),
                 )
               : member.action === "install-side-by-side"
                 ? deps.installMemberSideBySide(

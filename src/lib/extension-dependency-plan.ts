@@ -47,6 +47,11 @@ import {
   DependencyClosureError,
   installedVersionOfRow,
 } from "@cinatra-ai/extensions/dependency-closure";
+import { WORKSPACE_ANCHOR_ROW_OWNERSHIP } from "@cinatra-ai/extensions/canonical-types";
+import {
+  applyInstallRowPrecedence,
+  isStaticBundleAnchorSource,
+} from "@cinatra-ai/extensions/static-bundle-anchor";
 
 /** One exact-pinned closure member ({name, version}) — structurally identical
  *  to the marketplace authorize closure entries (the vendored
@@ -192,6 +197,12 @@ export type PlannedMember = {
    */
   action: "install" | "update" | "install-side-by-side";
   /**
+   * For a DEPENDENCY with `"update"`: the place of the installed row that the plan
+   * judged (cinatra#9267). It can be another one than `rowOwnership`, for example the
+   * workspace's row of an agent.
+   */
+  updateAt?: RowOwnership;
+  /**
    * For an `"install-side-by-side"` member: the computed conflict evidence
    * (the live dependents whose edges refuse the pin + the closure engine's
    * dependent+constraint message) — carried so the surface can say WHY the
@@ -299,9 +310,10 @@ export function defaultRowOwnership(orgId: string | null): RowOwnership {
  * install would then workspace-anchor an AGENT dependency, and the epic's scope
  * is explicit that **agent installs remain organization/team/project**
  * (workspace-installable agents are out of scope). So decision 4 is REFINED,
- * for a workspace-anchored root only:
+ * for a root that reaches everyone: at the workspace, or at the platform, where
+ * an installation without an organization puts it (cinatra#9267):
  *
- *  - NON-AGENT dependencies INHERIT the root's workspace anchor — they are part
+ *  - NON-AGENT dependencies INHERIT the root's anchor — they are part
  *    of the app-wide install and must reach every organization with it.
  *  - AGENT-kind dependencies stay ORG-ANCHORED at the INSTALLER's active
  *    organization (`defaultRowOwnership(installerOrgId)`), the exact tuple they
@@ -313,8 +325,9 @@ export function defaultRowOwnership(orgId: string | null): RowOwnership {
  * agent here too — the fail-safe direction: org-anchored, never silently
  * app-wide.
  *
- * For a NON-workspace root this returns the root tuple for EVERY member, so the
- * pre-#2696 plan is byte-identical.
+ * For every other root this returns the root tuple for EVERY member, so the
+ * pre-#2696 plan is byte-identical. It is so for a platform root too when the
+ * installer has no organization.
  *
  * Pure + exported so the rule is unit-testable on its own.
  */
@@ -326,9 +339,9 @@ export function resolveMemberRowOwnership(input: {
 }): RowOwnership {
   const { root, isRoot, memberKind, installerOrgId } = input;
   if (isRoot) return root;
-  const rootIsWorkspaceAnchored =
-    root.ownerLevel === "workspace" && (root.organizationId ?? null) === null;
-  if (!rootIsWorkspaceAnchored) return root; // decision 4, unchanged
+  const rootReachesEveryone =
+    (root.ownerLevel === "workspace" || root.ownerLevel === "platform") && (root.organizationId ?? null) === null;
+  if (!rootReachesEveryone) return root; // decision 4, unchanged
   const isAgentKind = memberKind === null || memberKind === "agent";
   return isAgentKind ? defaultRowOwnership(installerOrgId) : root;
 }
@@ -355,6 +368,18 @@ export function defaultOrgPlatformChain(orgId: string | null): ResolvedScopeLeve
     },
     platform,
   ];
+}
+
+/**
+ * The place of an install beside a bundled row (cinatra#9267). The bundled row stands at the platform, so
+ * an install there would find it, count it as done and install nothing. The workspace reaches the same
+ * people. Without an organization (the automatic update) the place stays: a run that nobody started puts
+ * nothing above the rows that organizations have for themselves.
+ */
+function placeBesideBundledRow(place: RowOwnership, installerOrgId: string | null): RowOwnership {
+  return place.ownerLevel === "platform" && installerOrgId !== null
+    ? WORKSPACE_ANCHOR_ROW_OWNERSHIP
+    : place;
 }
 
 const KNOWN_KINDS = new Set(["agent", "skill", "connector", "artifact", "workflow"]);
@@ -467,6 +492,17 @@ function resolveScopeRows(
 function defaultLiveRow(scopeRows: InstalledExtension[]): InstalledExtension | null {
   const defaults = scopeRows.filter((r) => r.isDefault !== false);
   return defaults.length === 1 ? defaults[0]! : null;
+}
+
+/**
+ * The rows of a scope without a bundled row that an installed one overrides. `applyInstallRowPrecedence`
+ * has the rule: one installed default row wins over the version of the image. So the planner means the
+ * same row as the extension's own resolver, also when it is asked again with a newer version
+ * (cinatra#9267). Copies beside the default stay, and two installed default rows stay ambiguous.
+ */
+function withoutOverriddenBundledRow(scopeRows: InstalledExtension[]): InstalledExtension[] {
+  const isBundled = (r: InstalledExtension) => isStaticBundleAnchorSource(r.source);
+  return applyInstallRowPrecedence(scopeRows).some(isBundled) ? scopeRows : scopeRows.filter((r) => !isBundled(r));
 }
 
 /** The row's REGISTRY version: the canonical `version` column (S1) when it is a
@@ -881,7 +917,7 @@ export async function planDependencyInstall(
     for (const kind of kinds) {
       const owner = resolveMemberRowOwnership({ root: rowOwnership, isRoot: false, memberKind: kind, installerOrgId: orgId });
       const { rows } = resolveScopeRows(installedRows, packageName, await scopeChainFor(owner));
-      const versions = rows
+      const versions = withoutOverriddenBundledRow(rows)
         .filter((r) => r.kind === kind)
         .map(registryVersionOfRow)
         .filter((v): v is string => v !== null);
@@ -945,10 +981,11 @@ export async function planDependencyInstall(
     let action: PlannedMember["action"] = "install";
     let sideBySideEvidence: PlannedMember["sideBySideEvidence"];
     let sideBySideScopeOrgId: string | null | undefined;
+    let updateAt: RowOwnership | undefined;
     // cinatra#2696: THE MEMBER'S OWN anchor, resolved BEFORE the installed-row
     // check so the conflict basis is read at that anchor's scope. Equals the
     // root tuple for every member of a non-workspace install (decision 4).
-    const memberRowOwnership = resolveMemberRowOwnership({
+    let memberRowOwnership = resolveMemberRowOwnership({
       root: rowOwnership,
       isRoot: packageName === root.packageName,
       memberKind: summary.kind,
@@ -977,11 +1014,12 @@ export async function planDependencyInstall(
       // re-scopes its own checks to the SUB-CHAIN rooted there. For the
       // extension default `[organization, platform]` this equals the pre-#1039
       // `findLiveRowsInScope(installedRows, packageName, orgId)`.
-      const { rows: scopeRows, index: scopeIndex } = resolveScopeRows(
+      const { rows: liveScopeRows, index: scopeIndex } = resolveScopeRows(
         installedRows,
         packageName,
         memberScopeChain,
       );
+      const scopeRows = withoutOverriddenBundledRow(liveScopeRows);
       const atPin = scopeRows.find((r) => registryVersionOfRow(r) === pin);
       const row = atPin ?? (scopeRows.length > 0 ? defaultLiveRow(scopeRows) : null);
       if (scopeRows.length > 0 && row === null) {
@@ -1054,7 +1092,14 @@ export async function planDependencyInstall(
             }
           }
           if (rowMutationAuthorized) {
-            action = "update";
+            // A bundled row describes the image and is never rewritten. Beside it the member
+            // stays an install, with all that an install does at its place.
+            if (isStaticBundleAnchorSource(row.source)) {
+              memberRowOwnership = placeBesideBundledRow(memberRowOwnership, orgId);
+            } else {
+              action = "update";
+              updateAt = { ownerLevel: row.ownerLevel, ownerId: row.ownerId, organizationId: row.organizationId };
+            }
           } else {
             const requestedFrom = requestedBy?.from ?? root.packageName;
             throw new DependencyPlanError(
@@ -1147,6 +1192,7 @@ export async function planDependencyInstall(
       // conflict class, not the member's ownership.
       rowOwnership: memberRowOwnership,
       action,
+      ...(updateAt ? { updateAt } : {}),
       ...(sideBySideEvidence ? { sideBySideEvidence } : {}),
       ...(sideBySideScopeOrgId !== undefined ? { sideBySideScopeOrgId } : {}),
     };
