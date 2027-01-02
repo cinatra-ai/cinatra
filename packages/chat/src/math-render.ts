@@ -3,8 +3,6 @@
 // turns into a perf issue we can switch to dynamic import later.
 import katex from "katex";
 
-type MathMap = Map<string, string>;
-
 const DISPLAY_RE = /\$\$([\s\S]+?)\$\$/g;
 // Conservative inline pattern: requires a boundary char before $, non-space
 // inner content containing at least one LaTeX-ish char, and a boundary char after.
@@ -28,33 +26,23 @@ function renderMath(src: string, displayMode: boolean): string {
 }
 
 /**
- * Preprocess text by replacing math fragments with placeholders and returning
- * a restoration map. Intended to run BEFORE marked parses the text.
+ * Replace each formula with a marker, before marked parses the text. `mark`
+ * keeps the drawn formula with its label and the text as it was written;
+ * `written` gives the written text back for markers that stand in a formula.
  */
-export function preprocessMath(text: string): { text: string; placeholders: MathMap } {
-  const placeholders: MathMap = new Map();
-  let i = 0;
-
+export function preprocessMath(
+  text: string,
+  mark: (html: string, label: string, written: string) => string,
+  written: (text: string) => string,
+): string {
   // Display math first (greedier marker), so $$ does not interfere with $ inline.
-  let result = text.replace(DISPLAY_RE, (_m, src) => {
-    const key = `%%MATH_BLOCK_${i++}%%`;
-    placeholders.set(key, `<div class="my-3 overflow-x-auto">${renderMath(src.trim(), true)}</div>`);
-    return key;
-  });
-
-  result = result.replace(INLINE_RE, (_m, pre: string, src: string) => {
-    const key = `%%MATH_INLINE_${i++}%%`;
-    placeholders.set(key, renderMath(src.trim(), false));
-    return `${pre}${key}`;
-  });
-
-  return { text: result, placeholders };
-}
-
-export function restoreMath(html: string, placeholders: MathMap): string {
-  let out = html;
-  for (const [key, value] of placeholders) {
-    out = out.replaceAll(key, value);
-  }
-  return out;
+  return text
+    .replace(DISPLAY_RE, (match: string, src: string) => {
+      const source = written(match);
+      return mark(`<div class="my-3 overflow-x-auto">${renderMath(written(src).trim(), true)}</div>`, source, source);
+    })
+    .replace(INLINE_RE, (_m, pre: string, src: string) => {
+      const source = written(`$${src}$`);
+      return `${pre}${mark(renderMath(written(src).trim(), false), source, source)}`;
+    });
 }

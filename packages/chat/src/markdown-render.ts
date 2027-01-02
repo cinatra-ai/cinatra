@@ -7,7 +7,7 @@
 // prompt-injectable, tool output is remote-controlled, and stored/shared
 // threads replay arbitrary past content — so every interpolation here must
 // escape text and scheme-allowlist URLs.
-import { type Tokens } from "marked";
+import { type Token, type Tokens } from "marked";
 // THE RENDERER ITSELF MOVED (cinatra#2934, W5c). The per-run prompt window has
 // to draw the same assistant prose /chat draws, and `@cinatra-ai/chat` depends
 // on `@cinatra-ai/agents` — so the shared half lives one package DOWN, where
@@ -33,7 +33,7 @@ export {
   resolveColumnRightAligned,
 } from "@cinatra-ai/agents/markdown-render-core";
 import { getHighlightedSync, type ThemeName } from "./syntax-highlight";
-import { preprocessMath, restoreMath } from "./math-render";
+import { preprocessMath } from "./math-render";
 // The chart PAYLOAD schema + validator are host-owned and live in the shared
 // protocol contract (epic #1620 AC2); the `chart` renderable-view COMPONENT is
 // extension-provided (@cinatra-ai/chart-artifact via the generated cinatra.views
@@ -43,11 +43,37 @@ import type { DetectedWidget } from "./widget-runtime";
 
 const APP_ROUTES = "campaigns|content|sources|accounts|contacts|transcript-generators";
 
-function createMarkedInstance(theme: ThemeName = "github-light", appLinksInNewTab = false) {
-  const appLinks: { html: string; label: string }[] = [];
+/**
+ * The markers that stand for prepared markup (an app link, a formula) while
+ * marked parses the text. A marker becomes markup only in element content; in
+ * every other place it becomes plain text, and that place escapes it like any
+ * other text. The name is random for each render, so text that looks like a
+ * marker is ordinary text.
+ */
+function createMarkers() {
+  const name = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  const pattern = new RegExp(`%%M${name}x(\\d+)%%`, "g");
+  const marks: { html: string; label: string; written: string }[] = [];
+  const replaced = (form: "html" | "label" | "written") => (text: string) =>
+    text.replace(pattern, (marker, index: string) => marks[Number(index)]?.[form] ?? marker);
+  return {
+    /** Keep the markup, its plain label and the text as it was written. */
+    mark(html: string, label: string, written: string): string {
+      marks.push({ html, label, written });
+      return `%%M${name}x${marks.length - 1}%%`;
+    },
+    toHtml: replaced("html"),
+    toLabel: replaced("label"),
+    toWritten: replaced("written"),
+  };
+}
 
-  function appLinkPlaceholder(href: string, label: string): string {
-    const idx = appLinks.length;
+function createMarkedInstance(theme: ThemeName = "github-light", appLinksInNewTab = false) {
+  const markers = createMarkers();
+
+  function appLinkPlaceholder(markedHref: string, markedLabel: string, written: string): string {
+    const href = markers.toLabel(markedHref);
+    const label = markers.toLabel(markedLabel);
     // href/label are derived from untrusted markdown captures; scheme-allowlist
     // the href and escape both before writing into the anchor markup. (#269)
     const safe = safeHref(href);
@@ -56,8 +82,7 @@ function createMarkedInstance(theme: ThemeName = "github-light", appLinksInNewTa
       safe === null
         ? `<span class="${LINK_CLASSES}">${safeLabel}</span>`
         : `<a href="${escapeHtml(safe)}"${appLinksInNewTab ? APP_LINK_NEW_TAB : ""} class="${LINK_CLASSES}">${safeLabel}</a>`;
-    appLinks.push({ html, label });
-    return `%%APPLINK_${idx}%%`;
+    return markers.mark(html, label, markers.toWritten(written));
   }
 
   const md = createCoreMarked({
@@ -90,7 +115,23 @@ function createMarkedInstance(theme: ThemeName = "github-light", appLinksInNewTa
     appLinksInNewTab,
   });
 
-  return { md, appLinks, appLinkPlaceholder };
+  // Each value that a renderer writes into an attribute gets its markers back
+  // as plain text BEFORE the renderer checks and escapes it. A code block also
+  // keeps its source in an attribute, so it gets the text as it was written.
+  md.use({
+    walkTokens(token: Token) {
+      if (token.type === "link" || token.type === "image") {
+        token.href = markers.toLabel(token.href);
+        if (token.title) token.title = markers.toLabel(token.title);
+        if (token.type === "image") token.text = markers.toLabel(token.text);
+      } else if (token.type === "code") {
+        token.text = markers.toWritten(token.text);
+        if (token.lang) token.lang = markers.toWritten(token.lang);
+      }
+    },
+  });
+
+  return { md, markers, appLinkPlaceholder };
 }
 
 // `detectWidgets` is REQUIRED (no default): every caller must pass the live
@@ -103,7 +144,7 @@ export function renderMarkdown(
   /** The embedded conversation: an app page must not open inside the frame. */
   appLinksInNewTab = false,
 ) {
-  const { md, appLinks, appLinkPlaceholder } = createMarkedInstance(theme, appLinksInNewTab);
+  const { md, markers, appLinkPlaceholder } = createMarkedInstance(theme, appLinksInNewTab);
 
   // Strip mermaid fenced blocks so marked never sees them — they are rendered
   // separately as MermaidBlock React components beside the markdown HTML.
@@ -126,20 +167,19 @@ export function renderMarkdown(
       const hasWidget = detectWidgets(trimmed).length > 0;
       if (hasWidget) return "";
       const path = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
-      return appLinkPlaceholder(path, path);
+      return appLinkPlaceholder(path, path, line);
     })
     // Convert markdown links to app routes into placeholders.
     .replace(new RegExp(`\\[([^\\]]*)\\]\\([#/]*(?:${APP_ROUTES})\\/[^)]+\\)`, "g"), (match, label) => {
       const hrefMatch = match.match(/\(([^)]+)\)/);
       if (!hrefMatch) return match;
       const href = hrefMatch[1].replace(/^#/, "");
-      return appLinkPlaceholder(href, label);
+      return appLinkPlaceholder(href, label, match);
     });
 
   // Pre-process math: replace $$...$$ and $...$ with placeholders before marked
   // parses, so marked does not interfere with $ or \ escaping inside LaTeX.
-  const { text: mathProcessed, placeholders: mathPlaceholders } = preprocessMath(cleaned);
-  cleaned = mathProcessed;
+  cleaned = preprocessMath(cleaned, markers.mark, markers.toWritten);
 
   // The model-output shape fixes are the same on every surface, so they are
   // stated once beside the renderer.
@@ -147,13 +187,8 @@ export function renderMarkdown(
 
   let html = md.parse(cleaned, { async: false }) as string;
 
-  // Restore app link placeholders.
-  for (let i = 0; i < appLinks.length; i++) {
-    html = html.replaceAll(`%%APPLINK_${i}%%`, appLinks[i].html);
-  }
-
-  // Restore math placeholders (KaTeX HTML) after marked processing.
-  html = restoreMath(html, mathPlaceholders);
+  // The markers that are left stand in element content: put the markup back.
+  html = markers.toHtml(html);
 
   // Remove empty paragraphs.
   html = stripEmptyParagraphs(html);
