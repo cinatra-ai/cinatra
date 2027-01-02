@@ -41,19 +41,32 @@ import { LINE_START, NO_FENCE, preprocessMath } from "./math-render";
 import { validateChart, type ChartSpec } from "@cinatra-ai/agent-ui-protocol/renderable-views/chart";
 import type { DetectedWidget } from "./widget-runtime";
 
+/**
+ * The text of a message with one kind of line end. A line can end with CR LF or
+ * CR; each reader of a message below looks for LF, so each of them calls this
+ * first and all of them find the same blocks.
+ */
+function withLineFeeds(text: string): string {
+  return text.replace(/\r\n?/g, "\n");
+}
+
 const APP_ROUTES = "campaigns|content|sources|accounts|contacts|transcript-generators";
 
 const LINE_START_RE = new RegExp(`^${LINE_START}`);
 
 type Line = { start: string; added: number; text: string };
 
+/** The column behind a character that stands at `column`. A tab goes to the next multiple of four. */
+const columnBehind = (char: string, column: number) => (char === "\t" ? column + 4 - (column % 4) : column + 1);
+
 /**
  * Cut a text that begins at `offset` of `source` into lines. Each line after
  * the first is split into its start and its own text. The start holds as many
- * `>` as the line has on which the text begins, and no more white space than
- * that line has; the white space beyond that belongs to the text. So no line
- * is indented deeper than the first one. An empty line gets spaces added up to
- * the start of the first line, so that a list item goes on; `added` is their
+ * `>` as the line has on which the text begins, and white space of no more
+ * columns than that line has; the white space beyond that belongs to the text,
+ * also a tab that reaches beyond. So no line is indented deeper than the first
+ * one. Where the white space of a line stops short of that (an empty line, or
+ * such a tab), spaces are added, so that a list item goes on; `added` is their
  * number.
  */
 function cutLines(text: string, offset: number, source: string): Line[] {
@@ -61,17 +74,29 @@ function cutLines(text: string, offset: number, source: string): Line[] {
   const lines: Line[] = [{ start: "", added: 0, text: first }];
   if (rest.length === 0) return lines;
   const before = source.slice(source.lastIndexOf("\n", offset - 1) + 1, offset);
-  const lead = LINE_START_RE.exec(before)?.[0] ?? "";
-  // The white space of the first line: before its `>`, behind the first one, and so on.
-  const spaces = lead.replace(/[^>\s]/g, " ").split(">");
-  const quotesRe = new RegExp(`^(?:[ \\t]*>){0,${spaces.length - 1}}`);
+  const lead = (LINE_START_RE.exec(before)?.[0] ?? "").replace(/[^>\s]/g, " ");
+  // The columns of white space on the first line: before its `>`, behind the first one, and so on.
+  const rooms = [0];
+  let column = 0;
+  for (const char of lead) {
+    const behind = columnBehind(char, column);
+    if (char === ">") rooms.push(0);
+    else rooms[rooms.length - 1] += behind - column;
+    column = behind;
+  }
+  const quotesRe = new RegExp(`^(?:[ \\t]*>){0,${rooms.length - 1}}`);
   for (const line of rest) {
-    const quotes = quotesRe.exec(line)?.[0] ?? "";
-    const room = spaces[quotes.split(">").length - 1];
-    const own = /^[ \t]*/.exec(line.slice(quotes.length))?.[0] ?? "";
-    const start = quotes + own.slice(0, room.length);
-    const added = line.length === quotes.length + own.length ? room.slice(own.length) : "";
-    lines.push({ start: start + added, added: added.length, text: line.slice(start.length) });
+    let end = quotesRe.exec(line)?.[0].length ?? 0;
+    let at = 0;
+    for (const char of line.slice(0, end)) at = columnBehind(char, at);
+    const last = at + rooms[line.slice(0, end).split(">").length - 1];
+    while ((line[end] === " " || line[end] === "\t") && columnBehind(line[end], at) <= last) {
+      at = columnBehind(line[end], at);
+      end += 1;
+    }
+    const own = line.slice(end);
+    const added = own.startsWith("\t") || own.trim() === "" ? last - at : 0;
+    lines.push({ start: line.slice(0, end) + " ".repeat(added), added, text: own });
   }
   return lines;
 }
@@ -208,6 +233,8 @@ function createMarkedInstance(theme: ThemeName = "github-light", appLinksInNewTa
         if (token.type === "image") token.text = markers.toLabel(token.text);
       } else if (token.type === "code") {
         token.text = markers.toWritten(token.text);
+        // Empty lines at the end are no part of an indented block.
+        if (token.codeBlockStyle === "indented") token.text = token.text.replace(/\n+$/, "");
         if (token.lang) token.lang = markers.toWritten(token.lang);
       }
     },
@@ -228,15 +255,12 @@ export function renderMarkdown(
 ) {
   const { md, markers, appLink } = createMarkedInstance(theme, appLinksInNewTab);
 
-  // A line can end with CR LF or CR. Everything below reads LF.
-  const source = text.replace(/\r\n?/g, "\n");
-
   // Strip mermaid fenced blocks so marked never sees them — they are rendered
   // separately as MermaidBlock React components beside the markdown HTML.
   // Also strip [chart:{...}] embeds and ```chart``` fenced blocks — rendered
   // separately as ChartEmbed components.
   const stripped = stripChartEmbeds(
-    source
+    withLineFeeds(text)
       .replace(/```mermaid\n[\s\S]*?```/g, "")
       .replace(/```chart\n[\s\S]*?```/g, ""),
   );
@@ -297,7 +321,8 @@ export type DetectedChart = { spec: ChartSpec | null; raw: string };
  * Security: untrusted LLM output — validateChart() is called on every result;
  * results are never passed to dangerouslySetInnerHTML.
  */
-export function detectCharts(text: string): DetectedChart[] {
+export function detectCharts(message: string): DetectedChart[] {
+  const text = withLineFeeds(message);
   const results: DetectedChart[] = [];
 
   // Also detect ```chart\n{...}\n``` fenced code blocks emitted by LLMs.
@@ -396,7 +421,8 @@ function stripChartEmbeds(text: string): string {
 
 export type MermaidSource = { source: string };
 
-export function detectMermaidBlocks(text: string): MermaidSource[] {
+export function detectMermaidBlocks(message: string): MermaidSource[] {
+  const text = withLineFeeds(message);
   const blocks: MermaidSource[] = [];
   const re = /```mermaid\n([\s\S]*?)```/g;
   let m: RegExpExecArray | null;

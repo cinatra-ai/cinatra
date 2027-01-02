@@ -6,7 +6,7 @@
 // link, the source of the formula.
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { renderMarkdown } from "../renderer";
+import { detectCharts, detectMermaidBlocks, renderMarkdown } from "../renderer";
 
 function draw(text: string): HTMLElement {
   const box = document.createElement("div");
@@ -163,26 +163,47 @@ describe("a prepared part over several lines", () => {
   });
 
   it.each([
-    ["an indented code block", "Run:\n\n    echo $$\n\nthen\n\n    kill $$", ["echo $$"], ["Run:", "then", "kill $$"]],
-    ["an indented code block before a text", "    echo $$\n\nThe shell prints $$ here.", ["echo $$"], ["The shell prints $$", "here."]],
-    ["a quote with an open fence", "> ```sh\n> echo $$\n\nThe <i shell & $$ here.", ["echo $$"], ["The <i shell & $$", "here."]],
-  ])("keeps the text behind %s", (_name, text, blocks, words) => {
+    // The block behind the empty line is running text here: the joined lines are one paragraph.
+    ["an indented code block", "Run:\n\n    echo $$\n\nthen\n\n    kill $$", ["echo $$"], "Run:echo $$then\n    \n    kill $$"],
+    ["an indented code block before a text", "    echo $$\n\nThe shell prints $$ here.", ["echo $$"], "echo $$The shell prints $$ here."],
+    ["a quote with an open fence", "> ```sh\n> echo $$\n\nThe <i shell & $$ here.", ["echo $$"], "echo $$\nThe <i shell & $$ here."],
+  ])("keeps the text behind %s", (_name, text, blocks, shown) => {
     const box = draw(text);
-    expect(code(text).slice(0, 1).map(({ kept }) => kept.trim())).toEqual(blocks);
+    expect(code(text).map(({ kept }) => kept)).toEqual(blocks);
     expect(box.querySelectorAll(".katex")).toHaveLength(0);
-    for (const word of words) expect(box.textContent).toContain(word);
+    expect(box.textContent).toBe(shown);
   });
 
   // red-first-pin: a prepared part over several lines draws a formula with an indented line in a heading once
   // red-first-pin: a prepared part over several lines draws a formula with an indented line in a table cell once
+  // red-first-pin: a prepared part over several lines draws a formula with an indented line in a heading behind a space, with a tab once
   it.each([
     ["a heading", "## $$\n    x + 1\n$$", "h2"],
     ["a table cell", "| a |\n| --- |\n| $$\n    x + 1\n$$ |", "td"],
+    ["a heading behind a space, with a tab", " ## $$\n\tx + 1\n$$", "h2"],
   ])("draws a formula with an indented line in %s once", (_name, text, place) => {
     const box = draw(text);
     expect(box.querySelectorAll(`${place} .katex-html`)).toHaveLength(1);
     expect(code(text)).toEqual([]);
     expect(box.textContent?.match(/x/g)).toHaveLength(1);
+  });
+
+  it("leaves the tabs in a code block as they were written", () => {
+    const text = "```sh\n   a $$\n\tb\n  \t\tc\n \t\n   \td $$\n```";
+    expect(code(text)[0]?.kept.replaceAll("$$", "@@")).toBe(code(text.replaceAll("$$", "@@"))[0]?.kept);
+  });
+
+  // red-first-pin: a prepared part over several lines finds and takes out a diagram and a chart in a message with LF
+  it.each([
+    ["LF", "\n"],
+    ["CR LF", "\r\n"],
+    ["CR", "\r"],
+  ])("finds and takes out a diagram and a chart in a message with %s", (_name, end) => {
+    const chart = '{"type":"bar","title":"T","data":[{"name":"a","value":1}]}';
+    const text = ["One", "```mermaid", "graph TD", "A-->B", "```", "two", "```chart", chart, "```", "three"].join(end);
+    expect(detectMermaidBlocks(text)).toEqual([{ source: "graph TD\nA-->B" }]);
+    expect(detectCharts(text).map(({ raw }) => raw)).toEqual([`\`\`\`chart\n${chart}\n\`\`\``]);
+    expect(draw(text).textContent).toBe("Onetwothree");
   });
 
   // red-first-pin: a prepared part over several lines reads a line that ends with CR LF or CR like one that ends with LF
