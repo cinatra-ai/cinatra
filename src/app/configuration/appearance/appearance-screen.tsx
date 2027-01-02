@@ -112,17 +112,17 @@ function writePersonPack(pack: (typeof THEME_PACKS)[number] | null, instancePack
 /** The picker value for "no choice": the role keeps the face of the pack. */
 const PACK_DEFAULT_FONT = "pack-default";
 
-/** Where each pack draws the role. */
+/** The largest uses of the role in each pack, not every one. */
 const FONT_ROLE_HINT: Record<(typeof THEME_PACKS)[number], Record<FontRoleToken, string>> = {
   neutral: {
-    "--font-sans": "Body text, headings, labels and controls.",
-    "--font-display": "The price on a marketplace card.",
-    "--font-mono": "Code and IDs.",
+    "--font-sans": "Mainly running text, headings and controls.",
+    "--font-display": "Mainly the price on a marketplace card.",
+    "--font-mono": "Mainly code, IDs and small labels.",
   },
   retro: {
-    "--font-sans": "Body text, labels and controls.",
-    "--font-display": "Headlines.",
-    "--font-mono": "Code, IDs and table headers.",
+    "--font-sans": "Mainly running text and fields.",
+    "--font-display": "Mainly headlines, buttons and tabs.",
+    "--font-mono": "Mainly code, IDs and table headers.",
   },
 };
 
@@ -428,8 +428,8 @@ export function AppearanceScreen({ initialSet, initialMeasurements }: Props) {
         <CardHeader>
           <CardTitle>Fonts</CardTitle>
           <CardDescription>
-            The family of each font role, for everyone on this instance. Only the families this instance serves itself are
-            offered, so no page loads a font from another site. Saved with the overrides.
+            The family of each font role, for everyone who uses the pack of this instance. Only the families this instance
+            serves itself are offered, so no page loads a font from another site. Saved with the overrides.
           </CardDescription>
         </CardHeader>
         <CardContent>
