@@ -76,10 +76,10 @@ jobs:
       # fef2b294).
       skills_repos: |
         cinatra-ai/chat-assistant-core-skill@9f890dff963c475ffe05b5bb7049a41d8e515c8e
-        cinatra-ai/extension-authoring-skill@b25e9fb2f8621178cf4c51dca29c04a755ce87d4
-        cinatra-ai/automation-authoring-skill@afafe36c2d0f1b59887a8b90450b8078b0369e49
-        cinatra-ai/company-research-skill@e38bd664fada4f9589a31382bfbc8048997f104e
-        cinatra-ai/blog-content-skill@22b6905e31c618a2e9682f4410359d0204d337e0
-        cinatra-ai/hitl-prompt-drive-skill@49a491f516acc9f004e1ee895c8e2816ef2f1dac
+        cinatra-ai/extension-authoring-skill@6b2f151d94bae31e60ac88c3316a4e0831227f86
+        cinatra-ai/automation-authoring-skill@fe0b058eb48086665b2d03994105c9997aee7ce7
+        cinatra-ai/company-research-skill@5fdd6fbc7c8ef56b1eda978f9d95ab2600887264
+        cinatra-ai/blog-content-skill@53a7544526f563c9fb76b4fb22faac41cc77be1a
+        cinatra-ai/hitl-prompt-drive-skill@015b704007a9fb63f4c1451db04a48a94ac0abd2
       mode: enforce
       ref: 9cabaf2a7480001c2563dc42b03d40f2468b53ce # same SHA as the workflow @ref
