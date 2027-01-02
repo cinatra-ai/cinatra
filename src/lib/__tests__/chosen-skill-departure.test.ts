@@ -89,6 +89,8 @@ const noMatch = { matched: false, status: "ok", source: "llm" };
 const excluded = { matched: false, status: "ok", source: "manual" };
 const failed = { matched: false, status: "error" };
 const NOT_EVALUATED = "it is not assigned in the run's scope or role, and was never evaluated";
+// The agent is gone and the only assignment is stored under its short name.
+const GONE = { agents: [], older: [{ agent: "made-up-agent", ownerType: "user", ownerId: PERSON }] };
 
 /** Nothing grants the skill, it was never evaluated, and the agent is installed. */
 const nothing = (): Facts => ({
@@ -135,6 +137,12 @@ const TABLE: Array<[row: string, outcome: "stops" | "leaves", cases: Array<[stri
     ["nothing else is stored", { match: failed }, "could not be confirmed"],
     ["it is assigned only outside the run's scopes", { match: failed, own: [OTHER_PROJECT] }, "could not be confirmed"],
   ]],
+  ["the agent of the run is no longer installed", "stops", [
+    ["nothing is stored", { agents: [] }, "agent-unresolved"],
+    ["the evaluation says no match", { ...GONE, match: noMatch }, "agent-unresolved"],
+    ["a manual exclusion of its match stands", { ...GONE, match: excluded }, "agent-unresolved"],
+    ["a match of it is not visible", { ...GONE, match: answered, catalog: [{ id: SKILL, level: "personal", scope: "user-other" }] }, "agent-unresolved"],
+  ]],
   ["a manual exclusion stands", "leaves", [
     ["nothing else grants it", { match: excluded }, "a manual exclusion stands"],
   ]],
@@ -144,14 +152,11 @@ const TABLE: Array<[row: string, outcome: "stops" | "leaves", cases: Array<[stri
   ["matched, but not visible to the run's person", "leaves", [
     ["it is another person's skill", { match: answered, catalog: [{ id: SKILL, level: "personal", scope: "user-other" }] }, "it is not visible to the run's person"],
   ]],
-  ["not assigned in the run's scope or role, never evaluated, agent installed", "leaves", [
+  ["not assigned in the run's scope or role, never evaluated", "leaves", [
     ["its assignment is gone", {}, NOT_EVALUATED],
     ["it is assigned only outside the run's scopes", { own: [OTHER_PROJECT] }, NOT_EVALUATED],
     ["its role is not one that is delivered", { own: [WORKSPACE], verdict: { assignable: false, reason: "not-injectable" } }, NOT_EVALUATED],
     ["the run has no person and only the older table names it", { person: false, older: [{ agent: AGENT, ownerType: "workspace", ownerId: "" }] }, NOT_EVALUATED],
-  ]],
-  ["anything else", "stops", [
-    ["the agent is not installed any more and nothing is stored", { agents: [] }, "agent-unresolved"],
   ]],
 ];
 

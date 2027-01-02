@@ -1413,11 +1413,11 @@ export async function getAssignedSkillIdsForAgent(
 // | assigned in the run's scope and role, even when it cannot be delivered      | stops  |
 // | given by its level or the system list, or matched and visible to the person | stops  |
 // | the last evaluation ended in an error                                       | stops  |
+// | the agent of the run is no longer installed                                 | stops  |
 // | a manual exclusion stands                                                   | leaves |
 // | the last evaluation answered that it does not match                         | leaves |
 // | matched, but not visible to the run's person                                | leaves |
-// | not assigned in the run's scope or role, never evaluated, agent installed   | leaves |
-// | anything else                                                               | stops  |
+// | not assigned in the run's scope or role, never evaluated                    | leaves |
 
 const UNCONFIRMED = "could not be confirmed";
 
@@ -1469,11 +1469,12 @@ async function chosenSkillDeparture(
     return stops(agent ? UNCONFIRMED : "agent-unresolved");
   }
   if (row && row.status !== "ok") return stops();
+  // Without the agent its short name is unknown, so no assignment is ruled out.
+  if (!agent) return stops("agent-unresolved");
   if (row?.source === "manual" && !row.matched) return leaves("a manual exclusion stands");
   if (row && !row.matched) return leaves("the last evaluation says it does not match");
   if (row) return leaves("it is not visible to the run's person");
-  if (agent) return leaves("it is not assigned in the run's scope or role, and was never evaluated");
-  return stops("agent-unresolved");
+  return leaves("it is not assigned in the run's scope or role, and was never evaluated");
 }
 
 /** The strict list of a recorded choice, with each chosen skill that may not leave it. */
