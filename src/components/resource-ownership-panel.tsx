@@ -362,7 +362,7 @@ export function ResourceOwnershipPanel({
                   <CommandEmpty>No matches.</CommandEmpty>
                 )}
                 {searching && (
-                  <CommandItem disabled className="italic text-muted-foreground">
+                  <CommandItem disabled data-hint="" className="text-muted-foreground">
                     <Loader2 className="size-4 animate-spin mr-2" /> Searching…
                   </CommandItem>
                 )}
