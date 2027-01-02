@@ -67,6 +67,7 @@ export async function restoreObjectToVersionAction(input: {
         visibility:
           (target.visibility as "private" | "team" | "organization" | "public") ??
           "organization",
+        projectId: target.projectId,
       },
       primitiveActor,
       "object.update",

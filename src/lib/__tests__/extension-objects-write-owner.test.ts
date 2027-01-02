@@ -191,20 +191,25 @@ describe("a record an extension writes through its objects port", () => {
         actor: actorContextToObjectsEnvelope({ ...human("user-2"), orgRole: "org_admin" } as never),
         mode: "agentic",
       } as never);
-      await expect(save).rejects.toThrow("own call");
+      expect(await save.catch((err: unknown) => err)).toMatchObject({ statusCode: 404, reason: "hidden", message: "Not found." });
       expect(stored()).toEqual([[MEMORY, "user-1", "first"]]);
     });
   });
 
   it("takes no save of an administrator that states no ownership, of an ordinary type", async () => {
     await inFrame({ ...transport, personOfCall }, () => write());
-    const save = createObjectsPrimitiveHandlers()["objects_save"]({
-      primitiveName: "objects_save",
-      input: { typeHint: TYPE, rawData: { key: "k-1", note: "other" } },
-      actor: actorContextToObjectsEnvelope({ ...human("user-2"), orgRole: "org_admin" } as never),
-      mode: "agentic",
-    } as never);
-    await expect(save).rejects.toThrow("own call");
+    const save = () =>
+      createObjectsPrimitiveHandlers()["objects_save"]({
+        primitiveName: "objects_save",
+        input: { typeHint: TYPE, rawData: { key: "k-1", note: "other" } },
+        actor: actorContextToObjectsEnvelope({ ...human("user-2"), orgRole: "org_admin" } as never),
+        mode: "agentic",
+      } as never);
+    // A personal record is not found for anyone but its owner (cinatra#7766).
+    expect(await save().catch((err: unknown) => err)).toMatchObject({ statusCode: 404, reason: "hidden", message: "Not found." });
+    // An opened record is not personal: the save's own rule still refuses it.
+    for (const row of store.values()) row.visibility = "organization";
+    await expect(save()).rejects.toThrow("own call");
     expect([...store.values()].map((row) => [row.ownerId, (row.data as { note?: string }).note])).toEqual([["user-1", undefined]]);
   });
 
@@ -288,7 +293,8 @@ describe("a record an extension writes through its objects port", () => {
   it("does not reach another person's record of the same key", async () => {
     await inFrame({ ...transport, personOfCall }, () => write());
     const other = { userId: "user-2", organizationId: "org-1" };
-    await expect(inFrame({ orgId: "org-1", userId: "user-2", personOfCall: other }, () => write())).rejects.toThrow("Access denied.");
+    const refused = await inFrame({ orgId: "org-1", userId: "user-2", personOfCall: other }, () => write()).catch((err: unknown) => err);
+    expect(refused).toMatchObject({ message: "Not found." });
     expect(rows()).toEqual([["user", "user-1", "private"]]);
     expect([...store.values()].map((row) => row.version)).toEqual([1]);
   });

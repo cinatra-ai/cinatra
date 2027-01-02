@@ -57,6 +57,7 @@ export async function approveMergeProposalAction(input: {
         visibility:
           (target.visibility as "private" | "team" | "organization" | "public") ??
           "organization",
+        projectId: target.projectId,
       },
       actorFromSession(session),
       "object.update",
@@ -130,6 +131,7 @@ export async function rejectMergeProposalAction(input: {
         visibility:
           (target.visibility as "private" | "team" | "organization" | "public") ??
           "organization",
+        projectId: target.projectId,
       },
       actorFromSession(session),
       "object.update",
