@@ -2682,11 +2682,6 @@
     ],
     [
       "exports",
-      "src/lib/lifecycle/lifecycle-target-headers.ts",
-      "readReviewTargetHeaders"
-    ],
-    [
-      "exports",
       "src/lib/lifecycle/schedule-form-screen.ts",
       "scheduleFormRowNames"
     ],
