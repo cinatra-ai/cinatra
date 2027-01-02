@@ -153,6 +153,7 @@ const {
 // vi.mock declarations
 // ---------------------------------------------------------------------------
 
+vi.mock("@/lib/postgres-async", () => ({ runPostgresQueriesAsync: async () => [{ rows: [] }] }));
 vi.mock("server-only", () => ({}));
 // The fixture template has no packaged or pinned execution environment.
 vi.mock("@/lib/execution/resolve-run-environment-sources", () => ({
@@ -1770,8 +1771,18 @@ describe("/api/llm-bridge media-input branch: the skills a person set", () => {
     return (call.mock.calls[0]![0] as { system: string }).system;
   }
 
+  // red-first-expect: the run-skill module
   it.each(ROADS)("$road: an assigned skill reaches the model, resolved for the run's own actor and scopes", async ({ url, call }) => {
+    const specifier = "@cinatra-ai/skills/run-skill";
+    const runSkill = await import(/* @vite-ignore */ specifier).catch(() => null);
+    expect(runSkill?.runSkillOrganization, "the run-skill module").toBeTypeOf("function");
+    const seen: Array<string | null> = [];
+    skillReads.installed.mockImplementationOnce(async id => {
+      seen.push(runSkill?.runSkillOrganization() as string | null);
+      return { id, body: `SKILL-TEXT(${id}@live)` };
+    });
     const res = await post(url, { system: "CALLER-SYSTEM", skill_source_path: SKILL_FIXTURE_PATH });
+    expect(seen).toEqual([RUN.orgId]);
     expect(res.status).toBe(200);
     const system = systemOf(call());
     expect(system).toContain(`SKILL-TEXT(${ASSIGNED}@live)`);

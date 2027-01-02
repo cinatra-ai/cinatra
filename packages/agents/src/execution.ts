@@ -4768,7 +4768,9 @@ async function runAgentBuilderExecutionJobInner(
       answered = readRunSkillChoice(runId).kind !== "unanswered";
       assignedSkillIds = answered
         ? await resolveSkillIdsForRecordedChoice(run, template.packageName)
-        : await getAssignedSkillIdsForAgent(template.packageName);
+        : await getAssignedSkillIdsForAgent(template.packageName, undefined, undefined, {
+            runOrgId: run.orgId ?? null,
+          });
     } catch (err) {
       assignedRead = false;
       console.warn(

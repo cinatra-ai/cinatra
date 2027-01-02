@@ -859,6 +859,7 @@ export async function maybeHoldRunForRecommendation(input: {
     intentPromptText = "";
   }
   const recommendations = await getRunRecommendations({
+    runOrgId: run.orgId ?? null,
     agentId: packageName,
     intent: { promptText: intentPromptText },
     restrictToSkillIds: assignedSkillIds,

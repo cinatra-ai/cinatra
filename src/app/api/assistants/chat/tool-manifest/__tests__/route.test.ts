@@ -736,6 +736,11 @@ describe("the route's read boundary (CONTRACT.md section 5.2, \"Read only\")", (
   });
 });
 
+function loadRunSkill(): Promise<typeof import("@cinatra-ai/skills/run-skill") | null> {
+  const specifier = "@cinatra-ai/skills/run-skill";
+  return import(/* @vite-ignore */ specifier).catch(() => null);
+}
+
 describe("one snapshot", () => {
   it("equal inputs: each read happens once and both roads share it", async () => {
     const res = await get();
@@ -809,6 +814,42 @@ describe("one snapshot", () => {
     expect(reads.deliver.mock.calls[0][0].skillIds).toContain("@cinatra-ai/chat:assigned");
     expect(reads.deliver.mock.calls[1][0].skillIds).not.toContain("@cinatra-ai/chat:assigned");
     expect(body.composer.manifestHash).not.toBe(body.window.manifestHash);
+  });
+
+  // red-first-expect: the run-skill module
+  it("each road delivers the skills as they are installed for the organization of its turn", async () => {
+    const runSkill = await loadRunSkill();
+    expect(runSkill?.runSkillOrganization, "the run-skill module").toBeTypeOf("function");
+    state.windowContextOrgId = "o2";
+    state.windowUser = { userId: "u1", orgId: "o2", platformRole: "member" };
+    const asked: Array<string | null> = [];
+    const assigned: Array<string | null> = [];
+    reads.resolveAssistantAssignedSkillIds.mockImplementation(async () => {
+      assigned.push(runSkill!.runSkillOrganization());
+      return [];
+    });
+    reads.deliver.mockImplementation(async () => {
+      asked.push(runSkill!.runSkillOrganization());
+      return { ...state.delivery };
+    });
+    expect((await get()).status).toBe(200);
+    expect(asked).toEqual(["o1", "o2"]);
+    expect(assigned).toEqual(["o1", "o2"]);
+  });
+
+  // red-first-expect: the run-skill module
+  it("a road without an organization in its session uses the one of its actor, as the turn does", async () => {
+    const runSkill = await loadRunSkill();
+    expect(runSkill?.runSkillOrganization, "the run-skill module").toBeTypeOf("function");
+    state.session = { user: { id: "u1", role: "user" }, session: { activeOrganizationId: null } };
+    reads.requireActorContext.mockImplementation(async () => ({ userId: "u1", organizationId: "o3" }));
+    const asked: Array<string | null> = [];
+    reads.deliver.mockImplementation(async () => {
+      asked.push(runSkill!.runSkillOrganization());
+      return { ...state.delivery };
+    });
+    expect((await get()).status).toBe(200);
+    expect(asked).toEqual(["o3", "o1"]);
   });
 
   it("a different organization on the window road reads the catalog state and the external tools once per distinct subject", async () => {

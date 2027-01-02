@@ -176,6 +176,7 @@ export async function autoApplyHeadlessRecommendation(
   }
 
   const recommendations = await recommendSkillsForAgentTask({
+    runOrgId: input.orgId ?? null,
     agentId: input.agentId,
     intent: input.intent,
     // Candidates are bound to the agent's deliverable assigned set (safety) —
@@ -210,6 +211,7 @@ export async function autoApplyHeadlessRecommendation(
 // ---------------------------------------------------------------------------
 
 export interface ConfirmRunSkillSelectionInput {
+  runOrgId?: string | null;
   runId: string;
   agentId: string;
   intent: RunIntent;
@@ -406,6 +408,7 @@ export async function confirmRunSkillSelection(
   let honourableSkillIds: string[] = [];
   if (probeIds.length > 0) {
     const candidates = await buildRecommendationCandidatesForAgent({
+      runOrgId: input.runOrgId,
       agentId: input.agentId,
       intent: input.intent,
       restrictToSkillIds: probeIds,
@@ -465,6 +468,7 @@ async function confirmWithoutOfferedSet(
   input: ConfirmRunSkillSelectionInput,
 ): Promise<ConfirmRunSkillSelectionResult> {
   const recommendations = await recommendSkillsForAgentTask({
+    runOrgId: input.runOrgId,
     agentId: input.agentId,
     intent: input.intent,
     restrictToSkillIds: input.restrictToSkillIds,

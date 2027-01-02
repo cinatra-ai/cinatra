@@ -222,7 +222,9 @@ describe("agent-run skill-usage ledger snapshot (#848)", () => {
 
     await runAgentBuilderExecutionJob({ runId: run.id }, "job-1");
 
-    expect(skillLedgerMock.getAssignedSkillIdsForAgent).toHaveBeenCalledExactlyOnceWith("@example/notes");
+    expect(skillLedgerMock.getAssignedSkillIdsForAgent).toHaveBeenCalledExactlyOnceWith(
+      "@example/notes", undefined, undefined, { runOrgId: run.orgId ?? null },
+    );
     expect(skillLedgerMock.resolveSkillIdsForRecordedChoice).not.toHaveBeenCalled();
     expectRestriction(["@cinatra-ai/reviewer:agent-review-content", "@cinatra-ai/blog:blog-writing"]);
 

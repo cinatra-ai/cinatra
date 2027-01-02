@@ -55,6 +55,8 @@ const bridge = vi.hoisted(() => ({
   handed: [] as Array<{ injectedSkills: unknown }>,
 }));
 
+// No installation keeps its own version here, so every reader takes the shared skill.
+vi.mock("@/lib/postgres-async", () => ({ runPostgresQueriesAsync: async () => [{ rows: [] }] }));
 vi.mock("server-only", () => ({}));
 
 // --- the run ----------------------------------------------------------------

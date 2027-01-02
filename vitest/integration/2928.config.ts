@@ -94,6 +94,9 @@ export default defineConfig({
       "src/lib/__tests__/a-run-starts-a-run-over-the-tool-route-7660.integration.test.ts",
       // cinatra#8051: the assistant's thread tools ask the chat's own table.
       "src/lib/__tests__/assistant-thread-tools-8051.integration.test.ts",
+      // cinatra#7281 — each installation keeps its own skill entries. It builds
+      // and drops a schema of its own.
+      "src/lib/__tests__/integration/skill-installations.integration.test.ts",
     ],
     exclude: ["**/node_modules/**"],
     env: {

@@ -1,3 +1,4 @@
+import { missingRunSkillIds } from "@cinatra-ai/skills/run-skill";
 import { existsSync, readdirSync, readFileSync, statSync } from "fs";
 import path from "path";
 import {
@@ -1003,7 +1004,7 @@ export async function getAssignedSkillIdsForAgent(
   // cannot parse, and it scans the extensions strict.
   // `beforeRunLimit: true` keeps every assignment of the scopes, for the same
   // caller: the limit per run only shapes what is delivered without a choice.
-  options: { snapshot?: boolean; failOnReadError?: boolean; beforeRunLimit?: boolean } = {},
+  options: { snapshot?: boolean; failOnReadError?: boolean; beforeRunLimit?: boolean; runOrgId?: string | null } = {},
 ) {
   const tierReads = {
     ...(options.beforeRunLimit ? { cap: Number.POSITIVE_INFINITY } : {}),
@@ -1046,6 +1047,22 @@ export async function getAssignedSkillIdsForAgent(
   // snapshot carries no project, no user and no team id, so those layers have
   // nothing to match against.
   const scopeChain = resolveAssignmentScopeChain(deliveryScope);
+  async function deliverable(
+    ids: string[],
+    tier: { skillIds: string[]; customSkillIds: string[] },
+    skills: Array<{ id: string; packageId?: string }> = [],
+  ) {
+    const visible = filterToRuntimeDeliverableSkillIds(ids, onUnread);
+    if (!runScope && options.runOrgId === undefined) return visible;
+    const orgId = runScope
+      ? runScope.durableOrgId === undefined ? scopeChain.snapshot.orgId || null : runScope.durableOrgId
+      : options.runOrgId ?? null;
+    const assigned = new Set([...tier.skillIds, ...tier.customSkillIds]);
+    const catalogById = new Map(skills.map(skill => [skill.id, skill]));
+    const automatic = visible.filter(id => !assigned.has(id)).map(id => catalogById.get(id) ?? { id });
+    const missing = await missingRunSkillIds(automatic, orgId);
+    return visible.filter(id => !missing.has(id));
+  }
   // The custom rows this run's SCOPES can see, read by the snapshot's ids, not
   // by whatever the confirming actor happens to belong to today.
   let customScopeRows: AssignedSkillScopeRow[] = [];
@@ -1165,7 +1182,7 @@ export async function getAssignedSkillIdsForAgent(
       customScopeRows,
       ...tierReads,
     });
-    return filterToRuntimeDeliverableSkillIds(
+    return deliverable(
       Array.from(
         new Set([
           ...degradedTier.skillIds,
@@ -1173,7 +1190,7 @@ export async function getAssignedSkillIdsForAgent(
           ...degradedTier.customSkillIds,
         ]),
       ),
-      onUnread,
+      degradedTier,
     );
   }
 
@@ -1363,5 +1380,5 @@ export async function getAssignedSkillIdsForAgent(
   // Final lifecycle runtime-delivery gate across the whole deduped union — draft
   // /archived/unknown-state skills are withheld from EVERY tier (fail-closed);
   // derived (NULL) and active/deprecated skills pass.
-  return filterToRuntimeDeliverableSkillIds(result, onUnread);
+  return deliverable(result, assignedTier, catalog.skills);
 }
