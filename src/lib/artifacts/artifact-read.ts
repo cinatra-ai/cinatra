@@ -121,6 +121,8 @@ function artifactRowResourceCheck(rec: ObjectRecord): ResourceForAccessCheck {
     ownerId: rec.ownerId,
     // The reading rule of a run asks it: "organization" and "public" open the
     // row to its organization, any other value does not. `can()` does not.
+    // The rule for a personal result asks it too: "team", "organization" or
+    // "public" says its owner opened it to others (cinatra#7766).
     visibility: rec.visibility,
     projectId: rec.projectId,
   };

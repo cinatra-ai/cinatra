@@ -48,6 +48,9 @@ export default defineConfig({
       // cinatra#5114: which jobs a rebuild of the knowledge graph settles. It builds and
       // drops a schema of its own.
       "src/lib/__tests__/integration/graphiti-rebuild-deleted-row-5114.integration.test.ts",
+      // cinatra#7766: who changes and deletes a personal result. It builds and drops a
+      // schema of its own.
+      "src/lib/__tests__/integration/personal-result-owner-decides-7766.integration.test.ts",
     ],
     exclude: ["**/node_modules/**"],
     env: {

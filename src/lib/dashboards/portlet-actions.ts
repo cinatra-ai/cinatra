@@ -15,6 +15,7 @@ import {
 } from "@/lib/dashboards/portlet-authz";
 import { getObjectById } from "@/lib/objects-store";
 import { enforceResourceAccess } from "@/lib/authz/enforce-resource-access";
+import { AuthzError } from "@/lib/authz/errors";
 import { authorArtifact } from "@/lib/artifacts/artifact-authoring";
 import { getArtifact } from "@/lib/artifacts/artifact-service";
 import { createSessionObjectsClient } from "@cinatra-ai/objects";
@@ -55,7 +56,11 @@ export async function editArtifactTextAction(args: {
   if (!row) return { ok: false, code: "not_found", message: "Parent object not found." };
   try {
     await enforceResourceAccess(objectResourceCheck(row), authz.primitiveActor, "object.update", authz.roleHints);
-  } catch {
+  } catch (err) {
+    // A hidden result gets the answer of a missing one (cinatra#7766).
+    if (err instanceof AuthzError && err.statusCode === 404) {
+      return { ok: false, code: "not_found", message: "Parent object not found." };
+    }
     return { ok: false, code: "forbidden", message: "You cannot edit this object." };
   }
   const swap = resolveRefSwap(args.refSwapPrimitive, args.parentObjectField);
