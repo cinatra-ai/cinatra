@@ -61,6 +61,7 @@ import {
   issueTurnLentActionGrant,
   type TurnBoundCard,
 } from "@/lib/lifecycle/bound-card-binding";
+import { askBeforeTools } from "./ask-before-tools";
 import type { TurnSkillDeliveryRow } from "./skill-delivery-record";
 // CONTRACT.md section 5.2 ("One source"): the turn's tool assembly, the one
 // function this turn calls and the later tool-manifest report is to call.
@@ -223,15 +224,18 @@ export type RunChatTurnArgs = {
    * which is every chat turn.
    */
   runFrame?: string;
-  /** Aborted when the client disconnects (#503) so the run stops LLM/MCP work
-   *  promptly instead of running to completion with nobody listening. It is only
-   *  handed to the adapter, and not every adapter passes it on while it streams. */
+  /** Only handed to the adapter, and not every adapter passes it on while it
+   *  streams. An end that has to hold is `stopSignal`. */
   signal?: AbortSignal;
   /** Aborted by a person's Stop of this answer (cinatra#7836, see
-   *  `openTurnStop`). The runtime then ends the turn itself, with every
+   *  `openTurnStop`), and when its page goes away or it has to end for another
+   *  reason (cinatra#7964). The runtime then ends the turn itself, with every
    *  provider: no further model step and no further tool that core runs. A tool
    *  that already runs is finished first. */
   stopSignal?: AbortSignal;
+  /** Asked directly before the model, when all is ready, and before each tool that core runs
+   *  itself. It rejects when this answer has to end, and then nothing starts (cinatra#7964). */
+  mayGoOn?: () => Promise<void>;
   /** Called after the model was asked, once no further step and no further tool
    *  can start, before the record of the turn is stored. An `error` frame does not
    *  say that: an adapter may read on after it. */
@@ -1751,11 +1755,15 @@ export async function runAssistantTurn(
     conversationOnlyNotice,
   };
 
+  const offered = { tools, binding: chatExecutionObserver.binding };
+  const asking = args.mayGoOn ? askBeforeTools(args.mayGoOn, offered) : offered;
+
   try {
+    await args.mayGoOn?.();
     await stream({
       provider: adapter.provider,
       actorContext,
-      ...chatExecutionObserver.binding,
+      ...asking.binding,
       // An explicit `model` pref overrides the connection default; absent, the
       // field is omitted so the call is byte-identical to the legacy chat.
       ...(modelPrefs.model ? { model: modelPrefs.model } : {}),
@@ -1774,7 +1782,7 @@ export async function runAssistantTurn(
           ? { attachments: m.attachments }
           : {}),
       })),
-      tools,
+      tools: asking.tools,
       // Per-message attachments flow through `messages[].attachments`;
       // stream resolves each user turn independently. Only the
       // resolver ports cross here.
@@ -1795,8 +1803,8 @@ export async function runAssistantTurn(
         ? { capabilityRequired: selfMcpCapabilityRequired }
         : {}),
       maxSteps: runtimeConfig.maxToolRounds,
-      // Abort on the 120s ceiling OR the caller's signal (client disconnect,
-      // #503) OR a person's Stop (cinatra#7836) OR the no-progress guard
+      // Abort on the 120s ceiling OR the caller's signal OR `stopSignal` (a
+      // person's Stop, or the page went away) OR the no-progress guard
       // (cinatra#2580) so a torn-down, stopped or stalled turn stops LLM/MCP
       // work promptly. The guard's controller never
       // aborts on a progressing turn, so the composed signal behaves exactly as

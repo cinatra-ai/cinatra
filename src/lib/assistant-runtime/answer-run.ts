@@ -7,9 +7,9 @@ import "server-only";
  * and cards. The response to the page only reads the log. However that reading goes, the
  * answer is stored.
  *
- * A PAGE THAT GOES AWAY tells the assistant to stop. The answer gives up its place at once,
- * so that an assistant that does not listen holds up no other question, and is stored when
- * its assistant ends.
+ * A PAGE THAT GOES AWAY tells the assistant to stop, and no further model step and no
+ * further tool starts. The answer gives up its place at once, so that an assistant that does
+ * not listen holds up no other question, and is stored when its assistant ends.
  *
  * AN ANSWER THAT WAS CLOSED, because its server stood still for too long, ends at once like
  * one whose log broke. It cannot write into its row any more.
@@ -31,13 +31,16 @@ import { classifyAssistantRuntimeError } from "@/lib/assistant-runtime/ports";
 const LOG_EVENT_MS = 10_000;
 /** The limit is counted in steps of this length. */
 const STEP_MS = 1_000;
-/** When a renewal got no reply for this time, the next one does not wait for it. The pool
- *  waits longer than a place is kept. */
+/** How long a renewal is waited for. After this time the next one does not wait for it, and
+ *  its yes is too old to start something. The pool waits longer than a place is kept. */
 const RENEW_REPLY_MS = 5_000;
 /** How often an end is given to a database that cannot be reached, and the pause before the
  *  next time. */
 const END_TRIES = 3;
 const END_AGAIN_MS = 2_000;
+/** How long an answer asks whether it may go on, when it gets no yes, and the pause before it
+ *  asks again. */
+const [LOOKS_MS, LOOK_AGAIN_MS] = [20_000, 1_000];
 
 /** ChatStreamSink-shaped producer: drives the assistant turn, emitting bespoke
  *  sink events (`text` / `thinking_*` / `tool_*` / `citations` / `error` /
@@ -55,6 +58,9 @@ export type AnswerProducer = (
    * instead of the runtime inventing a second identity nothing else knows.
    */
   turnIdentity: { turnId: string; runId: string },
+  /** Asked directly before the model and before each tool that this process runs. It
+   *  rejects when the answer has to end: then nothing new starts. */
+  mayGoOn: () => Promise<void>,
 ) => Promise<void>;
 
 const STREAM_FAILED = "The assistant stream failed. Please try again.";
@@ -137,27 +143,35 @@ async function storeEnd(end: Parameters<typeof endAnswer>[0]): Promise<boolean> 
 /**
  * Renew the place of an answer until `stop`, and call `closed` when the answer does not run
  * any more. `leave` gives up the place now, and each later renewal says it again, so it is
- * no loss when one of them fails.
+ * no loss when one of them fails. `renew` renews now, and is true when the database said
+ * that the answer runs.
  */
-function keepPlace(runId: string, closed: () => void): { leave: () => void; stop: () => void } {
+function keepPlace(runId: string, closed: () => void): { leave: () => void; renew: () => Promise<boolean>; stop: () => void } {
   let left = false;
   /** When the last renewal was sent; null after a reply. */
   let waitsSince: number | null = null;
-  const renew = (): void => {
+  const renew = async (): Promise<boolean> => {
     waitsSince = performance.now();
-    renewAnswer(runId, { left })
-      .then((runs) => { if (!runs) closed(); })
-      .catch((err) => console.error(`[assistants/chat] run ${runId} was not renewed:`, err instanceof Error ? err.message : err))
-      .finally(() => { waitsSince = null; });
+    try {
+      const runs = await renewAnswer(runId, { left });
+      if (!runs) closed();
+      return runs;
+    } catch (err) {
+      console.error(`[assistants/chat] run ${runId} was not renewed:`, err instanceof Error ? err.message : err);
+      return false;
+    } finally {
+      waitsSince = null;
+    }
   };
   const timer = setInterval(() => {
-    if (waitsSince === null || performance.now() - waitsSince >= RENEW_REPLY_MS) renew();
+    if (waitsSince === null || performance.now() - waitsSince >= RENEW_REPLY_MS) void renew();
   }, ANSWER_RENEW_MS);
   return {
+    renew,
     leave: () => {
       if (left) return;
       left = true;
-      renew();
+      void renew();
     },
     stop: () => clearInterval(timer),
   };
@@ -220,11 +234,31 @@ export async function startAnswer({ produce, ...asked }: Omit<Parameters<typeof 
     cut("assistant answer closed");
   });
 
+  /** A process can stand still for longer than its place is kept, and wake up in front of a
+   *  tool, or in front of a yes that it got before. So the database is asked each time, and
+   *  only a fresh yes counts: it renewed the place. The signal is looked at after the reply
+   *  too, directly before the start: the page can go away while the question is open. */
+  const mayGoOn = async (): Promise<void> => {
+    for (let spent = 0; spent < LOOKS_MS; ) {
+      abort.signal.throwIfAborted();
+      // Not the clock of the process: that one can stop together with its machine.
+      const asked = Date.now();
+      const runs = await Promise.race([place.renew(), pause(RENEW_REPLY_MS)]);
+      abort.signal.throwIfAborted();
+      const took = Date.now() - asked;
+      if (runs && took < RENEW_REPLY_MS) return;
+      await pause(LOOK_AGAIN_MS);
+      // To stand still costs no more than a question without a reply.
+      spent += Math.min(took, RENEW_REPLY_MS) + LOOK_AGAIN_MS;
+    }
+    throw new Error("The assistant could not go on. Please try again.");
+  };
+
   const produced = (async () => {
     adapter.start();
     try {
       abort.signal.throwIfAborted();
-      await produce(adapter.send, abort.signal, { turnId, runId });
+      await produce(adapter.send, abort.signal, { turnId, runId }, mayGoOn);
       adapter.ensureTerminal();
     } catch (err) {
       // S5 (cinatra#2390): a producer throw — including skill-delivery /

@@ -326,6 +326,43 @@ describe("a turn that FAILS after fabricating is still marked (codex round)", ()
   });
 });
 
+describe("cinatra#7964: a tool asks before it starts", () => {
+  /** One turn whose provider lets core run a skill tool and the sandbox. */
+  const turn = async (mayGoOn?: () => Promise<void>) => {
+    const ran: string[] = [];
+    const skillTool = { type: "function", name: "skill_file_read", execute: async () => void ran.push("skill") };
+    const { selectSkillDeliveryAdapter } = await import("@cinatra-ai/llm");
+    vi.mocked(selectSkillDeliveryAdapter).mockReturnValueOnce({
+      provider: "openai",
+      deliver: async () => ({ tools: [skillTool], systemContext: "", exposure: [] }),
+    } as never);
+    registerExecutionExecutorFactory(() => async () => (ran.push("sandbox"), []) as never);
+    streamBehaviour = async (input) => {
+      const tools = input.tools as { type: string; name?: string; execute?: (args: object) => Promise<unknown> }[];
+      // The provider starts the tools of the platform by itself.
+      expect(tools.filter((tool) => tool.type === "mcp")).toEqual([{ type: "mcp", name: "cinatra", serverLabel: "cinatra" }]);
+      await tools.find((tool) => tool.name === "skill_file_read")!.execute!({}).catch(() => {});
+      await (input.executionExecutor as (call: object) => Promise<unknown>)({ commands: [] }).catch(() => {});
+    };
+    await runAssistantTurn(buildCinatraAssistantRuntimeConfig(), { ...makeArgs(vi.fn()), mayGoOn });
+    return ran;
+  };
+
+  it("starts no tool when the answer has to end", async () => {
+    let asked = 0;
+    // The model could still be asked.
+    expect(await turn(async () => { if ((asked += 1) > 1) throw new Error("assistant answer closed"); })).toEqual([]);
+    expect(asked).toBe(3);
+  });
+
+  it("starts each tool when the answer may go on, and when nobody has to be asked", async () => {
+    const mayGoOn = vi.fn(async () => {});
+    expect(await turn(mayGoOn)).toEqual(["skill", "sandbox"]);
+    expect(mayGoOn, "once before the model, and before each tool").toHaveBeenCalledTimes(3);
+    expect(await turn()).toEqual(["skill", "sandbox"]);
+  });
+});
+
 describe("a REAL execution stays visible in the transcript", () => {
   // The other half of render-side provenance: a genuine sandbox call must reach
   // the transcript through the tool path, or a verified turn would render

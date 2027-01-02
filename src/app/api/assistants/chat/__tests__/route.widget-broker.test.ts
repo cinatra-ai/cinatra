@@ -222,6 +222,19 @@ describe("T-cookie — no Authorization bearer keeps the cookie-session path byt
   });
 });
 
+// The runtime ends a turn, and asks before a start, only with what the route hands on (cinatra#7964).
+it.each<[string, Parameters<typeof widgetReq>[0], ReturnType<typeof vi.fn>]>([
+  ["of the chat", { body: { threadId: "th-1", messages: [{ role: "user", content: "hi" }] } }, runChatTurn],
+  ["of the chat, for a selected assistant", {}, runAssistantTurn],
+  ["of a widget", { cit: "cit_abc", cwu: "cwu_xyz" }, runAssistantTurn],
+])("the road %s hands on the signal and the question of its answer", async (_road, asked, runtime) => {
+  await POST(widgetReq(asked));
+  const [stopSignal, mayGoOn] = [new AbortController().signal, async () => {}];
+  await streamAgUiChatTurn.mock.calls[0][0].runProducer(vi.fn(), stopSignal, { turnId: "turn-1", runId: "run-1" }, mayGoOn);
+  const args = runtime.mock.calls[0].at(-1);
+  expect([args.stopSignal === stopSignal, args.mayGoOn === mayGoOn]).toEqual([true, true]);
+});
+
 describe("broker-auth happy path — builds the WidgetPrincipal and drives the seam", () => {
   it("threads a SERVER-VERIFIED principal into runAssistantTurn, carrying the resolved platform tier", async () => {
     const res = await POST(widgetReq({ cit: "cit_abc", cwu: "cwu_xyz" }));
