@@ -3,15 +3,10 @@
 // turns into a perf issue we can switch to dynamic import later.
 import katex from "katex";
 
-/** What can stand before the text of a line: spaces, quote marks and list markers. */
-export const LINE_START = "(?:[ \\t>]|[-*+•][ \\t]|\\d+[.)][ \\t])*";
-/**
- * Put before each character of a pattern over several lines: the match never
- * reaches over the line of a code fence, so what stands in one code block does
- * not join with what stands behind that block.
- */
-export const NO_FENCE = `(?!\\n${LINE_START}(?:\`\`\`|~~~))`;
-const DISPLAY_RE = new RegExp(`\\$\\$((?:(?!\\$\\$)${NO_FENCE}[\\s\\S])+?)\\$\\$`, "g");
+/** Puts a marker in the place of `match`. `draw` gets the match as it was written. */
+type Mark = (match: string, offset: number, source: string, draw: (written: string) => { html: string }) => string;
+
+const DISPLAY_RE = /\$\$([\s\S]+?)\$\$/g;
 // Conservative inline pattern: requires a boundary char before $, non-space
 // inner content containing at least one LaTeX-ish char, and a boundary char after.
 const INLINE_RE = /(^|[\s(\[{,>])\$(?=\S)([^\n$]{1,500}?[\\_^{}][^\n$]{0,500}?)(?<=\S)\$(?=$|[\s)\].,!?:;<])/g;
@@ -34,26 +29,18 @@ function renderMath(src: string, displayMode: boolean): string {
 }
 
 /**
- * Replace each formula with a marker, before marked parses the text. `mark`
- * hands back the text of the match as it was written and keeps the drawing.
+ * Put a marker in the place of each formula. Intended to run BEFORE marked
+ * parses the text.
  */
-export function preprocessMath(
-  text: string,
-  mark: (match: string, offset: number, source: string, prepare: (written: string) => { html: string; label: string }) => string,
-): string {
+export function preprocessMath(text: string, mark: Mark): string {
   // Display math first (greedier marker), so $$ does not interfere with $ inline.
   return text
     .replace(DISPLAY_RE, (match: string, _src: string, offset: number, source: string) =>
       mark(match, offset, source, (written) => ({
         html: `<div class="my-3 overflow-x-auto">${renderMath(written.slice(2, -2).trim(), true)}</div>`,
-        label: written,
       })),
     )
     .replace(INLINE_RE, (match: string, pre: string, _src: string, offset: number, source: string) =>
-      pre +
-      mark(match.slice(pre.length), offset + pre.length, source, (written) => ({
-        html: renderMath(written.slice(1, -1).trim(), false),
-        label: written,
-      })),
+      pre + mark(match.slice(pre.length), offset + pre.length, source, (written) => ({ html: renderMath(written.slice(1, -1).trim(), false) })),
     );
 }

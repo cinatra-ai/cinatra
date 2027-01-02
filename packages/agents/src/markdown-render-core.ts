@@ -418,17 +418,19 @@ function simplifiedTableCells(line: string): string[] {
  * scan below reads every line exactly once and decides from the line itself, so
  * the cost is the length of the text and nothing about its shape.
  *
- * The newline BEFORE a converted block is re-emitted (so a block that opens the
- * text gains one), and the line behind its last row begins on its own line. A
- * block whose cells do not hold up — a header of one cell, a row shorter than
- * the header — is left exactly as it was written, and the scan resumes after it
- * rather than looking for a smaller table inside it.
+ * The newline arithmetic is the pattern's, kept exactly: the newline BEFORE a
+ * converted block is re-emitted (so a block that opens the text gains one), and
+ * the newline AFTER its last row is swallowed. A block whose cells do not hold
+ * up — a header of one cell, a row shorter than the header — is left exactly as
+ * it was written, and the scan resumes after it rather than looking for a
+ * smaller table inside it.
  */
 function insertPipeTableSeparators(text: string): string {
   const lines = text.split("\n");
   let out = "";
   // Whether the line just emitted still owes its newline separator. It is false
-  // at the start of the text only.
+  // at the start of the text, and after a converted block, whose trailing
+  // newline the conversion swallowed.
   let owesNewline = false;
   let i = 0;
   while (i < lines.length) {
@@ -444,7 +446,7 @@ function insertPipeTableSeparators(text: string): string {
         out += `\n| ${headerCells.join(" | ")} |`;
         out += `\n| ${headerCells.map(() => "---").join(" | ")} |`;
         for (const cells of bodyRows) out += `\n| ${cells.join(" | ")} |`;
-        owesNewline = true;
+        owesNewline = false;
         i = last + 1;
         continue;
       }

@@ -48,25 +48,6 @@ describe("the shared renderer's shape fixes", () => {
     expect(drawn).toContain(">Here it is:</p>");
   });
 
-  it("begins the line behind a table on its own line, and keeps an empty line there", () => {
-    expect(normalizeCoreMarkdown("a | b\nc | d\ntext")).toBe("\n| a | b |\n| --- | --- |\n| c | d |\ntext");
-    expect(normalizeCoreMarkdown("a | b\nc | d\n\ntext")).toBe("\n| a | b |\n| --- | --- |\n| c | d |\n\ntext");
-    expect(renderRunWindowMarkdown("a | b\nc | d\n\nThe text.")).toMatch(/<\/table>[^]*<p [^>]*>The text\.<\/p>$/);
-  });
-
-  // red-first-pin: the shared renderer's shape fixes draws a table behind a paragraph that begins with inline code in three backticks
-  // red-first-pin: the shared renderer's shape fixes draws a table behind a rule below another table
-  // red-first-pin: the shared renderer's shape fixes draws a table with list lines directly behind its rows
-  it.each([
-    ["behind a paragraph that begins with inline code in three backticks", "```npm i``` first\n\na | b\nc | d", 1, ["c", "d"]],
-    ["behind a rule below another table", "a | b\nc | d\n\n---\n\n| e | f |\n| --- | --- |\n| g | h |", 2, ["c", "d", "g", "h"]],
-    ["with list lines directly behind its rows", "a | b\nc | d\n- e | f\n- g | h", 1, ["c", "d", "- e", "f", "- g", "h"]],
-  ])("draws a table %s", (_name, text, tables, cells) => {
-    const drawn = renderRunWindowMarkdown(text);
-    expect(drawn.match(/<table/g)).toHaveLength(tables);
-    expect([...drawn.matchAll(/<td[^>]*>([^<]*)<\/td>/g)].map((cell) => cell[1])).toEqual(cells);
-  });
-
   it("leaves a run of lines that is not a table exactly as it was written", () => {
     // The header holds one cell once the blanks are dropped, so the block is
     // not a table and not one character of it may be rewritten.

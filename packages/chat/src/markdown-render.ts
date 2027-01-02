@@ -33,7 +33,7 @@ export {
   resolveColumnRightAligned,
 } from "@cinatra-ai/agents/markdown-render-core";
 import { getHighlightedSync, type ThemeName } from "./syntax-highlight";
-import { LINE_START, NO_FENCE, preprocessMath } from "./math-render";
+import { preprocessMath } from "./math-render";
 // The chart PAYLOAD schema + validator are host-owned and live in the shared
 // protocol contract (epic #1620 AC2); the `chart` renderable-view COMPONENT is
 // extension-provided (@cinatra-ai/chart-artifact via the generated cinatra.views
@@ -41,183 +41,47 @@ import { LINE_START, NO_FENCE, preprocessMath } from "./math-render";
 import { validateChart, type ChartSpec } from "@cinatra-ai/agent-ui-protocol/renderable-views/chart";
 import type { DetectedWidget } from "./widget-runtime";
 
-/**
- * The text of a message with one kind of line end. A line can end with CR LF or
- * CR; each reader of a message below looks for LF, so each of them calls this
- * first and all of them find the same blocks.
- */
-function withLineFeeds(text: string): string {
-  return text.replace(/\r\n?/g, "\n");
-}
-
 const APP_ROUTES = "campaigns|content|sources|accounts|contacts|transcript-generators";
 
-const LINE_START_RE = new RegExp(`^${LINE_START}`);
-
-type Line = { start: string; added: number; text: string };
-
-/** The column behind a character that stands at `column`. A tab goes to the next multiple of four. */
-const columnBehind = (char: string, column: number) => (char === "\t" ? column + 4 - (column % 4) : column + 1);
-
-/**
- * Cut a text into lines; `before` is what stands before it on its first line.
- * Each line after the first is split into its start and its own text. The start holds as many
- * `>` as the line has on which the text begins, and white space of no more
- * columns than that line has; the white space beyond that belongs to the text,
- * also a tab that reaches beyond. So no line is indented deeper than the first
- * one. Where the white space of a line stops short of that (an empty line, or
- * such a tab), spaces are added, so that a list item goes on; `added` is their
- * number.
- */
-function cutLines(text: string, before: string): Line[] {
-  const [first, ...rest] = text.split("\n");
-  const lines: Line[] = [{ start: "", added: 0, text: first }];
-  if (rest.length === 0) return lines;
-  const lead = (LINE_START_RE.exec(before)?.[0] ?? "").replace(/[^>\s]/g, " ");
-  // The columns of white space on the first line: before its `>`, behind the first one, and so on.
-  const rooms = [0];
-  let column = 0;
-  for (const char of lead) {
-    const behind = columnBehind(char, column);
-    if (char === ">") rooms.push(0);
-    else rooms[rooms.length - 1] += behind - column;
-    column = behind;
-  }
-  const quotesRe = new RegExp(`^(?:[ \\t]*>){0,${rooms.length - 1}}`);
-  for (const line of rest) {
-    let end = quotesRe.exec(line)?.[0].length ?? 0;
-    let at = 0;
-    for (const char of line.slice(0, end)) at = columnBehind(char, at);
-    const last = at + rooms[line.slice(0, end).split(">").length - 1];
-    while ((line[end] === " " || line[end] === "\t") && columnBehind(line[end], at) <= last) {
-      at = columnBehind(line[end], at);
-      end += 1;
-    }
-    const own = line.slice(end);
-    const added = own.startsWith("\t") || own.trim() === "" ? last - at : 0;
-    lines.push({ start: line.slice(0, end) + " ".repeat(added), added, text: own });
-  }
-  return lines;
-}
-
-/** The columns of white space and `>` in `text`, counted from the start of a line. */
-const columnsOf = (text: string) => [...text].reduce((column, char) => columnBehind(char, column), 0);
-
-/** The start of a line without its first `count` columns. */
-function withoutColumns(start: string, count: number): string {
-  let column = 0;
-  let from = 0;
-  while (from < start.length && column < count) column = columnBehind(start[from++], column);
-  return " ".repeat(Math.max(0, column - count)) + start.slice(from);
-}
-
-const leadOf = (line: string) => LINE_START_RE.exec(line)?.[0] ?? "";
-
-const ownText = (lines: Line[]) => lines.map((line) => line.text).join("\n");
-
-/** `text` without the last `count` characters, as far as they are white space. */
-function withoutLastSpaces(text: string, count: number): string {
-  let end = text.length;
-  while (end > text.length - count && (text[end - 1] === " " || text[end - 1] === "\t")) end -= 1;
-  return text.slice(0, end);
-}
+/** The white space and the `>` at the start of the line on which `index` stands. */
+const lineStart = (text: string, index: number) =>
+  /^[ \t>]*/.exec(text.slice(text.lastIndexOf("\n", index - 1) + 1, index))?.[0] ?? "";
 
 /**
  * The markers that stand for prepared markup (an app link, a formula) while
- * marked parses the text. A marker becomes markup only in element content; in
- * every other place it becomes plain text, and that place escapes it like any
- * other text. The name is random for each render, so text that looks like a
- * marker is ordinary text.
- *
- * A marker never hides a line break or the start of a line: a match over
- * several lines gets one marker for each line, behind the spaces and the `>` of
- * that line. So marked reads the same quotes, lists and code blocks as without
- * markers. The first marker holds the markup, the others hold text only. They
- * become nothing where the first one is drawn. Where it is not (it stands in a
- * code block that ends before them), each of them becomes its own text.
- *
- * A table row is one line in markdown. So a match without an empty line that
- * begins or ends on a line with a `|` outside it gets one marker for all its
- * lines, and the row stays whole. This marker keeps the starts of its lines too,
- * for a code block: what marked took off the first line there (a quote, the
- * indent of a list), comes off the others.
+ * marked parses the text. A marker becomes markup only in element content. In
+ * an attribute it becomes plain text (the label of the link, the source of the
+ * formula), in a code block the text as it was written. The name is random for
+ * each render, so text that looks like a marker is ordinary text.
  */
 function createMarkers() {
   const name = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
   const pattern = new RegExp(`%%M${name}x(\\d+)%%`, "g");
-  type Mark = { html: string | null; first: number; label: string; added: number; lead: string; lines: { start: string; text: string }[] };
-  const marks: Mark[] = [];
+  const marks: { html: string; label: string; written: string; start: string }[] = [];
 
-  /** What was written. `before` is what stands before the marker on its line in a code block. */
-  function writtenOf({ lead, lines }: Mark, before?: string): string {
-    let gone = 0;
-    if (before !== undefined && lines.length > 1) {
-      const kept = leadOf(before);
-      gone = lead.endsWith(kept) ? columnsOf(lead.slice(0, lead.length - kept.length)) : columnsOf(lead) - columnsOf(kept);
-    }
-    return lines.map(({ start, text }, i) => (i === 0 ? text : withoutColumns(start, gone) + text)).join("\n");
-  }
+  const toHtml = (text: string) => text.replace(pattern, (_marker, i: string) => marks[Number(i)].html);
+  const toLabel = (text: string) => text.replace(pattern, (_marker, i: string) => marks[Number(i)].label);
+  const toWritten = (text: string) => text.replace(pattern, (_marker, i: string) => marks[Number(i)].written);
 
-  /** Give each marker back in one form. */
-  function replaced(text: string, form: "html" | "label" | "written" | "code"): string {
-    let out = "";
-    let from = 0;
-    const drawn = new Set([...text.matchAll(pattern)].map((match) => Number(match[1])));
-    for (const match of text.matchAll(pattern)) {
-      const mark = marks[Number(match[1])];
-      if (!mark) continue;
-      const between = text.slice(from, match.index);
-      if (form !== "html") {
-        out += withoutLastSpaces(between, mark.added);
-        out += form === "label" ? mark.label : writtenOf(mark, form === "code" ? out.slice(out.lastIndexOf("\n") + 1) : undefined);
-      } else if (mark.html !== null) out += between + mark.html;
-      // A further line of a drawn match: its line break goes too.
-      else if (drawn.has(mark.first)) out += between.trimEnd();
-      else out += between + escapeHtml(writtenOf(mark));
-      from = match.index + match[0].length;
-    }
-    return out + text.slice(from);
-  }
+  /** What marked took off the first line of a match (a quote, an indent) comes off its other lines too. */
+  const toCode = (text: string) =>
+    text.replace(pattern, (_marker, i: string, offset: number) => {
+      const { written, start } = marks[Number(i)];
+      const kept = lineStart(text, offset);
+      const gone = start.endsWith(kept) ? start.slice(0, start.length - kept.length) : "";
+      const [first, ...rest] = written.split(/\r\n?|\n/);
+      return [first, ...rest.map((line) => (line.startsWith(gone) ? line.slice(gone.length) : gone.startsWith(line) ? "" : line))].join("\n");
+    });
 
-  const toLabel = (text: string) => replaced(text, "label");
-  const toWritten = (text: string) => replaced(text, "written");
-  const toCode = (text: string) => replaced(text, "code");
-
-  /**
-   * Put markers in the place of `match`, which stands at `offset` of `source`.
-   * `prepare` gets the match as it was written, without the starts of its lines,
-   * and a function that gives the plain text of a part of it.
-   */
-  function mark(
-    match: string,
-    offset: number,
-    source: string,
-    prepare: (written: string, plain: (part: string) => string) => { html: string; label: string },
-  ): string {
-    // A marker before the match can hold several lines; the last one of them counts.
+  /** Put a marker in the place of `match`, which stands at `offset` of `source`. */
+  function mark(match: string, offset: number, source: string, draw: (written: string) => { html: string; label?: string }): string {
     const written = toWritten(match);
-    const ahead = written.includes("\n") ? source.slice(source.lastIndexOf("\n", offset - 1) + 1, offset) : "";
-    const before = toWritten(ahead).split("\n").pop() ?? "";
-    const lines = cutLines(written, before);
-    const { html, label } = prepare(ownText(lines), (part) => ownText(cutLines(toLabel(part), before)));
-    const labels = label.split("\n");
-    const first = marks.length;
-    const end = offset + match.length;
-    const around = before + source.slice(end).split("\n", 1)[0];
-    if (around.includes("|") && lines.every((line) => line.text.trim() !== "")) {
-      const starts = lines.map(({ start, added, text }) => ({ start: start.slice(0, start.length - added), text }));
-      marks.push({ html, first, label, added: 0, lead: leadOf(before), lines: starts });
-      return `%%M${name}x${first}%%`;
-    }
-    return lines
-      .map(({ start, added, text }, i) => {
-        marks.push({ html: i === 0 ? html : null, first, label: labels[i] ?? "", added, lead: "", lines: [{ start: "", text }] });
-        return `${start}%%M${name}x${marks.length - 1}%%`;
-      })
-      .join("\n");
+    const { html, label = written } = draw(written);
+    marks.push({ html, label, written, start: written.includes("\n") ? lineStart(source, offset) : "" });
+    return `%%M${name}x${marks.length - 1}%%`;
   }
 
-  return { mark, toHtml: (text: string) => replaced(text, "html"), toLabel, toWritten, toCode };
+  return { mark, toHtml, toLabel, toWritten, toCode };
 }
 
 function createMarkedInstance(theme: ThemeName = "github-light", appLinksInNewTab = false) {
@@ -276,8 +140,6 @@ function createMarkedInstance(theme: ThemeName = "github-light", appLinksInNewTa
         if (token.type === "image") token.text = markers.toLabel(token.text);
       } else if (token.type === "code") {
         token.text = markers.toCode(token.text);
-        // Empty lines at the end are no part of an indented block.
-        if (token.codeBlockStyle === "indented") token.text = token.text.replace(/\n+$/, "");
         if (token.lang) token.lang = markers.toWritten(token.lang);
       }
     },
@@ -303,7 +165,7 @@ export function renderMarkdown(
   // Also strip [chart:{...}] embeds and ```chart``` fenced blocks — rendered
   // separately as ChartEmbed components.
   const stripped = stripChartEmbeds(
-    withLineFeeds(text)
+    text
       .replace(/```mermaid\n[\s\S]*?```/g, "")
       .replace(/```chart\n[\s\S]*?```/g, ""),
   );
@@ -319,14 +181,12 @@ export function renderMarkdown(
       const hasWidget = detectWidgets(trimmed).length > 0;
       if (hasWidget) return "";
       const path = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
-      const start = /^(?:>\s*)*/.exec(line)?.[0] ?? "";
-      return start + markers.mark(line.slice(start.length), offset + start.length, source, () => appLink(path, path));
+      return markers.mark(line, offset, source, () => appLink(path, path));
     })
     // Convert markdown links to app routes into placeholders.
-    .replace(new RegExp(`\\[((?:${NO_FENCE}[^\\]])*)\\]\\(([#/]*(?:${APP_ROUTES})\\/(?:${NO_FENCE}[^)])+)\\)`, "g"), (match: string, label: string, address: string, offset: number, source: string) => {
-      const href = address.replace(/^#/, "");
-      return markers.mark(match, offset, source, (_written, plain) => appLink(plain(href), plain(label)));
-    });
+    .replace(new RegExp(`\\[([^\\]]*)\\]\\(([#/]*(?:${APP_ROUTES})\\/[^)]+)\\)`, "g"), (match: string, label: string, address: string, offset: number, source: string) =>
+      markers.mark(match, offset, source, () => appLink(markers.toLabel(address).replace(/^#/, ""), markers.toLabel(label))),
+    );
 
   // Pre-process math: replace $$...$$ and $...$ with placeholders before marked
   // parses, so marked does not interfere with $ or \ escaping inside LaTeX.
@@ -364,8 +224,7 @@ export type DetectedChart = { spec: ChartSpec | null; raw: string };
  * Security: untrusted LLM output — validateChart() is called on every result;
  * results are never passed to dangerouslySetInnerHTML.
  */
-export function detectCharts(message: string): DetectedChart[] {
-  const text = withLineFeeds(message);
+export function detectCharts(text: string): DetectedChart[] {
   const results: DetectedChart[] = [];
 
   // Also detect ```chart\n{...}\n``` fenced code blocks emitted by LLMs.
@@ -464,8 +323,7 @@ function stripChartEmbeds(text: string): string {
 
 export type MermaidSource = { source: string };
 
-export function detectMermaidBlocks(message: string): MermaidSource[] {
-  const text = withLineFeeds(message);
+export function detectMermaidBlocks(text: string): MermaidSource[] {
   const blocks: MermaidSource[] = [];
   const re = /```mermaid\n([\s\S]*?)```/g;
   let m: RegExpExecArray | null;
