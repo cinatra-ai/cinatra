@@ -185,7 +185,6 @@ async function OpenAIModalContent() {
                 href="https://platform.openai.com/settings/organization/projects"
                 target="_blank"
                 rel="noopener noreferrer"
-                className="text-primary underline"
               >
                 OpenAI platform settings
               </Link>

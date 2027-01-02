@@ -360,9 +360,7 @@ body {
   .markdown-body a,
   [data-markdown-body] a,
   .prose a {
-    color: var(--info);
-    text-decoration: underline;
-    text-underline-offset: 2px;
+    @apply link-text;
   }
 
   .markdown-body code,

@@ -4379,7 +4379,7 @@ export async function TriggerScreen({
             href={buildAgentInstancePath(agentId, encodeURIComponent(instanceId), {
               scopeBase: scopeBase ?? null,
             })}
-            className="text-sm font-medium text-primary underline-offset-4 hover:underline"
+            className="link-text text-sm"
             data-action="open-finished-run"
           >
             View this run

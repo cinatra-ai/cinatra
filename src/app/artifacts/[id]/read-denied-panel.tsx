@@ -36,7 +36,7 @@ export function ArtifactReadDeniedPanel() {
             authorized to open its contents.{" "}
             <Link
               href="/artifacts"
-              className="text-primary underline-offset-4 hover:underline"
+              className="link-text"
             >
               Back to Library
             </Link>

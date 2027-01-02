@@ -89,7 +89,7 @@ const outside = (words: string, href: string) => [
   "_blank",
   "noopener noreferrer",
   null,
-  "text-primary underline-offset-4 hover:underline",
+  "link-text",
 ];
 
 afterEach(() => {

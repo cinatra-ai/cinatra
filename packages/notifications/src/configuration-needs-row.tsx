@@ -83,12 +83,12 @@ export function ConfigurationNeedsRow({
                 href={connector.settingsHref}
                 data-field="manifest.displayName"
                 onClick={onCloseFlyout}
-                className="font-semibold underline decoration-warning/50 underline-offset-2 hover:decoration-warning"
+                className="link-text"
               >
                 {connector.displayName}
               </Link>
             ) : (
-              <span data-field="manifest.displayName" className="font-semibold">
+              <span data-field="manifest.displayName">
                 {connector.displayName}
               </span>
             )}

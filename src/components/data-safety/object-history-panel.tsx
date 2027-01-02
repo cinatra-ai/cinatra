@@ -84,7 +84,7 @@ export async function ObjectHistoryPanel(props: ObjectHistoryPanelProps) {
                       {" · "}
                       <Link
                         href="/configuration/artifacts?tab=restore"
-                        className="text-primary hover:underline"
+                        className="link-text"
                       >
                         change-set
                       </Link>

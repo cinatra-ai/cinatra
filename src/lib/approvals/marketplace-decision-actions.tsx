@@ -89,7 +89,7 @@ export function MarketplaceDecisionActions({
         {detailsHref ? (
           <Link
             href={detailsHref}
-            className="text-xs text-muted-foreground underline hover:text-foreground"
+            className="link-text text-xs"
           >
             Details
           </Link>
@@ -160,7 +160,7 @@ export function MarketplaceDecisionActions({
           {detailsHref ? (
             <Link
               href={detailsHref}
-              className="text-xs text-muted-foreground underline hover:text-foreground"
+              className="link-text text-xs"
             >
               Details
             </Link>

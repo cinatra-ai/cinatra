@@ -117,7 +117,7 @@ const link = (href: string, name: string | null) => ({
   target: "_blank",
   rel: "noopener noreferrer",
   name,
-  className: "text-primary underline-offset-4 hover:underline",
+  className: "link-text",
 });
 const plain = (label: string, value: string, divider = true) => ({ label, value, divider, links: [] });
 const START = [plain("Version", "0.1.0"), plain("Last updated", "—"), plain("Compatible up to", "—")];

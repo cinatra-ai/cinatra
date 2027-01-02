@@ -326,3 +326,12 @@
   --color-chart-4: var(--chart-4);
   --color-chart-5: var(--chart-5);
 }
+
+/* The one look of a text link: the action colour and a line at 70% of it, full
+   under the pointer and on keyboard focus. Size and weight are those of the text
+   around the link. An arrow in the link stands in an inline-block, so that the
+   line ends with the words. Buttons, menus and the name that opens a table row
+   or a card are no text links. */
+@utility link-text {
+  @apply text-primary [font-weight:inherit] underline decoration-current/70 underline-offset-auto hover:decoration-current focus-visible:decoration-current;
+}

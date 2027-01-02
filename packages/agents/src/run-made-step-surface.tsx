@@ -66,7 +66,7 @@ import {
 // ONE control and the drawing says which: a `text-primary`, underlined "Open"
 // with its arrow. That pair is the app's OWN link vocabulary — shadcn's
 // `button variant="link"` is `text-primary underline-offset-4 hover:underline`,
-// and every link in this app draws it — so the underline and the arrow are
+// and each button with the look of a link draws it — so the underline and the arrow are
 // identical in both palettes and the colour is whatever the palette in force
 // calls a link. SAID PLAINLY: the app's `--primary` is a blue in the light
 // palette and a near-white in the dark one, by the dark palette's own

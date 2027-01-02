@@ -161,17 +161,14 @@ export function CitationsList({ citations }: { citations: UiCitation[] }) {
                   href={safe}
                   target="_blank"
                   rel="noreferrer"
-                  className="truncate text-muted-foreground underline underline-offset-4 hover:text-foreground"
+                  className="link-text truncate"
                 >
                   {c.title || host}
-                  <span className="ml-2 text-muted-foreground/70">({host})</span>
                 </Link>
               ) : (
-                <span className="truncate text-muted-foreground">
-                  {c.title || host}
-                  <span className="ml-2 text-muted-foreground/70">({host})</span>
-                </span>
+                <span className="truncate text-muted-foreground">{c.title || host}</span>
               )}
+              <span className="text-muted-foreground/70">({host})</span>
             </li>
           );
         })}

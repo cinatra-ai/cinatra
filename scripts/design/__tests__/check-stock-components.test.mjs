@@ -176,21 +176,27 @@ describe("a component with an exception", () => {
     ]);
   });
 
-  it("is found with each quote style of the avatar, in both directories", () => {
+  // The letters of the avatar are the same share of the circle in every size, and each text link has one look.
+  const NAMES = ["accordion", "alert", "alert-dialog", "avatar", "dialog", "empty", "field"];
+
+  it("is one of the seven with a rule", () => {
+    expect(Object.keys(check.EXCEPTIONS ?? {}), "the list of exceptions").toEqual(NAMES);
+  });
+
+  it.each(NAMES)("is found with each quote style, in both directories: %s", (name) => {
     expect(typeof check.exceptionFindings, "the list of exceptions").toBe("function");
     const { components } = JSON.parse(readFileSync(join(REPO_ROOT, BASELINE_REL), "utf8"));
     for (const dir of [UI_DIR_REL, COPY_DIR_REL]) {
-      const file = readFileSync(join(REPO_ROOT, dir, "avatar.tsx"), "utf8");
+      const path = join(REPO_ROOT, dir, `${name}.tsx`);
+      // The accordion has no copy for the extensions.
+      if (name === "accordion" && dir === COPY_DIR_REL) continue;
+      const file = readFileSync(path, "utf8");
       for (const [quotes, source] of [["double", file], ["single", file.replaceAll('"', "'")]]) {
         const at = `${dir} with ${quotes} quotes`;
-        expect(check.exceptionFindings({ components }, { [dir]: () => source }), at).toEqual([]);
-        expect(stateOf(check.withoutException("avatar", source), components.avatar.body), at).toBe("same");
+        expect(check.exceptionFindings({ components }, { [dir]: () => source }, { [name]: check.EXCEPTIONS[name] }), at).toEqual([]);
+        expect(stateOf(check.withoutException(name, source), components[name].body), at).toBe("same");
       }
     }
-  });
-
-  it("is the avatar only: its letters are the same share of the circle in every size", () => {
-    expect(Object.keys(check.EXCEPTIONS ?? {}), "the list of exceptions").toEqual(["avatar"]);
   });
 });
 

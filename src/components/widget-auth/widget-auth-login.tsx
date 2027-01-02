@@ -2,6 +2,7 @@
 
 import { AuthUIProvider, AuthView } from "@/components/auth-view-client";
 import { authClient } from "@/lib/auth-client";
+import { AUTH_VIEW_CLASS_NAMES } from "@/lib/password-toggle-a11y";
 
 // cinatra#407 — LOGIN-ONLY hosted login for the /widget-auth page.
 //
@@ -30,7 +31,7 @@ export function WidgetAuthLogin({ redirectTo }: { redirectTo: string }) {
       // Keep the rest of the auth UX identical to the app default; only the
       // signup affordance is removed for the widget login.
     >
-      <AuthView view="SIGN_IN" redirectTo={redirectTo} />
+      <AuthView view="SIGN_IN" redirectTo={redirectTo} classNames={AUTH_VIEW_CLASS_NAMES} />
     </AuthUIProvider>
   );
 }

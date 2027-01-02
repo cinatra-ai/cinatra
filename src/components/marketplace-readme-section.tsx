@@ -52,7 +52,7 @@ export const MARKETPLACE_README_BODY_CLASS = [
   "[&_h6]:mt-4 [&_h6]:mb-1 [&_h6]:text-sm [&_h6]:font-medium [&_h6]:text-muted-foreground",
   // Prose rhythm.
   "[&_p]:my-3",
-  "[&_a]:underline [&_a]:underline-offset-2",
+  "[&_a]:link-text",
   // Lists.
   "[&_ul]:my-3 [&_ul]:list-disc [&_ul]:pl-6",
   "[&_ol]:my-3 [&_ol]:list-decimal [&_ol]:pl-6",
@@ -164,7 +164,7 @@ export const MARKETPLACE_MODAL_README_BODY_CLASS = [
   "[&_h6]:mt-4 [&_h6]:mb-1.5 [&_h6]:text-sm [&_h6]:font-medium [&_h6]:text-muted-foreground",
   // Prose rhythm (drawing: p margin 0 0 12px).
   "[&_p]:my-3",
-  "[&_a]:underline [&_a]:underline-offset-2",
+  "[&_a]:link-text",
   // Lists (drawing: 18px indent, 5px item rhythm).
   "[&_ul]:my-3 [&_ul]:list-disc [&_ul]:pl-4.5",
   "[&_ol]:my-3 [&_ol]:list-decimal [&_ol]:pl-4.5",

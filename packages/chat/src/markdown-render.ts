@@ -84,7 +84,7 @@ function createMarkedInstance(plain: string, theme: ThemeName = "github-light", 
     const safeLabel = escapeHtml(label);
     const html =
       safe === null
-        ? `<span class="${LINK_CLASSES}">${safeLabel}</span>`
+        ? `<span>${safeLabel}</span>`
         : `<a href="${escapeHtml(safe)}"${appLinksInNewTab ? APP_LINK_NEW_TAB : ""} class="${LINK_CLASSES}">${safeLabel}</a>`;
     return { html, label };
   }

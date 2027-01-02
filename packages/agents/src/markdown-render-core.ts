@@ -28,7 +28,7 @@ import { Marked, type Token, type Tokens } from "marked";
 
 /** The attributes of an app link that opens in a new tab. */
 export const APP_LINK_NEW_TAB = ' target="_blank" rel="noopener noreferrer"';
-export const LINK_CLASSES = "text-muted-foreground underline underline-offset-4 hover:text-foreground";
+export const LINK_CLASSES = "link-text";
 
 // Markdown rendered here is injected via dangerouslySetInnerHTML, and the source
 // is untrusted (assistant output is prompt-injectable, tool output is
@@ -165,7 +165,7 @@ export function createCoreMarked(hooks: CoreMarkedHooks) {
         const safe = safeHref(href);
         if (safe === null) {
           // Unsafe/unknown scheme — render the link text only, no href.
-          return `<span class="${LINK_CLASSES}">${text}</span>`;
+          return `<span>${text}</span>`;
         }
         // Escape the (allowlisted) href before writing it into the attribute so
         // quotes/control chars cannot break out of the attribute context.

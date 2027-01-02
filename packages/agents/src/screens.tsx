@@ -201,8 +201,8 @@ export async function AgentApprovalDetailScreen({
         <PageContent className="flex flex-col gap-6 pb-8">
           <div className="soft-panel rounded-card px-6 py-8 text-center">
             <p className="text-muted-foreground mb-4">No active organization.</p>
-            <Link href="/notifications" className="text-sm text-foreground hover:underline">
-              ← Notifications
+            <Link href="/notifications" className="link-text text-sm whitespace-nowrap">
+              <span aria-hidden="true" className="inline-block whitespace-pre">← </span>Notifications
             </Link>
           </div>
         </PageContent>
@@ -223,8 +223,8 @@ export async function AgentApprovalDetailScreen({
         <PageContent className="flex flex-col gap-6 pb-8">
           <div className="soft-panel rounded-card px-6 py-8 text-center">
             <p className="text-muted-foreground mb-4">Agent creation request not found.</p>
-            <Link href="/notifications" className="text-sm text-foreground hover:underline">
-              ← Notifications
+            <Link href="/notifications" className="link-text text-sm whitespace-nowrap">
+              <span aria-hidden="true" className="inline-block whitespace-pre">← </span>Notifications
             </Link>
           </div>
         </PageContent>
@@ -789,7 +789,7 @@ export async function RegistryPermissionsScreen() {
           <h2 className="text-sm font-semibold text-foreground mb-3">What To Use Instead</h2>
           <div className="flex flex-col gap-3 text-sm text-muted-foreground leading-6">
             <p>
-              Browse published extensions in <Link href="/configuration/extensions/installations" className="text-foreground hover:underline">Installations</Link>,
+              Browse published extensions in <Link href="/configuration/extensions/installations" className="link-text">Installations</Link>,
               then use <span className="text-foreground">Install</span> or <span className="text-foreground">Install &amp; Open Run</span> to bring an extension into the local workspace.
             </p>
             <p>

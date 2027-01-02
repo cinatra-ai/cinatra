@@ -160,9 +160,9 @@ describe("the License row of the extension details window", () => {
     expect(row.value!.className).toContain("wrap-anywhere");
   });
 
-  it("underlines a license link on hover only", () => {
+  it("draws a license link with the one look of a text link", () => {
     const link = column("MIT").value!.querySelector("a")!;
-    expect(link.className.split(" ")).toEqual(["text-primary", "underline-offset-4", "hover:underline"]);
+    expect(link.className).toBe("link-text");
   });
 
   it("has no row when no license is declared", () => {
@@ -206,7 +206,7 @@ describe("a vendor's own license with the address of its text", () => {
     "_blank",
     "noopener noreferrer",
     null,
-    "text-primary underline-offset-4 hover:underline",
+    "link-text",
   ];
 
   it.each([

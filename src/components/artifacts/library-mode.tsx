@@ -535,7 +535,7 @@ function LibraryErrorState() {
       </p>
       <p className="max-w-md text-xs leading-relaxed text-muted-foreground">
         The library source failed.{" "}
-        <Link href="/artifacts" className="text-primary underline-offset-4 hover:underline">
+        <Link href="/artifacts" className="link-text">
           Retry
         </Link>
       </p>

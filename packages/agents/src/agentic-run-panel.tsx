@@ -3688,7 +3688,7 @@ export function AgenticRunPanel({
                   href={seg.href}
                   target="_blank"
                   rel="noreferrer noopener"
-                  className="underline underline-offset-2"
+                  className="link-text"
                 >
                   {seg.value}
                 </Link>
@@ -3705,9 +3705,9 @@ export function AgenticRunPanel({
             (viewerIsAdmin ? (
               <AppRouteLink
                 href={LLM_PROVIDER_SETTINGS_HREF}
-                className="mt-2 inline-flex text-xs font-medium text-primary underline underline-offset-2"
+                className="link-text mt-2 inline-block text-xs whitespace-nowrap"
               >
-                Update your OpenAI API key →
+                Update your OpenAI API key<span aria-hidden="true" className="inline-block whitespace-pre"> →</span>
               </AppRouteLink>
             ) : (
               <p className="mt-2 text-xs text-muted-foreground">
@@ -3722,9 +3722,9 @@ export function AgenticRunPanel({
             (viewerIsAdmin ? (
               <AppRouteLink
                 href={MCP_CONFIG_HREF}
-                className="mt-2 inline-flex text-xs font-medium text-primary underline underline-offset-2"
+                className="link-text mt-2 inline-block text-xs whitespace-nowrap"
               >
-                Check your MCP server configuration →
+                Check your MCP server configuration<span aria-hidden="true" className="inline-block whitespace-pre"> →</span>
               </AppRouteLink>
             ) : (
               <p className="mt-2 text-xs text-muted-foreground">

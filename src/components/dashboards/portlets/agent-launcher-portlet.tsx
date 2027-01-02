@@ -70,7 +70,7 @@ export function AgentLauncherPortlet({ config, inputs, onOutput }: PortletCompon
           {pending ? "Starting…" : "Run agent"}
         </Button>
         {runId && packageName ? (
-          <Link href={buildAgentInstancePath(packageName, runId)} className="text-sm text-primary underline">
+          <Link href={buildAgentInstancePath(packageName, runId)} className="link-text text-sm">
             View run
           </Link>
         ) : null}

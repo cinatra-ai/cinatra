@@ -108,7 +108,7 @@ function BackToRestoreLink() {
   return (
     <Link
       href="/configuration/artifacts?tab=restore"
-      className="text-primary underline-offset-4 hover:underline"
+      className="link-text"
     >
       Back to Restore objects
     </Link>
