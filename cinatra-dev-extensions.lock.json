@@ -430,7 +430,7 @@
     {
       "packageName": "@cinatra-ai/wordpress-agent",
       "repo": "cinatra-ai/wordpress-agent",
-      "resolvedSha": "9adddf1d4c6a0f0622ca09dea29f94405a3f16c7"
+      "resolvedSha": "14028d6f5ec2e642ea46407ade3668966590334b"
     },
     {
       "packageName": "@cinatra-ai/wordpress-assistant-connector",
