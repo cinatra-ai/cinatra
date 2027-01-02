@@ -22,7 +22,9 @@ describe("mock client — extensionInstallAuthorize", () => {
     expect(typeof out.grant).toBe("string");
     expect(out.grant.length).toBeGreaterThan(0);
     expect(out.closure).toEqual([]);
-    expect(typeof out.expires_at).toBe("string");
+    // Unix epoch SECONDS, as the marketplace answers.
+    expect(Number.isInteger(out.expires_at)).toBe(true);
+    expect(out.expires_at).toBeGreaterThan(Math.floor(Date.now() / 1000));
   });
 
   it("returns an exact-key fixture (packageName@version) verbatim", async () => {
@@ -32,7 +34,7 @@ describe("mock client — extensionInstallAuthorize", () => {
       resolved_version: "2.0.0",
       broker_base_url: "https://mk.test/install/v1",
       closure: [{ name: "@scope/dep", version: "1.0.0" }],
-      expires_at: "2026-06-04T00:02:00Z",
+      expires_at: 1_780_000_000,
     };
     const client = createMockMarketplaceMcpClient({
       installAuthorizations: { "@scope/ext@2.0.0": fixture },
@@ -51,7 +53,7 @@ describe("mock client — extensionInstallAuthorize", () => {
       resolved_version: "9.9.9",
       broker_base_url: "https://mk.test/install/v1",
       closure: [],
-      expires_at: "2026-06-04T00:02:00Z",
+      expires_at: 1_780_000_000,
     };
     const client = createMockMarketplaceMcpClient({
       installAuthorizations: { "@scope/ext": fixture },

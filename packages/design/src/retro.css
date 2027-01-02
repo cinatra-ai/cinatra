@@ -2241,8 +2241,9 @@
 
   /* STATE rules. They come after each REMAP rule. */
 
-  /* Card with a footer: the footer band closes the card. */
-  :where([data-theme="retro"]) [data-slot="card"]:where(:has([data-slot="card-footer"])) {
+  /* Card with a footer: the footer band closes the card. The footer of a status
+     box inside the card does not count. */
+  :where([data-theme="retro"]) [data-slot="card"]:where(:has([data-slot="card-footer"]:not([data-slot="connection-status-card"] *))) {
     padding-bottom: 0;
   }
   /* Title of a small card: the small text. */
@@ -2960,6 +2961,59 @@
    the retro card, as before. */
 [data-theme="retro"] [data-corner="box"] {
   border-radius: var(--radius-card);
+}
+
+/* The status box of a connector's setup page (cinatra#8163): a 1px line and no
+   ring or shadow, the small bold heading, and its action across the box. The
+   component is the stock small card, whose look sits in utilities, so these
+   rules sit outside the layers. */
+[data-theme="retro"] [data-slot="connection-status-card"] {
+  gap: 0;
+  overflow: visible;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background-color: var(--surface);
+  padding-top: 15px;
+  padding-bottom: 17px;
+  box-shadow: none;
+  font-size: inherit;
+  line-height: inherit;
+}
+[data-theme="retro"] [data-slot="connection-status-card"] > [data-slot="card-header"] {
+  padding-bottom: 11px;
+}
+[data-theme="retro"] [data-slot="connection-status-card"] [data-slot="card-title"] {
+  font-size: 13px;
+  font-weight: 700;
+  line-height: inherit;
+}
+[data-theme="retro"] [data-slot="connection-status-card"] > [data-slot="card-content"] > div {
+  border-color: var(--line);
+  padding-top: 14px;
+}
+[data-theme="retro"] [data-slot="connection-status-card"] > [data-slot="card-footer"] {
+  display: block;
+  border: 0;
+  background-color: transparent;
+  padding-top: 14px;
+  padding-bottom: 0;
+}
+[data-theme="retro"] [data-slot="connection-status-card"][data-variant="single"] > [data-slot="card-content"] > div {
+  display: block;
+}
+[data-theme="retro"] [data-slot="connection-status-card"][data-variant="single"] > [data-slot="card-footer"] {
+  padding-top: 15px;
+}
+[data-theme="retro"] [data-slot="connection-status-card"][data-variant="single"] > [data-slot="card-footer"] > * {
+  width: 100%;
+}
+/* With no status in play the retro box keeps the empty row of badges, 14px. */
+[data-theme="retro"] [data-slot="connection-status-card"][data-variant="multi"] > [data-slot="card-content"] > div:not(:empty, :has([data-slot="connection-status-badge"])) {
+  padding-top: 28px;
+}
+/* The retro badge keeps the normal word space after a count. */
+[data-theme="retro"] [data-slot="connection-status-badge"] > span {
+  word-spacing: normal;
 }
 
 /* Notifications toolbar and loading rail. */

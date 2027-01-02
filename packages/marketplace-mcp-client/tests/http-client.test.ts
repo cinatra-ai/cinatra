@@ -43,7 +43,11 @@ import {
   MARKETPLACE_BASE_URL,
   whyNothingArrived,
 } from "../src/http-client";
-import { MARKETPLACE_CONNECT_FAILURE, MarketplaceMcpError } from "../src/client";
+import {
+  createMockMarketplaceMcpClient,
+  MARKETPLACE_CONNECT_FAILURE,
+  MarketplaceMcpError,
+} from "../src/client";
 
 describe("createHttpMarketplaceMcpClient", () => {
   beforeEach(() => {
@@ -919,7 +923,7 @@ describe("createHttpMarketplaceMcpClient", () => {
         resolved_version: "1.2.3",
         broker_base_url: "https://marketplace.cinatra.ai/install/v1",
         closure: [{ name: "@scope/dep", version: "1.0.0" }],
-        expires_at: "2026-06-04T00:02:00Z",
+        expires_at: 1_780_000_000,
       },
     });
     const client = createHttpMarketplaceMcpClient({ baseUrl: "https://mk.test" });
@@ -935,6 +939,17 @@ describe("createHttpMarketplaceMcpClient", () => {
     expect(out.broker_base_url).toBe("https://marketplace.cinatra.ai/install/v1");
     expect(out.resolved_version).toBe("1.2.3");
     expect(out.closure).toEqual([{ name: "@scope/dep", version: "1.0.0" }]);
+  });
+
+  it("the stand-in gives the install expiry in the form the real client hands on", async () => {
+    callToolMock.mockResolvedValue({ structuredContent: { expires_at: 1_780_000_000 } });
+    const input = { package_name: "@scope/ext", version: "1.2.3" };
+    const real = await createHttpMarketplaceMcpClient({
+      baseUrl: "https://mk.test",
+    }).extensionInstallAuthorize(input);
+    const standIn = await createMockMarketplaceMcpClient().extensionInstallAuthorize(input);
+    expect(real.expires_at).toBe(1_780_000_000);
+    expect(typeof standIn.expires_at).toBe(typeof real.expires_at);
   });
 
   it("extensionGet not-found result yields MarketplaceMcpError with httpStatus 404 (structuredContent code)", async () => {
