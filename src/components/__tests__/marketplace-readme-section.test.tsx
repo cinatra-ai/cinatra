@@ -17,6 +17,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 import {
   MARKETPLACE_README_BODY_CLASS,
+  MarketplaceReadmeMarkdownBody,
   MarketplaceReadmeMarkdownSection,
   hasRenderableReadmeMarkdown,
 } from "../marketplace-readme-section";
@@ -52,6 +53,22 @@ describe("MarketplaceReadmeMarkdownSection — rendering", () => {
     );
     expect(html).not.toContain("<script");
     expect(html).not.toContain("javascript:");
+  });
+});
+
+describe("a table of a README (cinatra#7866)", () => {
+  const markdown = "Before.\n\n| Key | Value |\n| --- | --- |\n| a | `<table>` |\n\nAfter.";
+
+  // red-first-expect: to have a length of
+  it.each([
+    ["the page", MarketplaceReadmeMarkdownSection],
+    ["the detail dialog", MarketplaceReadmeMarkdownBody],
+  ])("scrolls sideways in a box of its own on %s", (_where, Body) => {
+    const html = renderToStaticMarkup(<Body markdown={markdown} />);
+    expect(html.match(/<div class="my-4 overflow-x-auto"><table>/g) ?? []).toHaveLength(1);
+    expect(html.match(/<\/table><\/div>/g) ?? []).toHaveLength(1);
+    expect(html).toContain("&lt;table&gt;");
+    expect(html).toMatch(/<\/div>\s*<p>After\.<\/p>/);
   });
 });
 
