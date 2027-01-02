@@ -261,7 +261,6 @@ const TITLES: Array<[mark: string, path: string, type: string[]]> = [
   ['data-slot="marketplace-modal-name"', "packages/extensions/src/screens/marketplace-detail-modal.tsx", ["font-sans text-page-title-md font-semibold tracking-normal"]],
   // 36px, line height 1, weight 600.
   ['data-slot="marketplace-rating-average"', "packages/extensions/src/screens/marketplace-detail-modal.tsx", ["font-sans text-4xl leading-none font-semibold"]],
-  ['data-slot="marketplace-review-initials"', "packages/extensions/src/screens/marketplace-detail-modal.tsx", ["font-sans text-sm font-normal"]],
   ['data-slot="scope-assignment-name"', "src/components/scope-assignment/scope-assignment-page.tsx", ["font-sans text-page-title-md font-semibold tracking-normal"]],
   ['data-title="connector-confirm"', "src/components/extensions/schema-config-connector-form.tsx", [""]],
 ];

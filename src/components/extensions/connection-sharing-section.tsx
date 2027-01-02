@@ -115,6 +115,7 @@ import {
   ConnectorSharingPanels,
   type ConnectorSharingPanelView,
 } from "@/components/extensions/connector-sharing-panels";
+import { PAGE_GUTTER } from "@/components/layout/main";
 
 type ConnectionSharingSectionProps = {
   /** The connector package whose OWN connections the actor manages here. */
@@ -123,10 +124,13 @@ type ConnectionSharingSectionProps = {
    * Where this section is mounted. `tab` = the setup page's Sharing tab, whose
    * page shell already holds the Wide column, so the section adds no column or
    * page padding of its own; `standalone` = a page that mounts it directly (the
-   * §II error treatments and the bundled-react setup pages, which own no tab
-   * strip), where the section still carries the Wide column itself.
+   * §II error treatments and a setup page without an installation, which own
+   * no tab strip), where the section still carries the Wide column itself;
+   * `under-page` = below a setup page that brings its own `Main`. The section
+   * stands outside that Main, so an element round it carries the distance from
+   * the sidebar. On the section itself the distance would go into the 768px.
    */
-  variant?: "tab" | "standalone";
+  variant?: "tab" | "standalone" | "under-page";
 };
 
 type PanelData = {
@@ -135,6 +139,12 @@ type PanelData = {
   policy: import("@cinatra-ai/agents/auth-policy").AgentAuthPolicy;
   coOwners: OwnerView[];
   sharingAllowed: boolean;
+};
+
+const SECTION_CLASS = {
+  tab: "flex w-full flex-col gap-4",
+  standalone: "flex w-full max-w-3xl flex-col gap-4 pb-10",
+  "under-page": "mx-auto flex w-full max-w-3xl flex-col gap-4 pb-10",
 };
 
 export async function ConnectionSharingSection({
@@ -304,14 +314,10 @@ export async function ConnectionSharingSection({
     }),
   );
 
-  return (
+  const section = (
     <section
       aria-label="Connection sharing"
-      className={
-        variant === "tab"
-          ? "flex w-full flex-col gap-4"
-          : "mx-auto w-full max-w-3xl px-4 pb-10 sm:px-8 lg:px-6 flex flex-col gap-4"
-      }
+      className={SECTION_CLASS[variant]}
     >
       {/* The heading and the intro sentence are drawn by ConnectorSharingPanels
           itself, above the roll-up and the list, so the conformance harness
@@ -325,4 +331,6 @@ export async function ConnectionSharingSection({
       <ConnectorSharingPanels panels={panelViews} pageShape="single" />
     </section>
   );
+
+  return variant === "under-page" ? <div className={PAGE_GUTTER}>{section}</div> : section;
 }

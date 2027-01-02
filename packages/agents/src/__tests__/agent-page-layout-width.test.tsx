@@ -106,7 +106,7 @@ function shellFor(activeTab: Tab, children?: React.ReactNode): HTMLElement {
 /** The exact class string AgentPageLayout emits for the frame. */
 function expectedFrameClassName(): string {
   return [
-    `mx-auto w-full ${AGENT_FRAME_MAX_WIDTH} px-5 sm:px-8 lg:px-0`,
+    `mx-auto w-full ${AGENT_FRAME_MAX_WIDTH}`,
     "transition-[max-width] duration-200 ease-out",
     ...WIDEN_CLASSES,
   ].join(" ");

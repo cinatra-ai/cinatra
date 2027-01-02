@@ -121,7 +121,9 @@ describe("/agents — the toolbar replaces the strip's trailing rule (cinatra#32
     const strip = container.querySelector(STRIP)!;
     const toolbar = container.querySelector(TOOLBAR)!;
     expect(strip).toBeTruthy();
-    expect(strip.parentElement!.matches(".mx-auto.max-w-7xl.px-5")).toBe(true);
+    // The content sets the width, the page sets the distance to the sidebar.
+    expect(strip.parentElement!.matches(".mx-auto.max-w-7xl")).toBe(true);
+    expect(strip.closest("main")!.matches(".px-5")).toBe(true);
     const all = ordered(container);
     const stripEnd = Math.max(...Array.from(strip.querySelectorAll("*")).map((el) => all.indexOf(el)), all.indexOf(strip));
     const toolbarAt = all.indexOf(toolbar);

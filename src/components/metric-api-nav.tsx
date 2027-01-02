@@ -13,7 +13,7 @@ type MetricApiNavProps = {
 // the sidebar sub-items, so their labels and targets stay in lockstep.
 export function MetricApiNav({ activeTab }: MetricApiNavProps) {
   return (
-    <div className="mx-auto mb-4 w-full max-w-7xl px-5 sm:px-8 lg:px-0">
+    <div className="mx-auto mb-4 w-full max-w-7xl">
       <Tabs value={activeTab}>
         <TabsListRow>
           {ANALYTICS_NAV.map((item) => (

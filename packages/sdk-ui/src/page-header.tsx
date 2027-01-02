@@ -86,7 +86,7 @@ export function PageHeader({
   return (
     <header
       className={cn(
-        "mx-auto mb-6 w-full max-w-7xl px-5 sm:px-8 lg:px-0",
+        "mx-auto mb-6 w-full max-w-7xl",
         className,
       )}
     >

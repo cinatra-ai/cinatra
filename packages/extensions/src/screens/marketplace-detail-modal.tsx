@@ -40,6 +40,7 @@ import {
   DialogClose,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
@@ -842,14 +843,9 @@ function ReviewItem({ review, isLast }: { review: MarketplaceDetailReview; isLas
   const { bg, fg } = ACCENT_PALETTE[deriveExtensionAccent(review.author)];
   return (
     <li className={cn("flex gap-3.25 py-3.75", !isLast && "border-b border-line")}>
-      <span
-        aria-hidden="true"
-        data-slot="marketplace-review-initials"
-        className="flex size-9.5 shrink-0 items-center justify-center rounded-full font-sans text-sm font-normal"
-        style={{ background: bg, color: fg }}
-      >
-        {reviewInitials(review.author)}
-      </span>
+      <Avatar size="lg" aria-hidden="true">
+        <AvatarFallback style={{ background: bg, color: fg }}>{reviewInitials(review.author)}</AvatarFallback>
+      </Avatar>
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
           <span className="text-sm font-bold text-foreground">{review.author}</span>

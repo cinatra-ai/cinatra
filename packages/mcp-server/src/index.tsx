@@ -63,10 +63,12 @@ import {
   type DelegatedChatAdmissionSnapshot,
 } from "./delegated-chat-admission";
 import { grantDevAdminBypassThroughPort } from "./dev-admin-bypass";
+import { PageContent } from "@/components/page-content";
 import { PageHeader } from "@/components/page-header";
 import { PasswordToggleA11y } from "@/components/password-toggle-a11y";
 import { getLlmMcpCredentials, getLlmMcpAccessStatus, writeLlmMcpCredentials, getTrustedTokenOrigins, DEFAULT_MCP_AUTH_SCOPES } from "./llm-credentials";
 import { z } from "zod";
+import { Main } from "@/components/layout/main";
 
 const SELF_MCP_CLIENT_ID = "cinatra-app-mcp-client";
 const SELF_MCP_CLIENT_NAME = "Cinatra App MCP Client";
@@ -1277,13 +1279,12 @@ export function createMcpServerMount(options: CreateMcpServerMountOptions) {
       : null;
 
     return (
-      <main className="min-h-screen px-5 py-8 sm:px-8 lg:px-6 lg:py-6">
-        <div className="mx-auto flex w-full max-w-5xl flex-col gap-6">
-          <PageHeader
-            title="MCP server"
-            description="Configure the application-wide Cinatra MCP server, discovery metadata, and OAuth clients that can reach it."
-          />
-
+      <Main className="min-h-screen">
+        <PageHeader
+          title="MCP server"
+          description="Configure the application-wide Cinatra MCP server, discovery metadata, and OAuth clients that can reach it."
+        />
+        <PageContent className="flex flex-col gap-6 pb-8">
           <section className="flex flex-col gap-6">
             <div className="grid gap-3 text-sm text-muted-foreground">
               <div className="flex items-center justify-between gap-4">
@@ -1391,8 +1392,8 @@ export function createMcpServerMount(options: CreateMcpServerMountOptions) {
 
           </section>
 
-        </div>
-      </main>
+        </PageContent>
+      </Main>
     );
   }
 
@@ -1413,7 +1414,7 @@ export function createMcpServerMount(options: CreateMcpServerMountOptions) {
     }
 
     return (
-      <main className="flex min-h-screen items-center justify-center px-5 py-8 sm:px-8 lg:px-6 lg:py-6">
+      <Main className="flex min-h-screen items-center justify-center">
         <div className="w-full max-w-md">
           <Card className="border-line bg-surface backdrop-blur-none">
             <CardContent className="grid gap-5 p-6 sm:p-8">
@@ -1444,7 +1445,7 @@ export function createMcpServerMount(options: CreateMcpServerMountOptions) {
             </CardContent>
           </Card>
         </div>
-      </main>
+      </Main>
     );
   }
 
@@ -1452,7 +1453,7 @@ export function createMcpServerMount(options: CreateMcpServerMountOptions) {
     const [{ path }] = await Promise.all([props.params, requireMountedSession(options.getSession, handshakeBasePath)]);
 
     return (
-      <main className="min-h-screen px-5 py-8 sm:px-8 lg:px-6 lg:py-6">
+      <Main className="min-h-screen">
         <div className="mx-auto flex w-full max-w-5xl flex-col gap-6">
           <Card className="border-line bg-surface backdrop-blur-none">
             <CardContent className="p-6">
@@ -1467,7 +1468,7 @@ export function createMcpServerMount(options: CreateMcpServerMountOptions) {
             </CardContent>
           </Card>
         </div>
-      </main>
+      </Main>
     );
   }
 
@@ -1479,20 +1480,17 @@ export function createMcpServerMount(options: CreateMcpServerMountOptions) {
       : [];
     const llmAccessStatus = await getLlmMcpAccessStatus();
 
+    // The tab of a page that has its own Main: no Main here.
     return (
-      <main className="min-h-screen px-5 py-8 sm:px-8 lg:px-6 lg:py-6">
-        <div className="mx-auto flex w-full max-w-5xl flex-col gap-6">
-          <McpClientsDashboard
-            authBasePath={authBasePath}
-            clients={clients}
-            detailBasePath={`${adminBasePath}/clients`}
-            defaultScope={defaultScope}
-            connectedProviders={connectedProviders}
-            llmAccessStatus={llmAccessStatus.providers}
-            llmAccessPath={`${adminBasePath}/llm-access`}
-          />
-        </div>
-      </main>
+      <McpClientsDashboard
+        authBasePath={authBasePath}
+        clients={clients}
+        detailBasePath={`${adminBasePath}/clients`}
+        defaultScope={defaultScope}
+        connectedProviders={connectedProviders}
+        llmAccessStatus={llmAccessStatus.providers}
+        llmAccessPath={`${adminBasePath}/llm-access`}
+      />
     );
   }
 
@@ -1506,15 +1504,15 @@ export function createMcpServerMount(options: CreateMcpServerMountOptions) {
     }
 
     return (
-      <main className="min-h-screen px-5 py-8 sm:px-8 lg:px-6 lg:py-6">
-        <div className="mx-auto flex w-full max-w-5xl flex-col gap-6">
+      <Main className="min-h-screen">
+        <PageContent className="flex flex-col gap-6 pb-8">
           <McpClientDetailManager
             authBasePath={authBasePath}
             client={client}
             listHref={`${adminBasePath}/clients`}
           />
-        </div>
-      </main>
+        </PageContent>
+      </Main>
     );
   }
 
@@ -1530,7 +1528,7 @@ export function createMcpServerMount(options: CreateMcpServerMountOptions) {
     const client = clientId ? await fetchOAuthClientPublic(options.auth, clientId) : null;
 
     return (
-      <main className="min-h-screen px-5 py-8 sm:px-8 lg:px-6 lg:py-6">
+      <Main className="min-h-screen">
         <div className="mx-auto flex w-full max-w-5xl flex-col gap-6">
           <McpConsentScreen
             authBasePath={authBasePath}
@@ -1539,7 +1537,7 @@ export function createMcpServerMount(options: CreateMcpServerMountOptions) {
             queryString={queryString}
           />
         </div>
-      </main>
+      </Main>
     );
   }
 

@@ -161,6 +161,11 @@ export default async function ConnectorDispatchPage(props: DispatchPageProps) {
   const sharingTab = (
     <ConnectionSharingSection packageId={packageId} variant="tab" />
   );
+  // And under a setup page that brings its own Main: there the section stands
+  // outside Main, so it carries the distance from the sidebar itself.
+  const sharingUnderPage = (
+    <ConnectionSharingSection packageId={packageId} variant="under-page" />
+  );
 
   // THE TRAIL'S OWN NAMES (cinatra#3215). The ratified components drawing wants
   // the crumb for an entity to read that entity's display name at every
@@ -444,7 +449,7 @@ export default async function ConnectorDispatchPage(props: DispatchPageProps) {
     <div className="relative">
       {crumbTrail}
       {setupPage}
-      {sharingSection}
+      {sharingUnderPage}
     </div>
   );
 }
