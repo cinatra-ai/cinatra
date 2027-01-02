@@ -192,14 +192,3 @@ export function pinnedAttachmentStatement(provider: StatedProvider): PinnedState
 export function statedAttachmentInput(provider: StatedProvider): LlmAttachmentInputSurface {
   return pinnedAttachmentStatement(provider).attachmentInput;
 }
-
-/** The models the provider's pinned connector allows, as its own manifest lists them. */
-export function pinnedAllowedModels(provider: StatedProvider): string[] {
-  const folders = packFolders().filter((folder) => declaredProvider(folder) === provider);
-  expect(folders, `exactly one pinned connector may declare the provider ${provider}`).toHaveLength(1);
-  const manifest = readJson(path.join(folders[0] as string, "package.json")) as {
-    cinatra?: { llmProvider?: { models?: { allowed?: unknown } } };
-  };
-  const allowed = manifest.cinatra?.llmProvider?.models?.allowed;
-  return Array.isArray(allowed) ? allowed.filter((model): model is string => typeof model === "string") : [];
-}

@@ -13,11 +13,11 @@ import {
   manifestToModelText,
 } from "../attachments/resolve-attachments";
 import type { LlmAttachmentRef } from "../types";
+import { GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS } from "@/lib/generated/extensions.server";
 import {
   AVAILABLE_PROVIDERS,
   STATED_PROVIDERS,
   lacksOptionalConnector,
-  pinnedAllowedModels,
   pinnedAttachmentStatement,
   statedAttachmentInput,
 } from "./helpers/provider-attachment-statements";
@@ -358,11 +358,15 @@ describe("stated attachment rules (cinatra#5113)", () => {
     });
   }
 
-  // What a person sees of the pinned statement: a file goes along to every
-  // model the connector allows. The list is the connector's own.
+  // Core combines two pinned facts: the models it offers for a connector (its
+  // generated declarations) and the statement it decides by. They agree.
   it("through the pinned openai statement, a file goes along to every model the connector allows", () => {
     const declared = statedAttachmentInput("openai");
-    const models = pinnedAllowedModels("openai");
+    const declarations = Object.values(GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS) as Array<{
+      provider?: string;
+      models?: { allowed?: string[] };
+    }>;
+    const models = declarations.find((entry) => entry.provider === "openai")?.models?.allowed ?? [];
     expect(models.length).toBeGreaterThan(0);
     const refused = models.filter(
       (model) => !decideAttachment({ provider: "openai", model, mime: "application/pdf", declared }).ingestible,
