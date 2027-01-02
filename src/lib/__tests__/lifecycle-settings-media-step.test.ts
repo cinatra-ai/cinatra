@@ -64,6 +64,7 @@ const world = vi.hoisted(() => ({
     id: "run-1",
     orgId: "org-1",
     runBy: "user-1",
+    oboCeiling: [{ tier: "organization", id: "org-1" }],
     sourceType: null,
     templateId: null,
     projectId: "project-1",

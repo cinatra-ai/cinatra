@@ -142,7 +142,7 @@ const RUN = {
   packageVersion: "2.0.0",
   versionId: null,
   dependentInstallId: "install-parent",
-  oboCeiling: null,
+  oboCeiling: [{ tier: "organization", id: "org-1" }],
 };
 const KEY_BEFORE = process.env.CINATRA_CONTEXT_ATTEST_KEY;
 const UNDECLARED = "extension_tool: `name` must be one of the calling extension's own declared tools";

@@ -56,7 +56,7 @@ vi.mock("@/lib/artifacts/artifact-revision-append", () => ({
 
 import { POST } from "@/app/api/agents/passthrough/route";
 
-const RUN = { id: "run-1", orgId: "org-1", runBy: "user-1", templateId: "template-1", packageVersion: null, oboCeiling: null };
+const RUN = { id: "run-1", orgId: "org-1", runBy: "user-1", templateId: "template-1", packageVersion: null, oboCeiling: [{ tier: "organization", id: "org-1" }] };
 const call = async (tool: string, input: Record<string, unknown> = {}, step: Record<string, string> = {}) => {
   const res = await POST(new Request("http://localhost/api/agents/passthrough", {
     method: "POST",
