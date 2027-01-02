@@ -1208,7 +1208,7 @@ describe("cinatra#5983: the first publishing call's time", () => {
 describe("cinatra#6042: the released decision a resume names", () => {
   const read = async (row: Record<string, unknown> | null) => {
     const store = await import("../publish-decision-store");
-    answers.select = async () => (row === null ? [] : [{ id: "d1", callsInFlight: null, firstCallAt: null, heldCallsLeg: null, ...row }]);
+    answers.select = async () => (row === null ? [] : [{ id: "d1", callsInFlight: null, firstCallAt: null, ...row }]);
     return store.readUnusedReleasedDecisionId("run-1");
   };
 
@@ -1236,8 +1236,9 @@ describe("cinatra#6042: the released decision a resume names", () => {
     await read(null);
     const [mine, myOrder] = [rendered(calls.where.at(-1)), calls.orderByArgs.at(-1)!.map((t) => rendered(t).sql)];
     expect(myOrder).toEqual(checkOrder);
-    // The run, and the run's current attempt; the call check also names the step and leaves out stops for held calls.
+    // The run, and the run's current attempt; stops for held calls are left out. The call check also names the step.
     expect(mine.params).toEqual(["run-1"]);
+    expect(mine.sql).toContain('"held_calls_leg" is null');
     const attempt = check.sql.slice(check.sql.indexOf("coalesce("));
     expect(mine.sql).toContain(attempt);
   });
