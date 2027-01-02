@@ -91,23 +91,29 @@ function withoutLastSpaces(text: string, count: number): string {
  * A marker never hides a line break or the start of a line: a match over
  * several lines gets one marker for each line, behind the spaces and the `>` of
  * that line. So marked reads the same quotes, lists and code blocks as without
- * markers. The first marker holds the markup, the others hold text only.
+ * markers. The first marker holds the markup, the others hold text only. They
+ * become nothing where the first one is drawn. Where it is not (it stands in a
+ * code block that ends before them), each of them becomes its own text.
  */
 function createMarkers() {
   const name = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
   const pattern = new RegExp(`%%M${name}x(\\d+)%%`, "g");
-  const marks: { html: string | null; label: string; written: string; added: number }[] = [];
+  const marks: { html: string | null; first: number; label: string; written: string; added: number }[] = [];
 
-  /** Give each marker back in one form. The markup of a further line is none, its line break included. */
+  /** Give each marker back in one form. */
   function replaced(text: string, form: "html" | "label" | "written"): string {
     let out = "";
     let from = 0;
+    const drawn = new Set([...text.matchAll(pattern)].map((match) => Number(match[1])));
     for (const match of text.matchAll(pattern)) {
       const mark = marks[Number(match[1])];
       if (!mark) continue;
       const between = text.slice(from, match.index);
-      if (form === "html") out += mark.html === null ? between.trimEnd() : between + mark.html;
-      else out += withoutLastSpaces(between, mark.added) + mark[form];
+      if (form !== "html") out += withoutLastSpaces(between, mark.added) + mark[form];
+      else if (mark.html !== null) out += between + mark.html;
+      // A further line of a drawn match: its line break goes too.
+      else if (drawn.has(mark.first)) out += between.trimEnd();
+      else out += between + escapeHtml(mark.written);
       from = match.index + match[0].length;
     }
     return out + text.slice(from);
@@ -130,9 +136,10 @@ function createMarkers() {
     const lines = cutLines(toWritten(match), offset, source);
     const { html, label } = prepare(ownText(lines), (part) => ownText(cutLines(toLabel(part), offset, source)));
     const labels = label.split("\n");
+    const first = marks.length;
     return lines
       .map(({ start, added, text }, i) => {
-        marks.push({ html: i === 0 ? html : null, label: labels[i] ?? "", written: text, added });
+        marks.push({ html: i === 0 ? html : null, first, label: labels[i] ?? "", written: text, added });
         return `${start}%%M${name}x${marks.length - 1}%%`;
       })
       .join("\n");

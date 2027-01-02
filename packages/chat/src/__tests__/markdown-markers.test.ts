@@ -157,6 +157,17 @@ describe("a prepared part over several lines", () => {
     expect(code(text).map(({ kept }) => kept)).toEqual(["echo $$", "kill $$"]);
   });
 
+  it.each([
+    ["an indented code block", "Run:\n\n    echo $$\n\nthen\n\n    kill $$", ["echo $$"], ["Run:", "then", "kill $$"]],
+    ["an indented code block before a text", "    echo $$\n\nThe shell prints $$ here.", ["echo $$"], ["The shell prints $$", "here."]],
+    ["a quote with an open fence", "> ```sh\n> echo $$\n\nThe <i shell & $$ here.", ["echo $$"], ["The <i shell & $$", "here."]],
+  ])("keeps the text behind %s", (_name, text, blocks, words) => {
+    const box = draw(text);
+    expect(code(text).slice(0, 1).map(({ kept }) => kept.trim())).toEqual(blocks);
+    expect(box.querySelectorAll(".katex")).toHaveLength(0);
+    for (const word of words) expect(box.textContent).toContain(word);
+  });
+
   it("draws the link with a label over two lines in a quote without the quote mark", () => {
     const box = draw("> a [b\n> c](/campaigns/7) d");
     expect(box.querySelector("blockquote a")?.textContent).toBe("b\nc");
