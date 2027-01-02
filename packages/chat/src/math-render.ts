@@ -4,7 +4,7 @@
 import katex from "katex";
 
 /** Puts a marker in the place of `match`. `draw` gets the match as it was written. */
-type Mark = (match: string, offset: number, source: string, draw: (written: string) => { html: string }) => string;
+type Mark = (match: string, draw: (written: string) => { html: string }) => string;
 
 const DISPLAY_RE = /\$\$([\s\S]+?)\$\$/g;
 // Conservative inline pattern: requires a boundary char before $, non-space
@@ -35,12 +35,12 @@ function renderMath(src: string, displayMode: boolean): string {
 export function preprocessMath(text: string, mark: Mark): string {
   // Display math first (greedier marker), so $$ does not interfere with $ inline.
   return text
-    .replace(DISPLAY_RE, (match: string, _src: string, offset: number, source: string) =>
-      mark(match, offset, source, (written) => ({
+    .replace(DISPLAY_RE, (match) =>
+      mark(match, (written) => ({
         html: `<div class="my-3 overflow-x-auto">${renderMath(written.slice(2, -2).trim(), true)}</div>`,
       })),
     )
-    .replace(INLINE_RE, (match: string, pre: string, _src: string, offset: number, source: string) =>
-      pre + mark(match.slice(pre.length), offset + pre.length, source, (written) => ({ html: renderMath(written.slice(1, -1).trim(), false) })),
+    .replace(INLINE_RE, (match: string, pre: string) =>
+      pre + mark(match.slice(pre.length), (written) => ({ html: renderMath(written.slice(1, -1).trim(), false) })),
     );
 }

@@ -43,10 +43,6 @@ import type { DetectedWidget } from "./widget-runtime";
 
 const APP_ROUTES = "campaigns|content|sources|accounts|contacts|transcript-generators";
 
-/** The white space and the `>` at the start of the line on which `index` stands. */
-const lineStart = (text: string, index: number) =>
-  /^[ \t>]*/.exec(text.slice(text.lastIndexOf("\n", index - 1) + 1, index))?.[0] ?? "";
-
 /**
  * The markers that stand for prepared markup (an app link, a formula) while
  * marked parses the text. A marker becomes markup only in element content. In
@@ -57,34 +53,25 @@ const lineStart = (text: string, index: number) =>
 function createMarkers() {
   const name = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
   const pattern = new RegExp(`%%M${name}x(\\d+)%%`, "g");
-  const marks: { html: string; label: string; written: string; start: string }[] = [];
+  const marks: { html: string; label: string; written: string }[] = [];
 
   const toHtml = (text: string) => text.replace(pattern, (_marker, i: string) => marks[Number(i)].html);
   const toLabel = (text: string) => text.replace(pattern, (_marker, i: string) => marks[Number(i)].label);
   const toWritten = (text: string) => text.replace(pattern, (_marker, i: string) => marks[Number(i)].written);
 
-  /** What marked took off the first line of a match (a quote, an indent) comes off its other lines too. */
-  const toCode = (text: string) =>
-    text.replace(pattern, (_marker, i: string, offset: number) => {
-      const { written, start } = marks[Number(i)];
-      const kept = lineStart(text, offset);
-      const gone = start.endsWith(kept) ? start.slice(0, start.length - kept.length) : "";
-      const [first, ...rest] = written.split(/\r\n?|\n/);
-      return [first, ...rest.map((line) => (line.startsWith(gone) ? line.slice(gone.length) : gone.startsWith(line) ? "" : line))].join("\n");
-    });
-
-  /** Put a marker in the place of `match`, which stands at `offset` of `source`. */
-  function mark(match: string, offset: number, source: string, draw: (written: string) => { html: string; label?: string }): string {
+  /** Put a marker in the place of `match`. `draw` gets the match as it was written. */
+  function mark(match: string, draw: (written: string) => { html: string; label?: string }): string {
     const written = toWritten(match);
     const { html, label = written } = draw(written);
-    marks.push({ html, label, written, start: written.includes("\n") ? lineStart(source, offset) : "" });
+    marks.push({ html, label, written });
     return `%%M${name}x${marks.length - 1}%%`;
   }
 
-  return { mark, toHtml, toLabel, toWritten, toCode };
+  return { mark, toHtml, toLabel, toWritten };
 }
 
-function createMarkedInstance(theme: ThemeName = "github-light", appLinksInNewTab = false) {
+/** `plain` is the text before any marker stands in it. */
+function createMarkedInstance(plain: string, theme: ThemeName = "github-light", appLinksInNewTab = false) {
   const markers = createMarkers();
 
   function appLink(href: string, label: string): { html: string; label: string } {
@@ -129,6 +116,30 @@ function createMarkedInstance(theme: ThemeName = "github-light", appLinksInNewTa
     appLinksInNewTab,
   });
 
+  // The text of each code block in `plain`, in document order. It is read only
+  // when a code block holds a marker, and once for a message.
+  let plainBlocks: string[] | undefined;
+  function readPlainBlocks(): string[] {
+    const blocks: string[] = [];
+    md.walkTokens(md.lexer(plain), (token) => {
+      if (token.type === "code") blocks.push(token.text);
+    });
+    return blocks;
+  }
+
+  let blockIndex = 0;
+  /** The text of the next code block as it was written, without the quote or the indent around the block. */
+  function codeText(text: string): string {
+    const index = blockIndex++;
+    const written = markers.toWritten(text);
+    if (written === text) return text;
+    plainBlocks ??= readPlainBlocks();
+    const block = plainBlocks[index];
+    // Where a match reaches over a code fence, the two texts have other blocks.
+    const signs = (code: string) => code.replace(/[\s>]/g, "");
+    return block !== undefined && signs(block) === signs(written) ? block : written;
+  }
+
   // Each value that a renderer writes into an attribute gets its markers back
   // as plain text BEFORE the renderer checks and escapes it. A code block also
   // keeps its source in an attribute, so it gets the text as it was written.
@@ -139,7 +150,7 @@ function createMarkedInstance(theme: ThemeName = "github-light", appLinksInNewTa
         if (token.title) token.title = markers.toLabel(token.title);
         if (token.type === "image") token.text = markers.toLabel(token.text);
       } else if (token.type === "code") {
-        token.text = markers.toCode(token.text);
+        token.text = codeText(token.text);
         if (token.lang) token.lang = markers.toWritten(token.lang);
       }
     },
@@ -158,8 +169,6 @@ export function renderMarkdown(
   /** The embedded conversation: an app page must not open inside the frame. */
   appLinksInNewTab = false,
 ) {
-  const { md, markers, appLink } = createMarkedInstance(theme, appLinksInNewTab);
-
   // Strip mermaid fenced blocks so marked never sees them — they are rendered
   // separately as MermaidBlock React components beside the markdown HTML.
   // Also strip [chart:{...}] embeds and ```chart``` fenced blocks — rendered
@@ -171,21 +180,23 @@ export function renderMarkdown(
   );
 
   // Pre-process: strip widget/confirm markers and extract app link placeholders.
-  let cleaned = stripped
+  const plain = stripped
     .replace(/\[widget:[a-z0-9.-]+:[a-f0-9-]{36}\]/gi, "")
-    .replace(/\[confirm-[a-z_-]+:[a-f0-9-]{36}\]/gi, "")
+    .replace(/\[confirm-[a-z_-]+:[a-f0-9-]{36}\]/gi, "");
+  const { md, markers, appLink } = createMarkedInstance(plain, theme, appLinksInNewTab);
+  let cleaned = plain
     // Strip bare URL lines only if they match a widget detector (rendered as embed).
     // Also handles lines inside blockquotes ("> /campaigns/...").
-    .replace(new RegExp(`^(?:>\\s*)*[#"']*\\/?(?:${APP_ROUTES})\\/[^\\s"']*["']?$`, "gm"), (line: string, offset: number, source: string) => {
+    .replace(new RegExp(`^(?:>\\s*)*[#"']*\\/?(?:${APP_ROUTES})\\/[^\\s"']*["']?$`, "gm"), (line) => {
       const trimmed = line.replace(/^[>\s#"']+|["']+$/g, "").trim();
       const hasWidget = detectWidgets(trimmed).length > 0;
       if (hasWidget) return "";
       const path = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
-      return markers.mark(line, offset, source, () => appLink(path, path));
+      return markers.mark(line, () => appLink(path, path));
     })
     // Convert markdown links to app routes into placeholders.
-    .replace(new RegExp(`\\[([^\\]]*)\\]\\(([#/]*(?:${APP_ROUTES})\\/[^)]+)\\)`, "g"), (match: string, label: string, address: string, offset: number, source: string) =>
-      markers.mark(match, offset, source, () => appLink(markers.toLabel(address).replace(/^#/, ""), markers.toLabel(label))),
+    .replace(new RegExp(`\\[([^\\]]*)\\]\\(([#/]*(?:${APP_ROUTES})\\/[^)]+)\\)`, "g"), (match: string, label: string, address: string) =>
+      markers.mark(match, () => appLink(markers.toLabel(address).replace(/^#/, ""), markers.toLabel(label))),
     );
 
   // Pre-process math: replace $$...$$ and $...$ with placeholders before marked

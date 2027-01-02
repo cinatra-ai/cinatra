@@ -163,7 +163,7 @@ describe("a prepared part over several lines", () => {
   });
 });
 
-describe("a match with a pipe outside it, in a code block", () => {
+describe("the start of each line in a code block with matches over several lines", () => {
   /** What the block shows and what its copy holds, with `@@` for `$$`. */
   const block = (text: string) => code(text).map((part) => JSON.stringify(part).replaceAll("$$", "@@"));
 
@@ -173,20 +173,28 @@ describe("a match with a pipe outside it, in a code block", () => {
     ["a quote", "> ```\n> \tps | grep $$\n> \t  kill $$\n> ```"],
     ["a list", "- ```\n    ps | grep $$\n     kill $$\n  ```"],
     ["lines that begin with a quote sign", "```\n> a | $$\n> b $$\n```"],
-  ])("keeps the start of each line: %s", (_name, text) => {
+    ["a match that begins where another one ends", "```sh\nif true; then echo $$\n  kill $$; echo $$\n  wait $$\nfi\n```"],
+    ["a line with a tab in a list", "- ```sh\n  echo $$\n\tkill $$\n  ```"],
+    ["a quote with uneven spaces", "> ```sh\n> echo $$\n>kill $$\n> ```"],
+    ["an indented block on the line of its list marker", "-     echo $$\n      kill $$"],
+  ])("is as it was written: %s", (_name, text) => {
     expect(block(text)).toHaveLength(1);
     expect(block(text)).toEqual(block(text.replaceAll("$$", "@@")));
   });
 
-  it("keeps the start of each line in any block", () => {
+  it.each([
+    ["at top level", "", ["", ""]],
+    ["in a quote", "> ", ["> ", ">"]],
+    ["in a list", "- ", ["  ", "  "]],
+  ])("is as it was written in generated blocks %s", (_where, lead, starts) => {
     let seed = 7;
     const pick = (choices: string[]) => choices[(seed = (seed * 16807) % 2147483647) % choices.length];
     for (let i = 0; i < 300; i += 1) {
       const start = () => pick(["", "\t", "  ", " \t", "    ", "> ", ">\t", "\t\t"]);
       // Two lines with a pipe are read as a table, in a code block too, so one line has one.
-      const line = () => start() + pick(["a", "$$", "x $$ y"]);
+      const line = () => start() + pick(["a", "$$", "x $$ y", "$$ a $$", "$$ a $$; b $$"]);
       const piped = () => start() + pick(["ps | b", "$$ | c", "d | $$"]);
-      const text = ["```", ...[0, 1, 2, 3].map((at) => (at === i % 4 ? piped() : line())), "```"].join("\n");
+      const text = [`${lead}\`\`\``, ...[0, 1, 2, 3].map((at) => pick(starts) + (at === i % 4 ? piped() : line())), `${starts[0]}\`\`\``].join("\n");
       expect(block(text)).toEqual(block(text.replaceAll("$$", "@@")));
     }
   });
