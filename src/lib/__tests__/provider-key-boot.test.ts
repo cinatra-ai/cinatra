@@ -117,8 +117,8 @@ describe("the environment key after boot", () => {
     expect(await adapter()).not.toBeNull();
     const row = JSON.parse(table.rows.get(ROW) ?? "null") as { apiKey?: Record<string, unknown> };
     expect(Object.keys(row.apiKey ?? {}).sort()).toEqual(["ciphertext", "iv"]);
-    expect([...table.rows.values()].join("\\n")).not.toContain(KEY);
-    expect(printed.join("\\n")).not.toContain(KEY);
+    expect([...table.rows.values()].join("\n")).not.toContain(KEY);
+    expect(printed.join("\n")).not.toContain(KEY);
   });
 
   it("gives the agent creation the default model a person chose in the connector", async () => {

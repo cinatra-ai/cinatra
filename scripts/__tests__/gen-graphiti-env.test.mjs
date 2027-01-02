@@ -494,8 +494,10 @@ describe("the materialization seam", () => {
       }),
     });
 
-    expect(result.ran).toBe(false);
-    expect(runs).toEqual([]);
+    expect(result.ran).toBe(true);
+    expect(runs).toHaveLength(1);
+    // Compose leaves a container that exists as it is.
+    expect(runs[0].args.slice(-4)).toEqual(["up", "-d", "--no-recreate", "graphiti"]);
     expect(warns.join("\n")).toContain("NOT recreating");
   });
 
@@ -560,7 +562,8 @@ describe("the materialization seam", () => {
         storedReadFailed: true,
       }),
     });
-    expect(result.ran).toBe(false);
+    expect(runs).toHaveLength(1);
+    expect(runs[0].args.slice(-4)).toEqual(["up", "-d", "--no-recreate", "graphiti"]);
     expect(warns.join("\n")).toContain("no key to put in its place");
   });
 

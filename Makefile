@@ -28,17 +28,15 @@ check:
 	node scripts/check-services.mjs
 
 # Start infrastructure and the app.
-# The knowledge-graph provider key reaches the indexer AFTER the stack is up,
-# and never through a file (cinatra#2582): `npm run kg:up` resolves the key from
-# the app's stored configuration in memory and re-runs `docker compose up` for
-# the graphiti service alone with the key set in that command's environment.
-# `docker/graphiti/.graphiti.env` is not written and is never present; any
-# leftover from the old road is deleted on sight and announced.
-# It runs AFTER the whole-stack `up` on purpose: the app database is part of
-# this stack, so resolving the key before it starts asked a database that was
-# not up yet and a first cold bring-up always came out keyless. Non-fatal (`-`):
-# a keyless install, or one whose configuration cannot be read, reports the
-# state and the bring-up continues.
+# The knowledge-graph indexer is not part of the whole-stack `up`: `npm run kg:up`
+# alone starts, keeps or changes it (cinatra#5114), so a running one keeps its
+# key. The key never goes through a file (cinatra#2582): kg:up asks the running
+# application for it and hands it to its own `docker compose up` of the
+# graphiti service. While the application is not running, an indexer that exists
+# is left as it is and a missing one is started without a key; run
+# `npm run kg:up` once the application runs. Any
+# `docker/graphiti/.graphiti.env` left over from the old road is deleted on
+# sight and announced. Non-fatal (`-`): the bring-up continues.
 # The `wayflow` profile brings up the agent runtime with the stack (cinatra#2654):
 # agent runs hit it on :3010 and fail with ECONNREFUSED when it is absent, so it
 # belongs to the default bring-up, not to an undocumented extra command.
@@ -67,12 +65,9 @@ check:
 # target still collides on the stack's other fixed host ports — wayflow 3010,
 # verdaccio 4873, postgres 5434, neo4j, graphiti. Two-lane whole-stack bring-up
 # is not supported yet; `pnpm dev` per lane is.
-# docker-compose.yml writes out the keyless value of each provider setting, so
-# this whole-stack `up` starts the knowledge-graph indexer KEYLESS whatever the
-# operator's shell holds, and `kg:up` below is the one step that hands it the key
-# the app actually stored (cinatra#2582).
+# The service list is read first, so a list that cannot be read stops the chain.
 dev:
-	CINATRA_COMPOSE_ENV="$$(node scripts/dev-compose-env.mjs --require-manageable)" && eval "$$CINATRA_COMPOSE_ENV" && docker compose -f docker-compose.yml -f docker-compose.dev.yml --profile wayflow up -d
+	CINATRA_COMPOSE_ENV="$$(node scripts/dev-compose-env.mjs --require-manageable)" && eval "$$CINATRA_COMPOSE_ENV" && STACK="$$(docker compose -f docker-compose.yml -f docker-compose.dev.yml --profile wayflow config --services)" && docker compose -f docker-compose.yml -f docker-compose.dev.yml --profile wayflow up -d $$(echo "$$STACK" | grep -vx graphiti)
 	-npm run --silent kg:up
 	pnpm dev
 

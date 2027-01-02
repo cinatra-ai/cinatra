@@ -129,13 +129,6 @@ async function OpenAIModalContent() {
   // Masked identification of the key actually in use (cinatra#1690) — masked
   // SERVER-side; the raw key never reaches the client.
   const maskedApiKey = maskApiKey(configuredConnection?.apiKey);
-  // With no saved default model the picker shows "Latest", as the connector's own
-  // page does (cinatra#5115: core keeps no default model id).
-  const storedModel = connection?.defaultModel ?? "";
-  const latestModel = configuredConnection
-    ? await openai.resolveOpenAIDefaultModel({ ...configuredConnection, defaultModel: undefined })
-    : defaultModelIdFor("openai");
-
   let availableModels = connection?.availableModels ?? configuredConnection?.availableModels ?? [];
   if (configuredConnection?.apiKey) {
     try {
@@ -150,6 +143,13 @@ async function OpenAIModalContent() {
       // Keep the last validated model list if the live refresh fails.
     }
   }
+  // With no saved default model the picker shows "Latest", as the connector's own
+  // page does (cinatra#5115: core keeps no default model id).
+  const storedModel = connection?.defaultModel ?? "";
+  const latestModel = configuredConnection
+    ? await openai.resolveOpenAIDefaultModel({ ...configuredConnection, defaultModel: undefined })
+    : defaultModelIdFor("openai");
+
   availableModels = openai.filterVisibleOpenAIModels(availableModels);
   const selectableModels = new Set(openai.filterSelectableOpenAIModels(availableModels));
   const promptCachingEnabled = configuredConnection?.promptCachingEnabled ?? isAppDevelopmentMode();

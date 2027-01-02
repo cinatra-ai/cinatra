@@ -218,6 +218,7 @@ export function providerConnectionBootstrapPhases(): BootPhase[] {
 
         const rotate = process.env[PROVIDER_BOOTSTRAP_ROTATE_ENV] === "true";
         let outcome: "stored" | "replaced" | "kept";
+        let keptSameKey = false;
         try {
           outcome = await surface.storeEnvironmentKey({
             apiKey,
@@ -226,6 +227,9 @@ export function providerConnectionBootstrapPhases(): BootPhase[] {
             // Once per process: a second run in the same boot keeps the saved key.
             replace: rotate && !rotatedInThisProcess,
           });
+          if (outcome === "kept" && !rotate) {
+            keptSameKey = (await surface.getConfiguredAPIKey?.()) === apiKey;
+          }
         } catch (err) {
           throw new Error(
             `${LOG} sealing the provider connection from the environment failed ` +
@@ -239,7 +243,7 @@ export function providerConnectionBootstrapPhases(): BootPhase[] {
               skipped: `${PROVIDER_BOOTSTRAP_ROTATE_ENV} already re-sealed the connection this boot`,
             };
           }
-          if (!rotate && (await surface.getConfiguredAPIKey?.()) === apiKey) {
+          if (keptSameKey) {
             const { readSetupProviderCommitState } = await import(
               "@/lib/setup-provider-commit"
             );

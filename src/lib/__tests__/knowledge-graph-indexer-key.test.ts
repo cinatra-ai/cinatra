@@ -470,3 +470,26 @@ describe("an error reaches neither the thrown error nor the log", () => {
     expect(read).not.toHaveBeenCalled();
   });
 });
+
+describe("a saved key that cannot be read", () => {
+  const stored = (keyStored: boolean) => {
+    registers("first package", {
+      providerId: "first",
+      getConfiguredAPIKey: async () => null,
+      readStoredSettings: async () => ({ keyStored }),
+    });
+    declares("first package", "first");
+    select("first");
+    state.stored = {};
+  };
+
+  it("is not reported as nothing saved, so the indexer is kept", async () => {
+    stored(true);
+    await fails();
+  });
+
+  it("is absent when the connector holds no key", async () => {
+    stored(false);
+    await expect(readIndexerKey()).resolves.toEqual({ state: "absent", provider: "first" });
+  });
+});

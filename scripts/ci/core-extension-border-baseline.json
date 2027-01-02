@@ -4272,11 +4272,6 @@
     },
     {
       "rule": "vendor-name-in-call-argument",
-      "key": "src/lib/database.ts::argument anthropic_connection of readConnectorConfigFromDatabase carries anthropic",
-      "reason": "A call of the skill sync of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
-    },
-    {
-      "rule": "vendor-name-in-call-argument",
       "key": "src/lib/database.ts::argument openai of readConnectorConfigFromDatabase carries openai",
       "reason": "A call that names one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5114 removes it."
     },
@@ -5989,11 +5984,6 @@
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/database-metadata.ts::export readStoredNangoPlatformSettingsForPreflight carries nango",
       "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/database.ts::export readAnthropicConnectionFromDatabase carries anthropic",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5117 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",

@@ -95,7 +95,8 @@
 // guard moved onto the exec: when the stored configuration could not be READ
 // (`storedReadFailed` — a database that is not up yet, a key that will not
 // decrypt, a resolver that would not import), this script does NOT recreate the
-// service. It leaves whatever is running exactly as it is and says why.
+// service. It leaves whatever is running exactly as it is, starts a missing one
+// without a key, and says why.
 //
 // The guard is deliberately NOT "no key resolved". A configuration that reads
 // fine and holds no key means the operator DISCONNECTED or rotated the key
@@ -858,12 +859,17 @@ export async function generateGraphitiEnv({
   let ran = false;
   let status = 0;
   if (start) {
-    if (holdBack && resolved.appNotRunning && rejected === null) {
-      // `npm run services` runs before the application does: the indexer has to
-      // exist, and one that runs with a saved key has to stay as it is.
+    if (holdBack && rejected === null) {
+      // The whole-stack start leaves the indexer out, so this is what creates a
+      // missing one; one that runs with a saved key has to stay as it is.
       warn(
-        `[gen-graphiti-env] ${resolved.reason}. A knowledge-graph indexer that exists is ` +
-          "left as it is; a missing one is started without a key.",
+        resolved.appNotRunning
+          ? `[gen-graphiti-env] ${resolved.reason}. A knowledge-graph indexer that exists is ` +
+              "left as it is; a missing one is started without a key."
+          : "[gen-graphiti-env] NOT recreating the knowledge-graph indexer this run — " +
+              `the stored provider configuration could not be read (${resolved.reason}), and ` +
+              "there is no key to put in its place. An indexer that exists is left as it is; " +
+              `a missing one is started without a key. Once the cause is fixed: ${USE_KG_UP}`,
       );
       const [bin, ...args] = indexerStartCommand(start, { keep: true });
       status = run(bin, args, composeChildEnv(env, baseEnv), composeOverrideText());
@@ -873,11 +879,9 @@ export async function generateGraphitiEnv({
     } else if (holdBack) {
       warn(
         "[gen-graphiti-env] NOT recreating the knowledge-graph indexer this run — " +
-          `the stored provider configuration could not be read (${resolved.reason}), and ` +
-          "there is no key to put in its place. Whatever the container is already running " +
-          "with is left untouched: recreating it now would start it keyless and silently " +
-          "turn extraction off on a working install. The indexer was not started. Once the " +
-          `application runs: ${USE_KG_UP}`,
+          `the stored provider configuration could not be used (${resolved.reason}), and ` +
+          "there is no key to put in its place. The indexer was neither changed nor started. " +
+          `Once the cause is fixed: ${USE_KG_UP}`,
       );
     } else {
       if (couldNotAsk) {

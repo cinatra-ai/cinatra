@@ -908,10 +908,6 @@ export function deleteConnectorConfigByPrefix(connectorIdPrefix: string) {
   }
 }
 
-export function readAnthropicConnectionFromDatabase() {
-  return readConnectorConfigFromDatabase<{ apiKey?: string; lastValidatedAt?: string } | null>("anthropic_connection", null);
-}
-
 export function readDefaultLlmProviderFromDatabase() {
   const stored = readConnectorConfigFromDatabase<string>("llm_default_provider", "openai");
   // Still sanitized on read: the WRITE chokepoint cannot heal values persisted

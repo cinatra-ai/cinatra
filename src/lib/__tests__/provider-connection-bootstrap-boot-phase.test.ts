@@ -33,6 +33,7 @@ const connector = vi.hoisted(() => ({
   unreadable: false,
   keeps: false,
   fails: false,
+  readFails: false,
   calls: [] as StoreInput[],
 }));
 
@@ -51,8 +52,10 @@ vi.mock("@/lib/llm-provider-surfaces", () => ({
             connector.saved = saved;
             return outcome;
           },
-          getConfiguredAPIKey: async () =>
-            connector.unreadable ? null : (connector.saved?.apiKey ?? null),
+          getConfiguredAPIKey: async () => {
+            if (connector.readFails) throw new TypeError(`refused ${connector.saved?.apiKey}`);
+            return connector.unreadable ? null : (connector.saved?.apiKey ?? null);
+          },
         },
 }));
 
@@ -481,5 +484,16 @@ describe("provider-connection bootstrap — log hygiene", () => {
     const lines = `${everyCapturedLine()}`;
     expect(lines).not.toContain(ENV_API_KEY);
     expect(kv.size).toBe(0);
+  });
+
+  it("names only the error CLASS when the read of the kept key fails", async () => {
+    process.env.OPENAI_API_KEY = ENV_API_KEY;
+    seedSavedKey(ENV_API_KEY);
+    connector.readFails = true;
+
+    await expect((await bootPhase()).run()).rejects.toThrow(
+      /provider-connection-bootstrap.*TypeError/,
+    );
+    await expect((await bootPhase()).run()).rejects.not.toThrow(ENV_API_KEY);
   });
 });

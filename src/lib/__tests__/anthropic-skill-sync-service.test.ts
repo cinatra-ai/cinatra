@@ -38,17 +38,15 @@ let syncLifecycleReader: (ids: string[]) => SyncLifecycleResult = () => ({
   states: new Map(),
 });
 
-// cinatra#3202: the key now resolves through the connector's registered
-// surface. `null` here = connector not installed/active, so every case below
-// exercises the DEGRADED legacy-row fallback these tests were written against —
-// the service-held-key path has its own suite
-// (anthropic-key-through-connector-surface.test.ts).
+// cinatra#3202: the key resolves through the connector's registered surface.
 vi.mock("@/lib/llm-provider-surfaces", () => ({
-  getLlmProviderSurface: () => null,
+  getLlmProviderSurface: () => ({
+    getConfiguredAPIKey: async () =>
+      (readAnthropicConnection() as { apiKey?: string } | null | undefined)?.apiKey ?? null,
+  }),
 }));
 
 vi.mock("@/lib/database", () => ({
-  readAnthropicConnectionFromDatabase: () => readAnthropicConnection(),
   readAnthropicSkillSyncEnabledFromDatabase: () => false,
   readSkillLifecycleStates: (ids: string[]) => syncLifecycleReader(ids),
 }));

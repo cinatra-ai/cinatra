@@ -38,7 +38,7 @@ describe("askApplicationForIndexerKey", () => {
 
     expect(await askApplicationForIndexerKey(application)).toEqual({ state: "configured", provider, key: KEY });
     expect(crossed[0]).toBe("http://localhost:3000/api/knowledge-graph/indexer-key");
-    expect(crossed.join("\\n")).not.toContain(KEY);
+    expect(crossed.join("\n")).not.toContain(KEY);
   });
 
   it("takes the answer that nothing is saved", async () => {

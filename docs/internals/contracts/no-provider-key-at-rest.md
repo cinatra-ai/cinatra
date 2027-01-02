@@ -45,7 +45,7 @@ compose process:
 npm run kg:up        # resolve, then `up -d graphiti` with the key set
 npm run kg:up:prod   # the same, without the dev compose file
 npm run kg:refresh   # the same, with this checkout's compose scoping resolved first
-npm run services     # brings the whole stack up, then ends with `kg:up`
+npm run services     # brings up the stack without the indexer, then ends with `kg:up`
 ```
 
 `docker-compose.yml` writes out the keyless value of each provider setting of
@@ -66,27 +66,27 @@ Consequences worth knowing before you are surprised by them:
   file to inspect instead — the state is in the generator's output and in the
   app.
 - **A run that cannot READ the stored configuration and has NOTHING to offer
-  recreates nothing.** If the database is not up, or the key will not decrypt,
-  and no fallback is available, the generator leaves the running container
-  exactly as it is and says why: recreating there would start it keyless and
-  silently turn extraction off on a working install.
+  recreates nothing.** If the application is not running, or the saved key will
+  not decrypt, and no fallback is available, the generator leaves an indexer
+  that exists exactly as it is, starts a missing one without a key, and says
+  why: recreating there would silently turn extraction off on a working install.
 - **The legacy `OPENAI_API_KEY` fallback is the one exception, and it is
   announced.** "Could not read the stored configuration, but `OPENAI_API_KEY` is
   set" is the first-bring-up signature that fallback exists for, so it IS
   applied and the run says out loud that it used one. The consequence to know:
   an install that was already running on a stored key has just been moved onto
   the environment one, and it stays there until the next successful run — so
-  re-run `npm run kg:refresh` once the database is up.
-- **A whole-stack `up` starts the indexer keyless on purpose**, whatever the
-  shell or a `.env` file holds, and `kg:up` hands the key over afterwards. A key
-  that did not pass the app's resolver could be one of a provider that is not
+  re-run `npm run kg:refresh` once the application runs.
+- **The whole-stack starts of this repository leave the indexer out.**
+  `make dev`, `npm run services` and `scripts/setup.sh` name every other service,
+  and `kg:up` alone starts, keeps or changes the indexer. After a stop of
+  everything, a saved key reaches it with `npm run kg:up` once the application
+  runs. Any other `docker compose up`, the command-line tool's own included,
+  recreates it keyless, whatever the shell or a `.env` file holds: a key that
+  did not pass the app's resolver could be one of a provider that is not
   selected, or one the operator disconnected. One exception: an isolated install
   made by the command-line tool takes every provider setting whose name ends in
-  `API_KEY` from `.env.local` when that file gives the name a value. The window this leaves is worth
-  knowing: the whole-stack `up` recreates the indexer keyless, and if the
-  `kg:up` that follows cannot read the stored configuration (a database that did
-  not come up), it holds back and the indexer stays keyless until the next
-  `npm run kg:refresh`. It says so when that happens.
+  `API_KEY` from `.env.local` when that file gives the name a value.
 - **The residual exposure is a credential in a process environment**, readable
   by the same user: this script, the `docker compose` child, and — because that
   is what handing a container a variable means — the container's own
