@@ -84,6 +84,27 @@ function control(container: HTMLElement): HTMLElement {
   return button as HTMLElement;
 }
 
+describe("the composer-focus row looks as the drawing draws it", () => {
+  const row = (container: HTMLElement) => container.querySelector('[data-conformance-id="review-composer-focus"]')!;
+
+  it("stands in a frame with the drawn corner and has a button of the normal size", () => {
+    const container = mount(["gate-a"], createComposerFocusStore());
+    // red-first-expect: the drawn frame
+    expect(Array.from(row(container).classList), "the drawn frame").toEqual(expect.arrayContaining(["rounded-2xl", "gap-2.5", "px-3.5", "py-2.5"]));
+    expect(control(container).dataset.size).toBe("default");
+    expect(control(container).dataset.variant).toBe("secondary");
+    expect(control(container).classList.contains("text-muted-foreground")).toBe(false);
+    expect(control(container).querySelector("svg")!.getAttribute("data-icon")).toBe("inline-start");
+  });
+
+  it("draws the button muted while the row is not bound", () => {
+    const container = mount(["gate-a", "gate-b"], createComposerFocusStore());
+    expect(control(container).dataset.variant).toBe("ghost");
+    // red-first-expect: the muted button
+    expect(control(container).classList.contains("text-muted-foreground"), "the muted button").toBe(true);
+  });
+});
+
 describe("#3159 the composer-focus row names its control as the drawing does", () => {
   it("BOUND: the one control offers the drawing's release action and its outcome", () => {
     // A single open review binds the composer with no press at all (§I), so the

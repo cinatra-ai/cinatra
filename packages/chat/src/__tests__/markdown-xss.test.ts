@@ -150,4 +150,16 @@ describe("renderMarkdown XSS hardening (#269)", () => {
     expect(html).not.toContain("<b>not bold</b>");
     expect(html).toContain("&lt;b&gt;not bold&lt;/b&gt;");
   });
+
+  // red-first-pin: renderMarkdown XSS hardening (#269) escapes the text inside and after an inline tag like every other text
+  it("escapes the text inside and after an inline tag like every other text", () => {
+    const html = render("before <code>1 < 2 & <i x</code> after <i y");
+    expect(html).toContain("before &lt;code&gt;1 &lt; 2 &amp; &lt;i x&lt;/code&gt; after &lt;i y</p>");
+  });
+
+  // red-first-pin: renderMarkdown XSS hardening (#269) escapes an inline script tag and the text inside it
+  it("escapes an inline script tag and the text inside it", () => {
+    const html = render("before <script>1 < 2 & <i x</script> after");
+    expect(html).toContain("before &lt;script&gt;1 &lt; 2 &amp; &lt;i x&lt;/script&gt; after</p>");
+  });
 });

@@ -23,6 +23,8 @@
 // pinned in `p5-row-scoped-lifecycle.test.ts` against the REAL dispatcher.
 // ===========================================================================
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { existsSync } from "node:fs";
+import * as path from "node:path";
 import type { Actor } from "@cinatra-ai/extension-types";
 
 vi.mock("server-only", () => ({}));
@@ -43,6 +45,9 @@ vi.mock("next/navigation", () => ({
     throw new RedirectSentinel(to);
   }),
 }));
+
+const revalidatePath = vi.hoisted(() => vi.fn());
+vi.mock("next/cache", () => ({ revalidatePath }));
 
 vi.mock("@cinatra-ai/registries", () => ({
   getAgentPackage: vi.fn(async () => null),
@@ -425,6 +430,56 @@ describe("requireAdminSession is the action-level gate", () => {
       }),
     ).rejects.toThrow(/non-empty reason/);
     expect(registry.forceDelete).not.toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Where an update ends (cinatra#9267). The Marketplace card goes to the list of
+// installed extensions; the settings page stays and is read again.
+// ---------------------------------------------------------------------------
+describe("where an update ends", () => {
+  const LIST = { redirectedTo: "/configuration/extensions/installations" };
+  const SETTINGS_ROUTE = "/configuration/extensions/settings/[kind]/[...pkg]";
+  const update = (returnTo?: unknown) =>
+    run(() =>
+      updateExtensionPackageFormAction({
+        packageName: PKG,
+        packageVersion: VERSION,
+        ...(returnTo === undefined ? {} : { returnTo: returnTo as "settings" }),
+      }),
+    );
+
+  it.each([
+    ["the card", undefined, LIST, []],
+    ["the settings page", "settings", undefined, [[SETTINGS_ROUTE, "page"]]],
+    ["an address from outside", "https://example.com/", LIST, []],
+  ])("%s", async (_from, returnTo, end, read) => {
+    expect(await update(returnTo)).toEqual(end);
+    expect(revalidatePath.mock.calls).toEqual(read);
+    expect(registry.update.mock.calls.map(([, ref]) => ref)).toEqual([
+      { registryUrl: "", packageName: PKG, version: VERSION },
+    ]);
+  });
+
+  it("the page that is read again is there", () => {
+    expect(existsSync(path.resolve(__dirname, `../../../../src/app${SETTINGS_ROUTE}/page.tsx`))).toBe(true);
+  });
+
+  it.each([undefined, "settings"])("a failure returns its category and leaves the page alone (%s)", async (returnTo) => {
+    registry.update.mockRejectedValueOnce(new Error("cinatra.install_not_entitled"));
+    expect(await update(returnTo)).toEqual({
+      ok: false,
+      category: "denied-entitlement",
+      reference: expect.stringMatching(/^REF-/),
+    });
+    expect(revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it("without the right nothing is updated and no page is read", async () => {
+    seam.adminGateThrows = true;
+    await expect(update("settings")).rejects.toBeInstanceOf(NotAuthorizedRedirect);
+    expect(registry.update).not.toHaveBeenCalled();
+    expect(revalidatePath).not.toHaveBeenCalled();
   });
 });
 

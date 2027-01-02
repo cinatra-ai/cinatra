@@ -116,7 +116,7 @@
       "selector": "[data-surface-id=\"review-target-in-thread\"][data-variant=\"populated\"] [data-conformance-id=\"review-target-header\"] — the REAL inert target header the review card draws above the island, mounted on the conformance harness route inside a chat-thread host declaration. The `name` field is the TYPE's display label, carried both as the value of [data-review-target-type] and as that element's text; the artifact's own title and type id are published on the harness root as data-review-target-title / data-review-target-object-type so the driver names a source of truth rather than whatever the header rendered, and the fixture's title and type label share no token. The two other readings are their own variants: data-variant=\"loading\" draws the shipped [data-conformance-id=\"review-gate-loading\"] skeleton, and data-variant=\"error\" draws §IV's \"no longer open\" panel [data-conformance-id=\"review-gate-blocked\"][data-blocked-reason] with its refresh back to the live gate.",
       "requires": [
         {
-          "file": "packages/agents/src/review-gate-card.tsx",
+          "file": "packages/agents/src/review-target-header.tsx",
           "literals": [
             "data-conformance-id=\"review-target-header\"",
             "data-review-target-type={header.typeLabel}",
@@ -146,7 +146,7 @@
       "selector": "[data-surface-id=\"review-states-outside-chat\"][data-variant=\"populated\"] — the SAME review readings as review-target-in-thread, mounted inside a page-gate-region host declaration instead of a chat-thread one, which is §XIII.1's whole claim (nothing moves but the frame). state kind:artifact is read off the header's mono line: the artifact's own type id plus the revision the gate PINNED, carried as [data-review-target-revision], with the pinned marker on it. The manifest's continue-review action is on this wave's surface-readiness list (cinatra#3100).",
       "requires": [
         {
-          "file": "packages/agents/src/review-gate-card.tsx",
+          "file": "packages/agents/src/review-target-header.tsx",
           "literals": [
             "data-conformance-id=\"review-target-header\"",
             "data-review-target-type={header.typeLabel}",
@@ -1323,7 +1323,7 @@
       "selector": "[data-surface-id={surface}] [data-conformance-id=\"review-target-header\"] — the REAL immutable target header (the review screen's drawing §IV), the header the review card itself draws above the island, exported from that card's own owner module and mounted on the conformance harness route inside a chat-thread host declaration. ONE header per pinned target, in gate order. The type tag carries data-review-target-type (the label the product's own surface model words from the type id, never a label the harness names); the mono meta line carries the type id, the pinned revision as data-review-target-revision (the EXACT id, beside the elided reading and the pinned marker) and the authorized row facts as the product's own surface model composes them from the stored artifact row (the harness seeds the row, never a finished fact). The header is inert, so the driver also asserts there is no control, link or picker inside it. The representation BELOW the header is server-rendered inside the island document and ships no per-kind rendering, so no driver here asserts a representation.* field binding and none is approximated through the header.",
       "requires": [
         {
-          "file": "packages/agents/src/review-gate-card.tsx",
+          "file": "packages/agents/src/review-target-header.tsx",
           "literals": [
             "data-conformance-id=\"review-target-header\"",
             "data-review-target-type={header.typeLabel}",

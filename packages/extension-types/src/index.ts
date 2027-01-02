@@ -393,7 +393,8 @@ export interface ExtensionTypeHandler {
       };
     },
   ): Promise<void>;
-  /** `rowOwnership`: the anchor of the installation that is updated, which is not always the actor's organization. */
+  /** `rowOwnership`: the anchor of the installation that is updated, which is not always the actor's organization.
+   *  The finalized files stand there. */
   update(
     ref: PackageRef,
     actor: Actor,

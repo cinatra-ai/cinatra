@@ -153,8 +153,9 @@ for (const decision of DECISIONS) {
     await expect(card).toBeVisible({ timeout: 300_000 });
     // The card draws its controls after it has read the decision, and Allow stays disabled until its items are shown.
     await expect(card.locator('[data-action="approve-publish -> released"]')).toBeEnabled({ timeout: 300_000 });
-    // The card shows the reviewed page with the asked title, so that what is allowed or refused is this change.
-    await expect(card.frameLocator('iframe[title="Review target"]').first().getByText(after, { exact: true }).first()).toBeVisible();
+    // The card shows the reviewed page with the asked title, so that what is allowed or refused is this change. The header of
+    // the item stands in the same frame and can carry the title too, so only the drawn page counts.
+    await expect(card.frameLocator('iframe[title="Review target"]').first().locator("[data-review-representation-slot]").getByText(after, { exact: true }).first()).toBeVisible();
     // The site is unchanged while the card waits for its answer.
     expect(site.read(entryId)).toEqual(before);
     await card.locator(`[data-action="${decision.action}"]`).click();

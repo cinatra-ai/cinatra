@@ -16,16 +16,14 @@
 // redirects to the plain marketplace grid and opens nothing — so no in-app URL
 // renders a detail PAGE and none auto-opens this modal as a detail view. The
 // one linkable detail view is the storefront listing on the marketplace
-// itself. (The §V Maintenance · Update row's `?update=<pkg>` deep link is not
-// such a view: it lands on the Installed page and seeds the matching row's own
-// details-only modal through `defaultOpen` — see that prop below.)
+// itself.
 //
 // cinatra#2406 (owner ruling, 2026-08-04): the modal renders NO footer —
 // details-only everywhere it is shown in the app. It previously carried a
 // per-instance install/update/restore CTA bar (and, for a connector /
 // artifact / workflow, opened a layered pre-install access-scope dialog from
 // that footer's "Install now"); both are removed. Install/update/restore
-// affordances live on the browse card and the Installed-extensions page only.
+// affordances live on the browse card and the extension's settings page only.
 // ---------------------------------------------------------------------------
 
 import { useCallback, useEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
@@ -90,12 +88,8 @@ export type MarketplaceDetailModalInitialLoad =
 export interface MarketplaceDetailModalProps {
   card: MarketplaceCardData;
   /**
-   * Open the (uncontrolled) modal on mount — the §V settings page's
-   * Maintenance · Update row deep-links to the Installed page with
-   * `?update=<pkg>` and the matching row's modal opens directly (details-only:
-   * cinatra#2406 removed the modal footer, so this deep link no longer lands
-   * on an update flow — it opens the same details-only modal every trigger
-   * does).
+   * Open the (uncontrolled) modal on mount. Only tests set it; production
+   * callers never pass it.
    */
   defaultOpen?: boolean;
   /**
@@ -155,8 +149,7 @@ export function MarketplaceDetailModal({
   // cinatra#1121 — opt-in controlled open. When `controlledOpen` is passed the
   // Dialog is externally controlled and the lifted setter is the single source
   // of truth for both hit-areas; otherwise the modal owns its own open state
-  // exactly as before (seeded open by `defaultOpen` for the settings-row
-  // `?update=<pkg>` deep link).
+  // exactly as before (seeded open by `defaultOpen`).
   const isControlled = controlledOpen !== undefined;
   const [uncontrolledOpen, setUncontrolledOpen] = useState(defaultOpen);
   const open = isControlled ? controlledOpen : uncontrolledOpen;
@@ -215,8 +208,8 @@ export function MarketplaceDetailModal({
   // onOpenChange, so the lazy detail fetch is driven off the open transition
   // here. `prevOpen` fires load exactly once per open — it never re-fires when a
   // notfound/error status change re-runs this effect while the modal stays open.
-  // An UNCONTROLLED `defaultOpen` mount (cinatra#1041 `?update=` deep link)
-  // bypasses onOpenChange the same way, so it rides this effect too.
+  // An UNCONTROLLED `defaultOpen` mount bypasses onOpenChange the same way, so
+  // it rides this effect too.
   const prevOpen = useRef(false);
   useEffect(() => {
     if (!isControlled && !defaultOpen) return;

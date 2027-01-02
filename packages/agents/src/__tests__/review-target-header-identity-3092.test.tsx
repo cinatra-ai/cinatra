@@ -16,6 +16,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import type { LifecycleTargetHeader } from "@cinatra-ai/agent-ui-protocol/renderable-views";
 
+import { Badge } from "@/components/ui/badge";
 import { ReviewTargetHeader } from "../review-gate-card";
 
 const DASHBOARD: LifecycleTargetHeader = {
@@ -60,9 +61,17 @@ describe("the identity line on the card", () => {
     expect(html).toContain('data-review-target-drawn-by="@acme/cms-page:page-diff"');
   });
 
-  it("draws a dashboard header byte for byte as before: no renderer, no new element", () => {
+  it("uses the secondary Badge for the target type", () => {
+    const { container } = render(<ReviewTargetHeader header={DASHBOARD} />);
+    const label = container.querySelector('[data-review-target-type="Dashboard"]');
+    // red-first-expect: the type label is the neutral Badge
+    expect(label?.matches('[data-slot="badge"][data-variant="secondary"]'), "the type label is the neutral Badge").toBe(true);
+  });
+
+  it("draws a dashboard identity line without a renderer", () => {
+    const badge = renderToStaticMarkup(<Badge variant="secondary" data-review-target-type="Dashboard">Dashboard</Badge>);
     expect(renderToStaticMarkup(<ReviewTargetHeader header={DASHBOARD} />)).toBe(
-      '<div data-conformance-id="review-target-header" class="rounded-control border border-line bg-surface-strong px-4 py-3"><div class="flex flex-wrap items-center gap-2"><span class="font-sans text-sm font-bold text-foreground">Pipeline health — Q3</span><span data-review-target-type="Dashboard" class="inline-flex items-center rounded-full border border-info/30 bg-info/10 px-2 py-0.5 text-xs font-semibold text-info">Dashboard</span></div><p class="mt-1 font-mono text-badge-xs tracking-tight text-muted-foreground"><span>@acme/dashboard:dashboard · </span><span data-review-target-revision="rev_2e77" title="rev_2e77">revision rev_2e77</span><span class="text-mustard-ink"> · pinned</span> · Team: Growth · Private · application/json · updated 8 min ago</p></div>',
+      `<div data-conformance-id="review-target-header" data-slot="review-target-header" class="rounded-2xl border border-line bg-surface-strong px-3.5 py-2.75"><div class="flex flex-wrap items-center gap-2"><span data-slot="review-target-title" class="font-sans text-sm font-medium text-foreground">Pipeline health — Q3</span>${badge}</div><p class="mt-1 font-mono text-xs text-muted-foreground"><span>@acme/dashboard:dashboard · </span><span data-review-target-revision="rev_2e77" title="rev_2e77">revision rev_2e77</span><span data-slot="review-target-pinned" class="text-foreground"> · pinned</span> · Team: Growth · Private · application/json · updated 8 min ago</p></div>`,
     );
   });
 

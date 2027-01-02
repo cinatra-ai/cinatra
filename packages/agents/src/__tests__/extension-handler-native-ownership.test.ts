@@ -166,6 +166,25 @@ describe("the agent handler anchors its native row at the CHOSEN scope", () => {
     expect(call.ownerLevel).toBeUndefined();
     expect(call.ownerId).toBeUndefined();
   });
+
+  // cinatra#9267: the files stand at the row's place, no owner is written, and the
+  // agents it needs are looked for at the organization of the person.
+  it("an update of the whole workspace's agent names the place and the person's organization apart", async () => {
+    await createAgentExtensionHandler().update(
+      { packageName: "@scope/ext", version: "1.2.3" } as never,
+      actor as never,
+      { rowOwnership: { ownerLevel: "workspace", ownerId: "__platform__", organizationId: null } },
+    );
+    const [input] = vi.mocked(installAgentPackageWithDependencies).mock.calls[0]!;
+    expect(input).toEqual({
+      packageName: "@scope/ext",
+      packageVersion: "1.2.3",
+      status: undefined,
+      anchorOrgId: null,
+      installerOrgId: "org-1",
+      requireStorePayloadForRoot: true,
+    });
+  });
 });
 
 describe("a SUPPLIED package is installed root-only — there is no registry closure to plan", () => {

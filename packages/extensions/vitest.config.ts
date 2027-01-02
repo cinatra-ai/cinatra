@@ -6,6 +6,7 @@ export default defineConfig({
   resolve: {
     alias: {
       "@/lib/extension-install-ops": path.join(__dirname, "../../src/lib/extension-install-ops.ts"),
+      "@/lib/cinatra-toast": path.join(__dirname, "../../src/lib/cinatra-toast.ts"),
       "@/lib/extension-install-anchor": path.join(__dirname, "../../src/lib/extension-install-anchor.ts"),
       "@cinatra-ai/extensions/canonical-types": path.join(__dirname, "src/canonical-types.ts"),
       "@cinatra-ai/extensions/static-bundle-anchor": path.join(__dirname, "src/static-bundle-anchor.ts"),
