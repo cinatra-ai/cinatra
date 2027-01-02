@@ -16,6 +16,7 @@
         "src/lib/__tests__/support/connector-behaviour/cache.ts",
         "src/lib/__tests__/support/connector-behaviour/child.ts",
         "src/lib/__tests__/support/connector-behaviour/headers.ts",
+        "src/lib/__tests__/support/connector-behaviour/observe-one.ts",
         "scripts/**/*.{ts,mjs,mts,js}!",
         "docker/extension-check/follow-imports.mjs!",
         "docker/extension-check/hints-worker.mjs!",

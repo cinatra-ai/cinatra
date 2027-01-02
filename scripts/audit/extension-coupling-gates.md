@@ -907,6 +907,10 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      `./` string whose file the package does not hold); the exports of a path
      other than the three page paths; what a bundler does with a key Node
      never selects.
+   - `scripts/extensions/connector-behaviour-against-base.mjs` runs one connector
+     at the base and at the head of a change and reports how it behaves
+     differently. It blocks nothing. See "A connector's own repository compares
+     its head with its base" below.
    - Core keeps no copy of these rules, no list of its own for them, and no line
      count or digest of an extension's file (cinatra#3828). See "Agent
      extensions ship no program code" below.
@@ -2184,6 +2188,42 @@ caller pins a core commit that has it.
   singular `-skill` is the canonical skill suffix since cinatra#2089, and the
   plural `-skills` the script asks for is retired; an artifact may end in
   `-artifact` or `-artifacts`.
+
+## A connector's own repository compares its head with its base (cinatra#7378)
+
+`src/lib/__tests__/connector-behaviour.integration.test.ts` blocks in core: a pin
+whose connector behaves differently from `scripts/audit/connector-behaviour.recorded.json`
+is red until that file changes, which needs a maintainer's approval.
+`scripts/extensions/connector-behaviour-against-base.mjs` makes the same run for
+one connector, with the files of the base and then with those of the head of a
+change in the connector's own repository. It reports the differences and blocks
+nothing. Base and head are compared with each other, so a change that was
+accepted earlier is not reported again.
+
+    SUPABASE_DB_URL=<a scratch PostgreSQL server> \
+      node scripts/extensions/connector-behaviour-against-base.mjs --base <package folder> --head <package folder>
+
+It needs a checkout of core with the pinned extensions and the installed
+packages. The first line of its text names the outcome:
+
+| First line | Meaning |
+|---|---|
+| `No difference` | Both sides ran to the end and did the same. |
+| `Changed behaviour` | For each situation: what changed, before and after. |
+| `No answer` | The connector asks an outside service something that the made-up services cannot answer. Nothing was compared. |
+| `Could not run` | A side did not start or did not end, or its `dependencies` in `package.json` are others than in the version core pins (no other field is compared). Nothing was compared. |
+| `Not recorded yet` | The connector is on the list of exceptions, with the reason, or core does not know it. It was not run. |
+| `Nothing to save` | The connector stores no settings, with the reason. It was not run. |
+
+**Its limit:** it sees only what happens when a connection is saved, when a save
+is refused, and when it is disconnected. What a connector does with a saved
+connection, such as its tools, is not run. A change there gives `No difference`.
+
+**A new made-up answer** goes into
+`src/lib/__tests__/support/connector-behaviour/outside-answers.ts` in core (for
+the connection service into `service.ts` beside it), in the pull request that
+moves the pin of the connector. Until then the connector's own
+repository says `No answer`.
 
 ## An extension package does not import the sharing panels (cinatra#3968)
 
