@@ -149,4 +149,12 @@ describe("applyDerivedToDraft", () => {
     expect(next.branding).toEqual({ name: "Nordlicht" });
     expect(next.overrides).not.toBe(derived.set.overrides);
   });
+
+  it("keeps the font the operator chose for each role", () => {
+    const fonts = { "--font-sans": "var(--font-inter)", "--font-display": "var(--font-archivo)", "--font-mono": "var(--font-jetbrains-mono)" };
+    const draft = { ...emptyOperatorTheme(), overrides: { shared: { "--radius": "0", ...fonts }, light: {}, dark: {} } };
+    const next = applyDerivedToDraft(draft, derivePalette({ accent: "#2559c9" }, draft.pack));
+    expect(next.overrides.shared).toMatchObject(fonts);
+    expect(next.overrides.shared["--radius"]).not.toBe("0");
+  });
 });

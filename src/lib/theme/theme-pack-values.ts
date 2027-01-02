@@ -24,6 +24,7 @@ import tokenNames from "../../../scripts/design/baselines/token-names.json";
 import tokensSnapshot from "../../../scripts/design/baselines/tokens-snapshot.json";
 import type { Mode } from "@cinatra-ai/sdk-ui/use-mode";
 import type { ThemePack } from "./operator-theme";
+import { isFontRoleToken } from "./operator-fonts";
 
 type Scopes = Record<string, readonly string[]>;
 type Rules = Record<string, Record<string, string>>;
@@ -61,6 +62,8 @@ export type TokenKind =
   | "radius"
   /** A box shadow (expert mode only). */
   | "shadow"
+  /** A font role (`--font-sans`, `--font-display`, `--font-mono`): one of the bundled families (cinatra#6708). */
+  | "font"
   /** The type scale: sizes, line heights, tracking. Never settable. */
   | "type"
   /** A Tailwind binding name. Never settable: set the raw token it binds. */
@@ -78,6 +81,9 @@ const TYPE_TOKEN_RE =
   /^--(page-title-|listing-title-|modal-title-|rating-average-|kicker-tracking|page-label-tracking|picker-prefix-tracking|badge-text-|badge-tracking|title-tracking-|font-|text-|leading-|tracking-)/;
 
 export function tokenKind(name: string): TokenKind {
+  // The three font roles are bindings in `@theme inline`; an operator sets
+  // them from an allowlist, and the renderer writes the pack face they read.
+  if (isFontRoleToken(name) && PINNED_TOKEN_NAMES.has(name)) return "font";
   if (BINDING_TOKEN_NAMES.has(name) && !RAW_TOKEN_NAMES.has(name)) return "binding";
   if (!RAW_TOKEN_NAMES.has(name)) return "unknown";
   if (RADIUS_TOKENS.has(name)) return "radius";

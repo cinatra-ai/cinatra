@@ -42,8 +42,9 @@ export const dynamic = "force-dynamic";
 // Archivo and JetBrains Mono. A component names a role (`font-sans`,
 // `font-display`, `font-mono`), never a face.
 //
-// Only the default pack's faces are preloaded. A browser downloads a retro
-// face only when the retro pack draws it.
+// Only the default pack's faces are preloaded. A browser downloads another
+// face when the page draws it: with the retro pack, or when the operator chose
+// it for a role (cinatra#6708). Until it is there, the fallback face shows.
 const geist = localFont({
   src: "./fonts/geist/Geist-Variable.woff2",
   weight: "100 900",

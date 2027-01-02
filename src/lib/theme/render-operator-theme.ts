@@ -15,11 +15,17 @@
 // order of the stylesheets. Light is "not dark", the same test the pack's own
 // light block makes, so a root whose mode is not written yet takes light.
 //
+// A font role (cinatra#6708) is written on the pack face it reads, not on the
+// role token: `--font-sans: var(--font-inter)` in the record becomes
+// `--font-pack-sans:var(--font-inter)` here (see operator-fonts.ts). A value
+// off the allowlist writes nothing.
+//
 // Only validated values reach this file; the renderer still holds every name
 // and value to the validator's character set, so a stored row that was edited
 // by hand can never write a `}` or a `<` into the page.
 
 import { resolveThemePack } from "@/lib/mode";
+import { fontFaceDeclaration, isFontRoleToken } from "./operator-fonts";
 import { hasOperatorOverrides, type OperatorThemeSet, type TokenOverrides } from "./operator-theme";
 import { PINNED_TOKEN_NAMES } from "./theme-pack-values";
 import { isSafeCssValue } from "./validate-overrides";
@@ -31,6 +37,11 @@ function declarations(overrides: TokenOverrides): string[] {
   for (const token of Object.keys(overrides).sort()) {
     const value = overrides[token];
     if (!PINNED_TOKEN_NAMES.has(token) || !isSafeCssValue(value)) continue;
+    if (isFontRoleToken(token)) {
+      const face = fontFaceDeclaration(token, value);
+      if (face) out.push(`${face[0]}:${face[1]}`);
+      continue;
+    }
     out.push(`${token}:${value}`);
   }
   return out;
