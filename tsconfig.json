@@ -562,6 +562,7 @@
       "@cinatra-ai/llm-provider-price-list-connector/register": ["./extensions/cinatra-ai/llm-provider-price-list-connector/src/register.ts"],
       "@cinatra-ai/google-oauth-connector/register": ["./extensions/cinatra-ai/google-oauth-connector/src/register.ts"],
       "@cinatra-ai/nango-connector/connect-window": ["./extensions/cinatra-ai/nango-connector/src/connect-window.ts"],
+      "@cinatra-ai/linkedin-oauth-connector/register": ["./extensions/cinatra-ai/linkedin-oauth-connector/src/register.ts"],
       "@cinatra-ai/registries/install": ["./packages/registries/src/install/install-with-deps.ts"]
     }
   },
