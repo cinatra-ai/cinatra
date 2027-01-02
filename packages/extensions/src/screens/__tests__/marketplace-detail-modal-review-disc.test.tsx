@@ -12,8 +12,9 @@
  * pair and the same floor on this disc. The initials are 14px
  * text, ordinary text by the contrast rule, so the floor is 4.5 in the retro
  * pack. The default pack draws the stock grey pair; the palette guard records
- * its ratio. The disc is the shared Avatar, so its size and its ring are the
- * ones of each other avatar.
+ * its ratio. The disc is the shared Avatar with its own two marks, so its size,
+ * its ring and, in the retro pack, its corners and its type are the ones of
+ * each other avatar.
  *
  * This package's vitest environment is `node` and its component tests read
  * server markup (marketplace-installed-anchor-recognition.test.tsx). The
@@ -128,7 +129,7 @@ function authorDisc(): HTMLElement {
   );
   expect(row, "the review row names its author").toBeDefined();
   const disc = row!.querySelector<HTMLElement>(
-    ':scope > [data-slot="avatar"][aria-hidden="true"] > [data-slot="marketplace-review-initials"]',
+    ':scope > [data-slot="avatar"][aria-hidden="true"] > [data-slot="avatar-fallback"]',
   );
   expect(disc, "the row opens with the author's disc").not.toBeNull();
   return disc!;

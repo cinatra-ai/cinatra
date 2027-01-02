@@ -249,7 +249,7 @@ function typeOfElements(path: string, attribute: string, value: string): string[
   });
 }
 
-/** Each title outside the page header: its file, and the type of each element that draws it. An empty text is the type of the stock part (the title of a dialog, the initials of an avatar). */
+/** Each title outside the page header: its file, and the type of each element that draws it. An empty list is the type of the stock title. */
 const TITLES: Array<[mark: string, path: string, type: string[]]> = [
   ['data-slot="chat-greeting"', "packages/chat/src/chat-page.tsx", ["font-sans font-semibold text-hero-title"]],
   ['data-slot="extension-card-chip-name"', "src/components/extension-card.tsx", ["font-sans text-page-title-sm font-semibold leading-tight tracking-tight"]],
@@ -261,7 +261,6 @@ const TITLES: Array<[mark: string, path: string, type: string[]]> = [
   ['data-slot="marketplace-modal-name"', "packages/extensions/src/screens/marketplace-detail-modal.tsx", ["font-sans text-page-title-md font-semibold tracking-normal"]],
   // 36px, line height 1, weight 600.
   ['data-slot="marketplace-rating-average"', "packages/extensions/src/screens/marketplace-detail-modal.tsx", ["font-sans text-4xl leading-none font-semibold"]],
-  ['data-slot="marketplace-review-initials"', "packages/extensions/src/screens/marketplace-detail-modal.tsx", [""]],
   ['data-slot="scope-assignment-name"', "src/components/scope-assignment/scope-assignment-page.tsx", ["font-sans text-page-title-md font-semibold tracking-normal"]],
   ['data-title="connector-confirm"', "src/components/extensions/schema-config-connector-form.tsx", [""]],
 ];

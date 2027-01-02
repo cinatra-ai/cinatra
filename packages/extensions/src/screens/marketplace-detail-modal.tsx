@@ -838,9 +838,7 @@ function ReviewItem({ review, isLast }: { review: MarketplaceDetailReview; isLas
   return (
     <li className={cn("flex gap-3.25 py-3.75", !isLast && "border-b border-line")}>
       <Avatar size="lg" aria-hidden="true">
-        <AvatarFallback data-slot="marketplace-review-initials" style={{ background: bg, color: fg }}>
-          {reviewInitials(review.author)}
-        </AvatarFallback>
+        <AvatarFallback style={{ background: bg, color: fg }}>{reviewInitials(review.author)}</AvatarFallback>
       </Avatar>
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">

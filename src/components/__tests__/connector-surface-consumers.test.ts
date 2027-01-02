@@ -250,10 +250,12 @@ describe("the Sharing tab move — what it must NOT change", () => {
     expect(DISPATCH_ROUTE).toContain("sharingStandalone={sharingSection}");
   });
 
-  it("leaves every self-drawn branch on the standalone section it already had", () => {
-    // The invalid-schema, rebuild, unloadable-module and bundled-react branches
-    // draw no tab strip of the app's, so they keep mounting the section
-    // directly — unchanged by this issue.
+  it("mounts the standalone section in the branches without a setup page, and the one under a page below a bundled setup page", () => {
+    // The invalid-schema, rebuild and unloadable-module branches draw no tab
+    // strip of the app's, so they keep mounting the section directly. A bundled
+    // setup page brings its own Main, so the section below it has the distance
+    // from the sidebar itself (cinatra#8292).
+    expect(DISPATCH_ROUTE.match(/\{sharingUnderPage\}/g) ?? []).toHaveLength(1);
     const standaloneMounts = DISPATCH_ROUTE.match(/\{sharingSection\}/g) ?? [];
     expect(standaloneMounts.length).toBeGreaterThanOrEqual(4);
     expect(DISPATCH_ROUTE).toContain(

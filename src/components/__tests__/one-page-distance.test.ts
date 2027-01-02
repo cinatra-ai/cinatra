@@ -68,7 +68,7 @@ function classLists(file: string): ClassList[] {
 }
 
 /** A class that moves the content to the side, with or without a variant (`sm:`). */
-const isSide = (name: string) => /^(?:[^\s[\]:]+:)*!?-?(?:p|px|pl|pr|ps|pe|mx|ml|mr|ms|me)-(?!auto\b|0\b)/.test(name);
+const isSide = (name: string) => /^(?:[^\s[\]:]+:)*!?-?(?:p|px|pl|pr|ps|pe|mx|ml|mr|ms|me)-(?!auto\b|0(?![.\d]))/.test(name);
 /** The same, already on a phone: no `sm:` or wider in front. */
 const isSideOnPhone = (name: string) => isSide(name) && !/(?:^|:)(?:sm|md|lg|xl|2xl|@[^:]+):/.test(name);
 const isCentredColumn = ({ classes }: ClassList) => classes.includes("mx-auto") && classes.some((name) => /^max-w-/.test(name));
@@ -147,7 +147,7 @@ const GUTTER_USES: Record<string, { uses: number; why: string }> = {
   "src/components/layout/main.tsx": { uses: 1, why: "the part itself" },
 };
 
-/** Centred columns inside `Main`: pages without a sidebar, so without a line to start at. */
+/** Files with `mx-auto` and `max-w-*` in one class list inside a `<Main>` of the same file: pages without a sidebar, so without a line to start at. */
 const LONE_PAGES: Record<string, { columns: number; why: string }> = {
   "packages/mcp-server/src/index.tsx": { columns: 2, why: "the account and the consent page of a sign-in from another program: no sidebar, no top bar" },
 };
@@ -221,7 +221,9 @@ describe("one distance between a page and the sidebar", () => {
     expect(changed).toEqual([]);
   });
 
-  it("is the line where the content starts: no page beside a sidebar centres a narrower column inside Main", () => {
+  // Not seen: a narrower width on PageHeader or PageContent (the notifications), from a constant (the setup page of a
+  // connector, the agent page), or in a part that another file puts into Main (the scope page of an extension).
+  it("is the line where the content starts: no <Main> has a list with mx-auto and max-w-* in its own file", () => {
     const centred = sources.filter((file) => read(file).includes("mx-auto")).flatMap((file) => {
       const count = classLists(file).filter((list) => list.inMain && isCentredColumn(list)).length;
       return count > 0 ? [[file, count]] : [];
