@@ -256,6 +256,26 @@ describe("the text behind a table without a separator line", () => {
     expect(box.querySelectorAll("table")).toHaveLength(1);
     expect(box.textContent?.split(words)).toHaveLength(2);
   });
+
+  // red-first-pin: the text behind a table without a separator line a row with a match over two lines stays whole: in the heading
+  // red-first-pin: the text behind a table without a separator line a row with a match over two lines stays whole: in the first cell
+  // red-first-pin: the text behind a table without a separator line a row with a match over two lines stays whole: in the last cell
+  // red-first-pin: the text behind a table without a separator line a row with a match over two lines stays whole: in a table without a separator line
+  // red-first-pin: the text behind a table without a separator line a row with a match over two lines stays whole: in a table in a list
+  it.each([
+    ["in the heading", (m: string) => `| a | ${m} |\n| --- | --- |\n| c | d |`],
+    ["in the first cell", (m: string) => `| a | b |\n| --- | --- |\n| ${m} x | d |`],
+    ["in the last cell", (m: string) => `| a | b |\n| --- | --- |\n| c | ${m} x |`],
+    ["in a table without a separator line", (m: string) => `a | b | c\n${m} x | d | e\nf | ${m} | g\nh | i | ${m} x`],
+    ["in a table in a list", (m: string) => `- | a | b |\n  | --- | --- |\n  | ${m.replaceAll("\n", "\n  ")} x | d |`],
+  ])("a row with a match over two lines stays whole: %s", (_name, text) => {
+    for (const match of ["$$x\ny$$", "[Autumn\nplan](/campaigns/7)"]) {
+      const cells = (shown: string) =>
+        [...draw(shown).querySelectorAll("th, td")].map((cell) => cell.textContent?.replace(/\s/g, ""));
+      expect(cells(text(match)).length).toBeGreaterThan(0);
+      expect(cells(text(match))).toEqual(cells(text(match.replace("\n", " "))));
+    }
+  });
 });
 
 describe("a formula with a character that markdown reads", () => {

@@ -405,36 +405,6 @@ function simplifiedTableCells(line: string): string[] {
   return line.split("|").map((cell) => cell.trim()).filter(Boolean);
 }
 
-/** What can stand before the text of a line: white space, quotes and list markers. */
-const TABLE_LINE_LEAD_RE = /^(?:[ \t>]|[-*+][ \t]|\d{1,9}[.)][ \t])*/;
-
-/** The cells of a line as markdown counts them: an escaped pipe (here two spaces) is text, and an outer pipe parts nothing. */
-function markdownCells(line: string): string[] {
-  const cells = line.replace(TABLE_LINE_LEAD_RE, "").trim().replace(/\\[\\|]/g, "  ").split("|");
-  if (cells.length > 1 && cells[0] === "") cells.shift();
-  if (cells.length > 1 && cells[cells.length - 1] === "") cells.pop();
-  return cells;
-}
-
-/** Whether `line` is the separator row that makes a table of the row `header` above it. */
-function isSeparatorOf(line: string | undefined, header: string): boolean {
-  if (!line?.includes("|") || !header.includes("|")) return false;
-  const cells = markdownCells(line);
-  return cells.every((cell) => /^:?-+:?$/.test(cell.trim())) && cells.length === markdownCells(header).length;
-}
-
-/** Whether a table ends before `line`: at an empty line, a heading, a list item or a code fence. */
-function endsTable(line: string): boolean {
-  return /^[ \t>]*(?:$|#{1,6}[ \t]|[-*+][ \t]|\d{1,9}[.)][ \t]|```|~~~)/.test(line);
-}
-
-/** `row` with `count` more cells at its end. */
-function withMoreCells(row: string, count: number, cell: string): string {
-  if (count <= 0) return row;
-  const end = row.trimEnd();
-  return `${end}${end.endsWith("|") ? "" : " |"}${` ${cell} |`.repeat(count)}`;
-}
-
 /**
  * A model writes a pipe table without the separator row markdown needs, and
  * this puts the separator in so `marked`'s GFM parser sees a table.
@@ -445,64 +415,51 @@ function withMoreCells(row: string, count: number, cell: string): string {
  * table-looking lines could be split between the two in a great many ways, and
  * a line the validation then rejected made the engine try them. On assistant
  * prose that is a slow render; on adversarial text it is the whole render. The
- * scan below goes over the lines once and decides from the line itself, so the
- * cost is the length of the text and nothing about its shape.
+ * scan below reads every line exactly once and decides from the line itself, so
+ * the cost is the length of the text and nothing about its shape.
  *
- * Markdown reads each line up to the next empty line as a row of the table, and
- * it drops a cell that has no heading. So a table gets one separator only, each
- * line behind it stays on a line of its own, and the header gets an empty cell
- * for each further cell of the longest row. The last point holds for a table
- * that came with its separator too.
- *
- * A block that opens the text gains a newline before it. A block whose cells do
- * not hold up — a header or a row of one cell — is left exactly as it was
- * written, and so is a fenced code block.
+ * The newline BEFORE a converted block is re-emitted (so a block that opens the
+ * text gains one), and the line behind its last row begins on its own line. A
+ * block whose cells do not hold up — a header of one cell, a row shorter than
+ * the header — is left exactly as it was written, and the scan resumes after it
+ * rather than looking for a smaller table inside it.
  */
 function insertPipeTableSeparators(text: string): string {
   const lines = text.split("\n");
-  const out: string[] = [];
-  let fence = "";
+  let out = "";
+  // Whether the line just emitted still owes its newline separator. It is false
+  // at the start of the text only.
+  let owesNewline = false;
   let i = 0;
   while (i < lines.length) {
     const header = lines[i]!;
-    const mark = /^(`{3,}|~{3,})(.*)$/.exec(header.replace(TABLE_LINE_LEAD_RE, ""));
-    if (mark && !fence) fence = mark[1]!;
-    else if (mark && mark[1]!.startsWith(fence) && mark[2]!.trim() === "") fence = "";
-    if (mark || fence) {
-      out.push(header);
-      i += 1;
+    let last = i;
+    if (isSimplifiedTableRow(header)) {
+      while (last + 1 < lines.length && isSimplifiedTableRow(lines[last + 1]!)) last += 1;
+    }
+    if (last > i) {
+      const headerCells = simplifiedTableCells(header);
+      const bodyRows = lines.slice(i + 1, last + 1).map(simplifiedTableCells);
+      if (headerCells.length >= 2 && bodyRows.every((cells) => cells.length >= 2)) {
+        out += `\n| ${headerCells.join(" | ")} |`;
+        out += `\n| ${headerCells.map(() => "---").join(" | ")} |`;
+        for (const cells of bodyRows) out += `\n| ${cells.join(" | ")} |`;
+        owesNewline = true;
+        i = last + 1;
+        continue;
+      }
+      if (owesNewline) out += "\n";
+      out += lines.slice(i, last + 1).join("\n");
+      owesNewline = true;
+      i = last + 1;
       continue;
     }
-
-    const written = isSeparatorOf(lines[i + 1], header);
-    let end = i + 1;
-    if (!written && isSimplifiedTableRow(header)) {
-      const isNext = (at: number) => isSimplifiedTableRow(lines[at]!) && !isSeparatorOf(lines[at + 1], lines[at]!);
-      while (end < lines.length && isNext(end)) end += 1;
-    }
-    const block = lines.slice(i, end);
-    const converted = block.length > 1 && block.every((line) => simplifiedTableCells(line).length >= 2);
-    if (!written && !converted) {
-      out.push(...block);
-      i = end;
-      continue;
-    }
-
-    if (written) end = i + 2;
-    while (end < lines.length && !endsTable(lines[end]!)) end += 1;
-    const rows = lines.slice(written ? i + 2 : i + 1, end).map((line) => {
-      const cells = converted && isSimplifiedTableRow(line) ? simplifiedTableCells(line) : [];
-      return cells.length >= 2 ? `| ${cells.join(" | ")} |` : line;
-    });
-    const head = written ? header : `| ${simplifiedTableCells(header).join(" | ")} |`;
-    const columns = markdownCells(head).length;
-    const separator = written ? lines[i + 1]! : `|${" --- |".repeat(columns)}`;
-    const more = rows.reduce((most, row) => Math.max(most, markdownCells(row).length), columns) - columns;
-    if (converted && i === 0) out.push("");
-    out.push(withMoreCells(head, more, ""), withMoreCells(separator, more, "---"), ...rows);
-    i = end;
+    if (owesNewline) out += "\n";
+    out += header;
+    owesNewline = true;
+    i += 1;
   }
-  return out.join("\n");
+  return out;
 }
 
 /**

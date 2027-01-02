@@ -123,6 +123,10 @@ function withoutLastSpaces(text: string, count: number): string {
  * markers. The first marker holds the markup, the others hold text only. They
  * become nothing where the first one is drawn. Where it is not (it stands in a
  * code block that ends before them), each of them becomes its own text.
+ *
+ * A table row is one line in markdown. So a match without an empty line that
+ * begins or ends on a line with a `|` outside it gets one marker for all its
+ * lines, and the row stays whole.
  */
 function createMarkers() {
   const name = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -162,9 +166,15 @@ function createMarkers() {
     source: string,
     prepare: (written: string, plain: (part: string) => string) => { html: string; label: string },
   ): string {
-    const lines = cutLines(toWritten(match), offset, source);
+    let lines = cutLines(toWritten(match), offset, source);
     const { html, label } = prepare(ownText(lines), (part) => ownText(cutLines(toLabel(part), offset, source)));
-    const labels = label.split("\n");
+    let labels = label.split("\n");
+    const end = offset + match.length;
+    const around = source.slice(source.lastIndexOf("\n", offset - 1) + 1, offset) + source.slice(end).split("\n", 1)[0];
+    if (around.includes("|") && lines.every((line) => line.text.trim() !== "")) {
+      lines = [{ start: "", added: 0, text: ownText(lines) }];
+      labels = [label];
+    }
     const first = marks.length;
     return lines
       .map(({ start, added, text }, i) => {

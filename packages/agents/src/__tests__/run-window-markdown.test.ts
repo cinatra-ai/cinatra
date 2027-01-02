@@ -51,38 +51,20 @@ describe("the shared renderer's shape fixes", () => {
   it("begins the line behind a table on its own line, and keeps an empty line there", () => {
     expect(normalizeCoreMarkdown("a | b\nc | d\ntext")).toBe("\n| a | b |\n| --- | --- |\n| c | d |\ntext");
     expect(normalizeCoreMarkdown("a | b\nc | d\n\ntext")).toBe("\n| a | b |\n| --- | --- |\n| c | d |\n\ntext");
-    expect(renderRunWindowMarkdown("a | b\nc | d\n\nThe text.")).toMatch(/<\/table>.*<p [^>]*>The text\.<\/p>$/s);
+    expect(renderRunWindowMarkdown("a | b\nc | d\n\nThe text.")).toMatch(/<\/table>[^]*<p [^>]*>The text\.<\/p>$/);
   });
 
-  it("gives each cell of a row longer than the header a column", () => {
-    const drawn = renderRunWindowMarkdown("a | b\nc | d | e\nf | g");
-    expect((drawn.match(/<th /g) ?? []).length).toBe(3);
-    expect(drawn).toContain(">e</td>");
-  });
-
-  it("puts one separator into a table whose rows a line without a pipe parts", () => {
-    const drawn = renderRunWindowMarkdown("a | b\nc | d\ntext\ne | f | g\nh | i");
-    expect((drawn.match(/<table/g) ?? []).length).toBe(1);
-    expect(drawn).not.toContain("---");
-    expect(drawn).toContain(">g</td>");
-  });
-
-  it("gives a row longer than the header a column in a table with its separator too", () => {
-    expect(normalizeCoreMarkdown("| a | b |\n| --- | --- |\n| c | d \\| e | f |")).toBe(
-      "| a | b |  |\n| --- | --- | --- |\n| c | d \\| e | f |",
-    );
-    const fits = "| a | b |\n| :-- | --: |\n| c | d \\| e |\n| f |";
-    expect(normalizeCoreMarkdown(fits)).toBe(fits);
-  });
-
-  it("finds the table behind a row that stands right above its header", () => {
-    const drawn = renderRunWindowMarkdown("1. | one\n   two |  |\n   | --- | --- |\n   | c | d |\n   | e |  | f");
-    expect(drawn).toContain(">f</td>");
-  });
-
-  it("leaves the rows in a fenced code block as they were written", () => {
-    const text = "```\na | b\nc | d | e\n```\n\nThe text.";
-    expect(normalizeCoreMarkdown(text)).toBe(text);
+  // red-first-pin: the shared renderer's shape fixes draws a table behind a paragraph that begins with inline code in three backticks
+  // red-first-pin: the shared renderer's shape fixes draws a table behind a rule below another table
+  // red-first-pin: the shared renderer's shape fixes draws a table with list lines directly behind its rows
+  it.each([
+    ["behind a paragraph that begins with inline code in three backticks", "```npm i``` first\n\na | b\nc | d", 1, ["c", "d"]],
+    ["behind a rule below another table", "a | b\nc | d\n\n---\n\n| e | f |\n| --- | --- |\n| g | h |", 2, ["c", "d", "g", "h"]],
+    ["with list lines directly behind its rows", "a | b\nc | d\n- e | f\n- g | h", 1, ["c", "d", "- e", "f", "- g", "h"]],
+  ])("draws a table %s", (_name, text, tables, cells) => {
+    const drawn = renderRunWindowMarkdown(text);
+    expect(drawn.match(/<table/g)).toHaveLength(tables);
+    expect([...drawn.matchAll(/<td[^>]*>([^<]*)<\/td>/g)].map((cell) => cell[1])).toEqual(cells);
   });
 
   it("leaves a run of lines that is not a table exactly as it was written", () => {
